@@ -43,7 +43,7 @@ body:
     id: decision
     attributes:
       label: 决定
-      description: 选了哪个做法、为什么；讲解阶段（`/start`）定下的实现层面的决策也写在这里。影响长期架构的决定另写 ADR，这里放链接。
+      description: 选了哪个做法、为什么；讲解阶段（`/start`）定下的实现层面的决策也写在这里。需要用户先做选择时改成“待决定”。影响长期架构的决定另写 ADR，这里放链接。
       value: 无（原因）
   - type: textarea
     id: acceptance
