@@ -1,4 +1,4 @@
-# ADR 0008：Python 用 3.14；GPU 推理用 PyTorch 官方源的 CUDA 13 构建（cu132）和 PyPI 上的 onnxruntime-gpu（CUDA 13）；解释器由 uv 管理并放在 AppData 之外
+# ADR 0009：Python 用 3.14；GPU 推理用 PyTorch 官方源的 CUDA 13 构建（cu132）和 PyPI 上的 onnxruntime-gpu（CUDA 13）；解释器由 uv 管理并放在 AppData 之外
 
 - 状态：已接受
 - 日期：2026-12-10

@@ -21,7 +21,7 @@
 | [0005](0005-claude-eyes-capture-and-rolling-recording.md) | 截屏后端用基准测试选定；10 分钟有损滚动录像加事件原始帧；观察工具返回小而准的结构化结果                                                            | 已接受 | 2026-12-10 |
 | [0006](0006-models-and-datasets-local-with-manifest.md)   | 模型、数据集和录像只放本机，仓库只放清单和模型卡，不用 Git LFS                                                                                     | 已接受 | 2026-12-10 |
 | [0007](0007-codex-as-claude-assistant.md)                 | Codex 作为 Claude Code 的助手；CLAUDE.md 是唯一的规则来源，AGENTS.md 只是一行指针；沙箱边界和验收规则                                              | 已接受 | 2026-12-10 |
-| [0008](0008-python-version-and-gpu-runtime.md)            | Python 3.14；PyTorch 官方源的 CUDA 13 构建（cu132）加 PyPI 的 onnxruntime-gpu，共用 torch 带的 CUDA 库，不装 CUDA Toolkit；解释器放在 AppData 之外 | 已接受 | 2026-12-10 |
+| [0009](0009-python-version-and-gpu-runtime.md)            | Python 3.14；PyTorch 官方源的 CUDA 13 构建（cu132）加 PyPI 的 onnxruntime-gpu，共用 torch 带的 CUDA 库，不装 CUDA Toolkit；解释器放在 AppData 之外 | 已接受 | 2026-12-10 |
 
 ## 尚未决定
 

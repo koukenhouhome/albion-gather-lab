@@ -6,7 +6,7 @@ name = "albion-gather-lab"
 version = "0.0.0"
 description = "Screen-only Albion Online gathering agent (personal research project)."
 readme = "README.md"
-# Python version and GPU runtime: ADR 0008. Upper bound because onnxruntime-gpu and dxcam ship
+# Python version and GPU runtime: ADR 0009. Upper bound because onnxruntime-gpu and dxcam ship
 # no Windows wheels for 3.15 yet; raise both bounds together with a new ADR.
 requires-python = ">=3.14,<3.15"
 dependencies = ["agl-contracts", "agl-io", "agl-agent", "agl-workbench"]
