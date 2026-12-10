@@ -1,0 +1,57 @@
+name: 功能
+description: 新功能或对现有功能的改进
+title: '【功能】模块：'
+labels: ['type:feature']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        标题格式：`【功能】模块：详细描述`，写到半年后只看标题也能想起是什么事。
+        选填项没有内容时写“无（原因）”；“方案选项”和“决定”可以先保留默认值，调查后再更新。
+  - type: textarea
+    id: background
+    attributes:
+      label: 背景与目标
+      description: 用户想做到什么、为什么需要。
+    validations:
+      required: true
+  - type: textarea
+    id: current-state
+    attributes:
+      label: 现状
+      description: |
+        现在是什么样子。分开写“已验证”（附依据：读了哪个文件哪一行、哪次截图）和“推测”；有截图时用 `--attach` 附上并注明来源。
+      value: 无（尚未调查）
+  - type: textarea
+    id: options
+    attributes:
+      label: 方案选项
+      description: 至少包括结合本项目的推荐方案和业界常规方案；两者不同时写明差别。
+      value: |
+        | 方案 | 做法 | 优点 | 缺点 | 成本 |
+        |---|---|---|---|---|
+        | A（推荐） |  |  |  |  |
+        | B |  |  |  |  |
+
+        推荐理由：
+  - type: textarea
+    id: decision
+    attributes:
+      label: 决定
+      description: 选了哪个方案、为什么。影响长期架构的决定另写 ADR，这里放链接。
+      value: 待决定
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      description: 做到什么程度算完成，每一条从 1 开始编号；PR 的用户验收清单从这里生成，并用“（标准 N）”指向这里。
+      value: |
+        - [ ] 1.
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: 范围外
+      description: 这次明确不做的事。
+      value: 无（原因）

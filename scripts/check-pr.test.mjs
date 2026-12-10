@@ -1,0 +1,436 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, it } from 'node:test';
+import {
+  SECTIONS,
+  SUBSECTIONS,
+  checkEnvReads,
+  checkFormat,
+  checkNumbering,
+  escapeCommandData,
+  parseSections,
+  parseSubsections,
+} from './check-pr.mjs';
+
+/** node:test has no `it.each`; this adds a table form (rows spread, %s and %j in titles). */
+function each(table) {
+  return (name, fn) => {
+    for (const row of table) {
+      const args = Array.isArray(row) ? row : [row];
+      let i = 0;
+      const title = name.replace(/%[sj]/g, (m) => {
+        const value = args[i++];
+        return m === '%j' ? JSON.stringify(value) : String(value);
+      });
+      it(title, () => fn(...args));
+    }
+  };
+}
+
+/**
+ * Asserts one reported problem per expected fragment, in order.
+ * @param {string[]} actual
+ * @param {string[]} fragments
+ */
+function assertProblems(actual, fragments) {
+  assert.strictEqual(actual.length, fragments.length);
+  fragments.forEach((fragment, index) => assert.ok(actual[index].includes(fragment)));
+}
+
+const SCRIPT = fileURLToPath(new URL('./check-pr.mjs', import.meta.url));
+
+const template = readFileSync(
+  new URL('../.github/pull_request_template.md', import.meta.url),
+  'utf8',
+);
+const TITLE = 'chore(process): port workflow tooling（移植流程工具）';
+
+const EVIDENCE = [
+  '### 自动检查',
+  'verify 通过，单元测试 812 → 815。',
+  '### AI 审查',
+  '/code-review 没有发现问题。',
+  '### 前后对比',
+  '截图方式：真实窗口（开发构建、模型替身）。',
+  '#### 对比 1：弹窗（标准 1）',
+  '修改前：……',
+  '### 验收标准对照',
+  '| 标准 | 证据 |',
+  '|---|---|',
+  '| 1 | 对比 1 |',
+].join('\n');
+const RISKS = ['### 未验证', '无（只改了一个函数）', '### 后续', '无（没有发现新问题）'].join('\n');
+
+function body({ acceptance = '- [x] 1. 启动：窗口出现', evidence = EVIDENCE, risks = RISKS } = {}) {
+  return [
+    '## 关联 Issue',
+    'Closes #12',
+    '## 改动说明',
+    '修正了捕获顺序。',
+    '## 验证与证据',
+    evidence,
+    '## 用户验收',
+    acceptance,
+    '## 风险与后续',
+    risks,
+  ].join('\n');
+}
+
+describe('PR template', () => {
+  it('has exactly the sections the checker expects', () => {
+    assert.deepStrictEqual([...parseSections(template).keys()], Object.values(SECTIONS));
+  });
+
+  it('is rejected until it is filled in', () => {
+    assert.notDeepStrictEqual(checkFormat({ title: TITLE, body: template }), []);
+  });
+
+  it('numbers its acceptance example the way the checker expects', () => {
+    assert.strictEqual(
+      checkNumbering(parseSections(template).get(SECTIONS.acceptance) ?? ''),
+      undefined,
+    );
+  });
+
+  it('has exactly the subsections the checker expects, in order', () => {
+    const sections = parseSections(template);
+    for (const [parent, names] of Object.entries(SUBSECTIONS)) {
+      assert.deepStrictEqual([...parseSubsections(sections.get(parent) ?? '').keys()], names);
+    }
+  });
+
+  it('reports every empty subsection of the unfilled template', () => {
+    const problems = checkFormat({ title: TITLE, body: template });
+    for (const name of Object.values(SUBSECTIONS).flat()) {
+      assert.ok(problems.includes(`小节“${name}”为空；没有内容时写“无（原因）”`));
+    }
+  });
+});
+
+describe('subsections', () => {
+  it('keeps #### headings inside their ### subsection', () => {
+    const subsections = parseSubsections('intro\n### 前后对比\n#### 对比 1\n图\n### 后续\n无（x）');
+    assert.deepStrictEqual([...subsections.keys()], ['前后对比', '后续']);
+    assert.strictEqual(subsections.get('前后对比'), '#### 对比 1\n图');
+  });
+
+  each([
+    ['自动检查', SECTIONS.evidence],
+    ['AI 审查', SECTIONS.evidence],
+    ['前后对比', SECTIONS.evidence],
+    ['验收标准对照', SECTIONS.evidence],
+    ['未验证', SECTIONS.risks],
+    ['后续', SECTIONS.risks],
+  ])('rejects a PR without “### %s”', (name, parent) => {
+    const evidence = parent === SECTIONS.evidence ? EVIDENCE.replace(`### ${name}`, '') : EVIDENCE;
+    const risks = parent === SECTIONS.risks ? RISKS.replace(`### ${name}`, '') : RISKS;
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: body({ evidence, risks }) }), [
+      `“## ${parent}”下缺少小节“### ${name}”`,
+    ]);
+  });
+
+  it('ignores headings quoted inside a fenced code block', () => {
+    const risks = RISKS.replace(
+      '无（没有发现新问题）',
+      '模板片段：\n```markdown\n### 未验证\n## 用户验收\n```',
+    );
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: body({ risks }) }), []);
+    const sub = parseSubsections(parseSections(body({ risks })).get(SECTIONS.risks) ?? '');
+    assert.strictEqual(sub.get('未验证'), '无（只改了一个函数）');
+  });
+
+  it('rejects an empty subsection', () => {
+    const evidence = EVIDENCE.replace('/code-review 没有发现问题。', '');
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: body({ evidence }) }), [
+      '小节“AI 审查”为空；没有内容时写“无（原因）”',
+    ]);
+  });
+
+  it('rejects a subsection that only holds an HTML comment', () => {
+    const evidence = EVIDENCE.replace(
+      '/code-review 没有发现问题。',
+      '<!-- /code-review 的发现 -->',
+    );
+    assert.strictEqual(checkFormat({ title: TITLE, body: body({ evidence }) }).length, 1);
+  });
+
+  it('requires a reason when a subsection says 无', () => {
+    const risks = RISKS.replace('无（只改了一个函数）', '无');
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: body({ risks }) }), [
+      '小节“未验证”写“无”时要附原因，例如：无（纯文档改动）',
+    ]);
+  });
+
+  it('accepts 无（原因） for the comparison when nothing is visible', () => {
+    const evidence = EVIDENCE.replace(
+      /### 前后对比[\s\S]*?(?=### 验收标准对照)/,
+      '### 前后对比\n无（只改了文档）\n',
+    );
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: body({ evidence }) }), []);
+  });
+
+  it('no longer accepts a bare 无（原因） for the whole risks section', () => {
+    const problems = checkFormat({ title: TITLE, body: body({ risks: '无（只改了一个函数）' }) });
+    assert.deepStrictEqual(problems, [
+      '“## 风险与后续”下缺少小节“### 未验证”',
+      '“## 风险与后续”下缺少小节“### 后续”',
+    ]);
+  });
+});
+
+describe('checkFormat', () => {
+  it('accepts a complete PR', () => {
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: body() }), []);
+  });
+
+  each([
+    'fix: no chinese summary',
+    'Fix(process): capitalised type（修复）',
+    'feature(process): unknown type（功能）',
+    'fix(process):missing space（修复）',
+    'fix(process): half-width parentheses (修复)',
+  ])('rejects the title %s', (title) => {
+    assert.strictEqual(checkFormat({ title, body: body() }).length, 1);
+  });
+
+  it('requires a closing keyword', () => {
+    const problems = checkFormat({ title: TITLE, body: body().replace('Closes #12', '#12') });
+    assert.deepStrictEqual(problems, ['“关联 Issue”需要写成 Closes #编号']);
+  });
+
+  it('requires a reason when an optional section says 无', () => {
+    assert.strictEqual(checkFormat({ title: TITLE, body: body({ acceptance: '无' }) }).length, 1);
+    assert.deepStrictEqual(
+      checkFormat({ title: TITLE, body: body({ acceptance: '无(半角括号也可以)' }) }),
+      [],
+    );
+  });
+
+  it('accepts acceptance boxes numbered 1, 2, 3 with code blocks and plain lists between them', () => {
+    const acceptance = [
+      '- [ ] 1. 准备：运行',
+      '  ```powershell',
+      '  git log -1',
+      '  ```',
+      '- [x] 2. 操作：按快捷键 → 预期：',
+      '  - 弹窗出现',
+      '- [X] 3. 清理：关闭窗口',
+    ].join('\n');
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: body({ acceptance }) }), []);
+  });
+
+  it('does not number-check an acceptance section that says 无 with a reason', () => {
+    assert.deepStrictEqual(
+      checkFormat({ title: TITLE, body: body({ acceptance: '无（纯文档改动）' }) }),
+      [],
+    );
+  });
+
+  each([
+    ['no number', '- [x] 启动：窗口出现', '1'],
+    ['starts at 2', '- [x] 2. 启动', '1'],
+    ['a gap', '- [x] 1. 准备\n- [x] 3. 启动', '2'],
+    ['a duplicate', '- [x] 1. 准备\n- [x] 1. 启动', '2'],
+    ['the old 操作 N label', '- [x] 1. 准备\n- [x] 操作 1：按快捷键', '2'],
+    ['a leading zero', '- [x] 01. 准备', '1'],
+    ['a nested box', '- [x] 1. 操作\n  - [x] 预期：弹窗出现', '2'],
+  ])('rejects acceptance boxes with %s', (_case, acceptance, position) => {
+    const problems = checkFormat({ title: TITLE, body: body({ acceptance }) });
+    assert.strictEqual(problems.length, 1);
+    assert.ok(problems[0].includes('从 1 开始连续编号'));
+    assert.ok(problems[0].includes(`第 ${position} 个复选框应以“${position}. ”开头`));
+  });
+
+  it('ignores headings inside HTML comments', () => {
+    const commented = body().replace('## 风险与后续', '<!--\n## 风险与后续\n-->');
+    assert.ok(checkFormat({ title: TITLE, body: commented }).includes('缺少小节“## 风险与后续”'));
+  });
+});
+
+describe('acceptance code blocks read only variables they set (Wakarito #126)', () => {
+  /** @param {string[]} lines */
+  const fenced = (lines) => ['  ```powershell', ...lines.map((l) => `  ${l}`), '  ```'].join('\n');
+
+  it('accepts blocks that set every $env:AGL_* variable they read', () => {
+    const acceptance = [
+      '- [ ] 1. 启动（终端 A）：窗口出现',
+      fenced([
+        "$env:AGL_USER_DATA_DIR = Join-Path $env:TEMP 'agl-accept-12'",
+        "$env:AGL_FAKE_MODEL = 'ok'",
+        'Remove-Item Env:AGL_DEV_TOKEN -ErrorAction SilentlyContinue',
+        'uv run python -m example',
+        'Write-Host $env:AGL_USER_DATA_DIR',
+      ]),
+      '- [ ] 2. 操作（终端 B）：查看备份；正文里提到 `$env:AGL_FAKE_MODEL` 不算读取',
+      fenced([
+        "Get-ChildItem (Join-Path $env:TEMP 'agl-accept-12\\backups')",
+        "$env:AGL_DEV_TOKEN = [Environment]::GetEnvironmentVariable('AGL_EVAL_TOKEN', 'User')",
+      ]),
+    ].join('\n');
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: body({ acceptance }) }), []);
+  });
+
+  it('rejects a second-terminal block that reads a variable set in another step (Wakarito PR #125 item 10)', () => {
+    const acceptance = [
+      '- [ ] 1. 启动（终端 A）：窗口出现',
+      fenced(["$env:AGL_USER_DATA_DIR = Join-Path $env:TEMP 'x'"]),
+      '- [ ] 2. 操作（终端 B）：查看备份',
+      fenced(["Get-ChildItem (Join-Path $env:AGL_USER_DATA_DIR 'backups')"]),
+    ].join('\n');
+    const problems = checkFormat({ title: TITLE, body: body({ acceptance }) });
+    assert.strictEqual(problems.length, 1);
+    assert.ok(problems[0].includes('第 2 项的代码块读取了 $env:AGL_USER_DATA_DIR'));
+  });
+
+  it('reports each unset variable once per block, braces and any letter case included', () => {
+    const code = [
+      'Remove-Item -Recurse ${env:AGL_USER_DATA_DIR}',
+      'Write-Host $env:agl_user_data_dir $env:AGL_FAKE_MODEL',
+      "if ($env:AGL_FAKE_MODEL -eq 'ok') {}",
+    ];
+    assertProblems(checkEnvReads(['- [ ] 3. 清理', fenced(code)].join('\n')), [
+      '第 3 项的代码块读取了 $env:AGL_USER_DATA_DIR',
+      '第 3 项的代码块读取了 $env:AGL_FAKE_MODEL',
+    ]);
+  });
+
+  it('treats an assignment in any letter case as setting the variable', () => {
+    const code = ["$env:agl_fake_model = 'ok'", 'Write-Host $env:AGL_FAKE_MODEL'];
+    assert.deepStrictEqual(checkEnvReads(['- [ ] 1. 启动', fenced(code)].join('\n')), []);
+  });
+
+  it('rejects a read that comes before the assignment in the same block', () => {
+    const code = ['Remove-Item -Recurse $env:AGL_USER_DATA_DIR', "$env:AGL_USER_DATA_DIR = 'x'"];
+    assertProblems(checkEnvReads(['- [ ] 1. 清理', fenced(code)].join('\n')), [
+      '第 1 项的代码块读取了 $env:AGL_USER_DATA_DIR',
+    ]);
+  });
+
+  it('checks a last block whose closing fence is missing', () => {
+    const acceptance = '- [ ] 1. 清理\n  ```powershell\n  Remove-Item $env:AGL_FAKE_MODEL';
+    assert.strictEqual(checkEnvReads(acceptance).length, 1);
+  });
+
+  it('does not name the previous item for a block under an unnumbered box', () => {
+    const acceptance = ['- [ ] 1. 准备', '- [ ] 启动', fenced(['Write-Host $env:AGL_FAKE_MODEL'])];
+    assertProblems(checkEnvReads(acceptance.join('\n')), ['没有编号的复选框下的代码块']);
+  });
+
+  it('names a block that comes before the first box', () => {
+    assertProblems(checkEnvReads(fenced(['Write-Host $env:AGL_FAKE_MODEL'])), [
+      '复选框之前的代码块',
+    ]);
+  });
+
+  it('holds for the acceptance example in the /pr skill', () => {
+    const skill = readFileSync(new URL('../.claude/skills/pr/SKILL.md', import.meta.url), 'utf8');
+    const example = /````markdown\r?\n([\s\S]*?)\r?\n\s*````/.exec(skill)?.[1];
+    assert.ok(example.includes('（终端 B）'));
+    const acceptance = (example ?? '').replace(/^ {3}/gm, '');
+    assert.strictEqual(checkNumbering(acceptance), undefined);
+    assert.deepStrictEqual(checkEnvReads(acceptance), []);
+  });
+});
+
+describe('acceptance progress', () => {
+  it('does not fail a PR whose acceptance boxes are not ticked yet (Wakarito ADR 0031)', () => {
+    const acceptance = '- [ ] 1. 准备：运行\n- [ ] 2. 操作：按快捷键 → 预期：弹窗出现（标准 1）';
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: body({ acceptance }) }), []);
+  });
+});
+
+describe('escapeCommandData', () => {
+  it('keeps a multi-line message on one line', () => {
+    assert.strictEqual(escapeCommandData('a\r\nb\nc'), 'a%0D%0Ab%0Ac');
+  });
+
+  it('escapes % first, so text that looks like an escape stays literal', () => {
+    assert.strictEqual(escapeCommandData('80% %0A'), '80%25 %250A');
+  });
+});
+
+/**
+ * Runs the script the way the PR workflow does: as its own Node process, with the PR text in
+ * environment variables. `undefined` leaves a variable unset.
+ * @param {string | undefined} mode
+ * @param {{ title?: string, body?: string }} [pr]
+ */
+function runCli(mode, { title, body: prBody } = {}) {
+  /** @type {NodeJS.ProcessEnv} */
+  const env = { ...process.env };
+  delete env['PR_TITLE'];
+  delete env['PR_BODY'];
+  if (title !== undefined) env['PR_TITLE'] = title;
+  if (prBody !== undefined) env['PR_BODY'] = prBody;
+  const result = spawnSync(process.execPath, mode === undefined ? [SCRIPT] : [SCRIPT, mode], {
+    env,
+    encoding: 'utf8',
+  });
+  const lines = result.stdout.split(/\r?\n/).filter((line) => line !== '');
+  return { code: result.status, lines, stderr: result.stderr };
+}
+
+describe('command line', () => {
+  it('format: exits 0 with a success line for a well-formed PR', () => {
+    const { code, lines } = runCli('format', { title: TITLE, body: body() });
+    assert.strictEqual(code, 0);
+    assert.deepStrictEqual(lines, ['PR 标题和正文格式正确']);
+  });
+
+  it('format: exits 1 and prints every problem as a one-line ::error:: annotation', () => {
+    const { code, lines } = runCli('format', { title: 'fix: bad', body: '' });
+    assert.strictEqual(code, 1);
+    assert.ok(lines.length > 1);
+    for (const line of lines) assert.match(line, /^::error::/);
+  });
+
+  it('format: treats missing environment variables as empty input instead of crashing', () => {
+    const { code, lines } = runCli('format');
+    assert.strictEqual(code, 1);
+    assert.match(lines[0], /^::error::/);
+  });
+
+  it('format: rejects a title with half-width parentheses', () => {
+    const { code, lines } = runCli('format', {
+      title: 'chore(process): port workflow tooling (移植流程工具)',
+      body: body(),
+    });
+    assert.strictEqual(code, 1);
+    assert.strictEqual(lines.length, 1);
+    assert.match(lines[0], /^::error::标题/);
+  });
+
+  it('format: escapes % first in quoted PR text, so text that looks like an escape stays literal', () => {
+    const { code, lines } = runCli('format', {
+      title: TITLE,
+      body: body({ acceptance: '- [ ] 覆盖率达到 80% %0A' }),
+    });
+    assert.strictEqual(code, 1);
+    assert.strictEqual(lines.length, 1);
+    assert.match(lines[0], /^::error::/);
+    assert.ok(lines[0].includes('实际是：覆盖率达到 80%25 %250A'));
+  });
+
+  it('accepts a body with Windows line endings (CRLF), as sent by the GitHub web editor', () => {
+    const crlf = (/** @type {string} */ text) => text.replace(/\n/g, '\r\n');
+    assert.strictEqual(runCli('format', { title: TITLE, body: crlf(body()) }).code, 0);
+
+    const gap = runCli('format', {
+      title: TITLE,
+      body: crlf(body({ acceptance: '- [x] 1. a\n- [ ] 3. b' })),
+    });
+    assert.strictEqual(gap.code, 1);
+    assert.strictEqual(gap.lines.length, 1);
+    assert.ok(gap.lines[0].includes('实际是：3. b'));
+  });
+
+  // The acceptance mode went away with the 用户验收清单 check (Wakarito ADR 0031).
+  each([['acceptance'], ['unknown'], [undefined]])('exits 2 with usage for mode %s', (mode) => {
+    const { code, lines, stderr } = runCli(mode, { title: TITLE, body: body() });
+    assert.strictEqual(code, 2);
+    assert.deepStrictEqual(lines, []);
+    assert.match(stderr, /^Usage: node scripts\/check-pr\.mjs format/);
+  });
+});

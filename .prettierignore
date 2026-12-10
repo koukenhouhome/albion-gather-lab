@@ -1,0 +1,14 @@
+package-lock.json
+node_modules/
+.work/
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+build/
+dist/
+*.egg-info/
+coverage/

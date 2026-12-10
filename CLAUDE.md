@@ -6,7 +6,26 @@
 
 ## 现状
 
-建仓阶段：只有 ADR 和基础文件。Python 工程（uv workspace）和 Wakarito 流程工具的移植都还没做，分别由建仓后的 Issue 完成（ADR 0002、0003）。
+建仓阶段：已有 ADR 和从 Wakarito 移植的流程工具（ADR 0003，#2）。Python 工程（uv workspace）还没建立，由 #3 完成。
+
+## 开发流程
+
+一个 Issue 一个工作树（`albion-gather-lab-<编号>`）一个 PR，主目录永远停在 `main`。完整规则见 `docs/WORKFLOW.md`；四个入口：`/issue` → `/start <编号>` → `/pr` → `/done <编号>`。
+
+- `.githooks/`：拒绝在 `main` 上提交和向 `main` 推送；`npm ci` 时自动启用（`core.hooksPath`，所有工作树共用）。服务器端还有规则集 `protect-main`。
+- `.claude/settings.json` + `scripts/claude-hooks.mjs`：在工具调用前拒绝主目录里的编辑和分支操作、推送到 `main`、合并 PR、切换 GitHub 账号；会话开始时写明会话角色（调度会话，或某个 Issue 的专属会话）。
+- Codex 只作为 Claude 的助手参与，委派时遵守 ADR 0007（沙箱、不联网、不碰游戏输入工具和数据目录、由 Claude 验收和提交）。
+
+## 常用命令
+
+```bash
+npm run verify        # 完成任何改动前都要通过：钩子检查、格式检查、工作流检查、脚本测试（#3 之后加入 Python 的检查）
+npm test              # 流程脚本的测试（node:test）
+npm run format        # 用 Prettier 格式化 Markdown、YAML、JSON
+node scripts/workspace.mjs start <编号> <类型> <英文名>   # 为 Issue 新建分支和同级工作树（/start 会调用）
+node scripts/workspace.mjs check <编号>                  # 确认当前目录是该 Issue 的工作树；提交和推送前都要运行
+node scripts/workspace.mjs done <编号>                   # PR 合并后删除工作树和分支（/done 会调用）
+```
 
 ## 旧项目
 

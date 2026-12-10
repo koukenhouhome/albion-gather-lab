@@ -1,0 +1,169 @@
+---
+name: pr
+description: 按本仓库的 PR 模板完成自检、AI 审查并创建 PR（含用户验收清单）。用法：/pr [Issue 编号]
+argument-hint: '[Issue 编号]'
+disable-model-invocation: true
+---
+
+关联的 Issue：$ARGUMENTS（没写时从分支名推断，例如 `fix/12-stale-frame-drop` 对应 #12）
+
+流程和约定以 `docs/WORKFLOW.md` 为准，本技能只说明操作步骤。不要合并 PR，合并由用户执行。
+
+所有命令都在该 Issue 的工作树里运行（`<主目录>-<编号>`，例如 `D:\src\albion-gather-lab-12`）。
+
+- 通常在这个 Issue 的专属会话里调用 `/pr`：这时当前目录就是工作树，命令不需要先 `cd`。
+- 在主目录会话里调用时（不强制用专属会话），会话的工作目录不会自动跟着变，每条命令都先进入工作树目录。
+- 两种情况下 `node scripts/workspace.mjs check <编号>` 都保留：它检查的是“现在确实在这个 Issue 的工作树和分支上”，不依赖会话是怎么开的。
+
+## 1. 自检
+
+1. 确认位置：运行 `node scripts/workspace.mjs check <编号>`。它只在“当前目录是该 Issue 的工作树、分支属于该 Issue”时成功；失败就停下来告诉用户，不要绕过。
+2. 运行 `npm run verify`，全部通过后再继续；失败就先修复。目前它只包含流程脚本的检查；Python 的检查（ruff、类型检查、`uv run pytest`）由 Issue #3 加进 `verify`。在那之前，改了 Python 代码时自己另外运行相应的 `uv run` 命令，并把结果写进“自动检查”。
+3. 运行 `/code-review` 审查本分支的改动。处理发现的问题，记录“发现了什么、怎么处理的”。
+
+## 2. 提交
+
+位置检查和提交写在同一条命令里。别的会话或用户可能在上一次检查之后动过目录，所以每次都重新检查：
+
+```powershell
+git status --short   # look for files that should not be committed
+node scripts/workspace.mjs check <编号> && git add -A && git commit -F <提交信息文件>
+```
+
+- 提交信息：英文约定式提交，结尾按全局指令和会话的要求写尾注（`Machine:` 行放在 `Co-Authored-By:` 之前）。信息文件放在 `.work/drafts/`（例如 `.work/drafts/commit-msg.txt`），不会被 `git add -A` 带进提交。
+- 提交信息里不写 `Closes #编号`、`Fixes #编号`：带关闭关键字的提交一进入默认分支就会关闭 Issue。关闭关键字只写在 PR 正文里。
+- 在 `main` 上提交会被 Git 钩子拒绝。被拒绝说明位置错了，不要用 `--no-verify`。
+
+## 3. 收集证据（Wakarito ADR 0032）
+
+证据直接写进 PR 正文，截图用 `gh --attach` 上传；不做本地报告，不让用户拖图。素材都在工作树里被忽略的 `.work\`：截图原件在 `.work\evidence\before\`、`.work\evidence\after\`，PR 正文、提交信息、评论的草稿在 `.work\drafts\`。
+
+**现在没有截图工具**：工作台（Issue #7）做出来之前，Claude 自己截不了图。所以：
+
+- 没有可见变化，或用户没有提供截图时，“前后对比”写 `无（原因：还没有截图工具，见 #7）`，不要编造截图，也不要用别的办法凑；
+- 变化是可见的、并且用户提供了截图时：把文件放进 `.work\evidence\before\` 和 `.work\evidence\after\`（文件名相同），按下面的第 1、2 步生成片段；
+- 工作台可用之后，这一节改成用它截“修改前”和“修改后”，Issue #7 完成时同步更新本技能和 `docs/WORKFLOW.md`。
+
+1. **生成“前后对比”片段**：`node scripts/evidence-md.mjs compare <场景>... > .work/drafts/compare.md`。每个场景一个 `#### 对比 N`，修改前在上、修改后在下（上下排列比表格里并排更好读）；缺一边的写“无（原因）”。把全角括号里的占位换成：每边一句说明、图片的说明文字、对应的验收标准编号。gh 的 `--attach` 参数打印在标准错误输出里。
+2. **截图方式**写在“前后对比”第一行：工作台截屏 / 用户提供 / 录像帧，提交号，内容来源（哪局游戏、哪个场景）。
+3. **数字要实测**：延迟、帧率、准确率、尺寸这类数字要么测量，要么写明“未测”。感知类的结论不要凭几张截图宣布成功（要有数据集和指标，见 `CLAUDE.md` 的工程规则）。
+4. **内容规则**：游戏截图可以直接贴，不需要遮挡（ADR 0002）；但不能含密钥、令牌、账号信息和本机绝对路径。模型权重、数据集和录像不进仓库，也不当附件贴出整份（ADR 0006）。
+
+## 4. 写 PR
+
+1. **读取 `.github/pull_request_template.md`**，保留全部 `##`、`###` 小节和顺序，删除 HTML 注释。草稿写到 `.work/drafts/pr-body.md`（UTF-8）。
+2. **标题**：英文约定式提交 + 全角括号里的中文说明，类型与 Issue 前缀对应（【功能】feat、【缺陷】fix、【文档】docs、【重构】refactor、【测试】test、【维护】chore/build/ci）。括号里的范围用模块名：`contracts`、`io`、`agent`、`workbench`、`data`，流程类用 `process`，例如 `chore(process): port workflow tooling（移植开发流程工具）`。
+3. **关联 Issue**：`Closes #<编号>`。
+4. **改动说明**：改了什么、为什么；方案的选择链接到 Issue 的“决定”，不重复。
+5. **验证与证据**：四个 `###` 小节都要有内容，没有时写“无（原因）”（`check-pr.mjs format` 会检查）。
+   - `### 自动检查`：`npm run verify` 的结果和测试数量的变化（例如“812 → 830”）、新增或修改的测试；Python 检查接入 `verify` 之前，另写自己运行的 `uv run` 命令及结果；安全相关时写反向检查的结果。
+   - `### AI 审查`：`/code-review` 的发现和处理，每条写“已修复”或“不修改（原因）”。
+   - `### 前后对比`：第 3 节生成的片段。没有可见变化，或没有截图时写“无（原因）”，没有截图工具时的原因见第 3 节。
+   - `### 验收标准对照`：表格 `| 标准 | 证据 |`，Issue 的每条验收标准一行，证据写对比项、测试名或文档改动；没有自动证据的写“由用户验收第 N 项确认”。**创建前逐条核对**：每条标准都有一行、每行都有证据。
+6. **用户验收**：有界面或行为变化时，根据 Issue 的“验收标准”逐条写成复选框，每一步写清“操作 → 预期”。有前后对比时第 1 项是 `- [ ] 1. 阅读：前后对比和验收标准对照 → 预期：……（标准 N）`，准备从第 2 项开始。开头和结尾使用下面的命令（替换尖括号里的内容：`<工作树目录>` 写绝对路径，`<编号>` 是 Issue 编号）。没有界面或行为变化时写“无（原因）”。
+
+   编号规则（详见 `docs/WORKFLOW.md` 第 3 节；`check-pr.mjs format` 会检查是否从 1 开始连续）：
+   - 每个复选框以“N. ”开头，从 1 开始连续编号，准备、启动、清理也编号；编号后面写类别，不再写“操作 1”这类第二套编号；
+   - 操作和阅读类条目末尾注明对应的验收标准，例如“（标准 2）”；Issue 的验收标准还没有编号时，先用 `/issue` 补上；
+   - 复验时在末尾接着往后编，例如 `- [ ] 15. 复验：重做第 10 项 → 预期：……`，不改已有编号；
+   - 复选框下面不嵌套复选框，多个预期用普通列表。
+
+   ````markdown
+   - [ ] 1. 准备（终端 A）：打开两个 PowerShell 7 窗口，下面叫“终端 A（运行程序）”和“终端 B（其他命令）”。PR 页面显示分支落后于 main（出现“Update branch”按钮）时，先点“Update branch”，等 CI 通过后再验收。然后在终端 A 运行下面的命令：确认 `git status --short` 没有输出（没有未提交的改动）；点过“Update branch”时运行 `git pull --ff-only`，输出里有 `package-lock.json` 时再运行 `npm ci`，有 `uv.lock` 时再运行 `uv sync`；最后一条显示的提交号与本 PR 的最新提交一致
+     ```powershell
+     Set-Location <工作树目录>
+     git status --short
+     git pull --ff-only   # only after "Update branch"
+     git log -1 --format='%h %s'
+     ```
+   - [ ] 2. 启动（终端 A）：用隔离的数据目录启动，程序开始运行
+     ```powershell
+     Set-Location <工作树目录>
+     $env:AGL_DATA_ROOT = Join-Path $env:TEMP 'agl-accept-<编号>'
+     New-Item -ItemType Directory -Force $env:AGL_DATA_ROOT | Out-Null
+     uv run <启动命令>
+     ```
+   - [ ] 3. 操作：…… → 预期：……（标准 1）
+   - [ ] 4. 操作（终端 B）：程序保持运行，查看数据目录 → 预期：……（标准 2）
+     ```powershell
+     Get-ChildItem (Join-Path $env:TEMP 'agl-accept-<编号>')
+     ```
+   - [ ] 5. 清理（终端 A）：停止程序（Ctrl+C），等终端 A 回到提示符后运行
+     ```powershell
+     Remove-Item -Recurse -Force (Join-Path $env:TEMP 'agl-accept-<编号>') -ErrorAction SilentlyContinue
+     Remove-Item Env:AGL_DATA_ROOT -ErrorAction SilentlyContinue
+     ```
+   ````
+
+   **终端和代码块**（Wakarito #126）：用户一次复制一个代码块，可能贴进另一个窗口，也记不住前面设过什么，所以每一块都要自给自足（`scripts/check-pr.test.mjs` 会用上面的示例检查这条规则）：
+   - **给终端起名**：只用一个窗口时不写终端。程序运行时还要输入命令（查看文件、生成测试文件）时用两个窗口，叫“终端 A（运行程序）”和“终端 B（其他命令）”，在第一个带代码块的“准备”里说明打开两个窗口；之后每个带代码块的步骤在类别后注明“（终端 A）”或“（终端 B）”。
+   - **按顺序做到这一步、复制到写明的终端里就能运行**：需要工作树目录的块以 `Set-Location <工作树目录>` 开头（新窗口默认在用户目录）。
+   - **不读取别的步骤设置的环境变量**：路径直接写出来，例如 `Join-Path $env:TEMP 'agl-accept-<编号>'`，不写 `$env:AGL_DATA_ROOT`；终端 B 和清理都一样。
+   - **每个“启动”块把这次需要的环境变量全部设置一遍**（数据目录等），不需要的用 `Remove-Item Env:<名字> -ErrorAction SilentlyContinue` 去掉；换数据目录重启时也写完整的启动块，不写“同上，只改目录”。
+   - **机器检查**：`check-pr.mjs format` 发现“用户验收”的代码块读取 `$env:AGL_*`、却没有在同一块里赋值时报错。漏写 `Set-Location`、读取其他变量的情况查不出来，要靠第 5 节的试跑发现。
+
+   验收在工作树里进行，所以清单里没有 `git switch`，也不需要 `npm ci`、`uv sync`：依赖在 `/start` 时已经装好，PR 改了依赖时由 Claude 在提交前重新安装。工作树在合并后由 `/done` 删除，“清理”里不删。清单里提到 `/done`、`/pr` 这类斜杠命令时，写明“在 Claude 的对话框里输入”，它们不是 PowerShell 命令。
+
+   “启动”里的数据目录：
+   - `AGL_DATA_ROOT` 指向模型权重、数据集和录像所在的数据目录（ADR 0006）。验收用隔离的临时目录，不指向用户真实的数据目录，避免验收步骤写坏真实数据；需要真实权重的验收，在步骤里写明让用户自己把 `AGL_DATA_ROOT` 指向哪里，并在“未验证”里注明。
+   - 需要游戏画面的验收，写明游戏窗口模式、分辨率和停在哪个场景；涉及游戏输入的步骤必须遵守 ADR 0004 的安全限制，这些限制没有全部实现并通过测试之前，不写会发送输入的验收步骤。
+   - 写验收清单前，先看同一领域上一个已合并 PR 的验收清单，沿用已经验证过的步骤。
+
+7. **风险与后续**：两个 `###` 小节，没有内容时写“无（原因）”。
+   - `### 未验证`：没有测到的情况和原因；用户验收里没有试跑的步骤（第 5 节），写明是哪几项、为什么没有试跑（例如“第 2、7 项启动程序，第 3～6 项是游戏里的操作”）。
+   - `### 后续`：新发现的问题（另开 Issue 并链接）、合并后要做的检查（`/done` 会照着做）。
+8. **本地自查格式**：把标题和正文放进环境变量 `PR_TITLE`、`PR_BODY`，运行 `node scripts/check-pr.mjs format`，通过后再创建。
+
+## 5. 推送并创建
+
+推送时写明分支名，不写 `HEAD`（`HEAD` 是“当前所在的分支”，位置错了就会推到别的分支）：
+
+```powershell
+gh api user --jq .login   # must equal the CLAUDE_GH_USER variable, otherwise stop and tell the user
+node scripts/workspace.mjs check <编号> && git push -u origin <分支名>
+```
+
+**创建前试跑用户验收的代码块**（Wakarito #126）：推送之后、创建之前（“准备”里的 `git pull --ff-only` 要有上游分支），把不需要游戏或界面操作的代码块（准备、查看文件、生成测试文件、清理）按清单顺序逐块试跑。每一块存成 `.work/drafts/trial/<项号>.ps1`，各用一个新进程运行：
+
+```powershell
+pwsh -NoProfile -File .work/drafts/trial/<项号>.ps1
+```
+
+- 每一块用一个新进程，比真实情况更严：真实的终端 A 会保留前面步骤设置的东西，新进程什么都没有，所以能在新进程里跑通的块，在哪个窗口都能跑。新进程仍然继承用户级的环境变量，用户的新窗口也一样。
+- 看完整输出，不只看退出码：`Get-ChildItem` 找不到路径这类非终止错误，退出码仍然是 0。出现报错、变量是空的、路径不对都算失败，改清单后重跑。读取程序产生的文件的块这时会报“找不到路径”，这是预期的；确认报错里显示的是写出来的完整路径，而不是空变量造成的错误。
+- 不试跑：启动程序（`uv run …`）、打开窗口的命令（`notepad` 等）和游戏里的操作。这些步骤写进“未验证”（第 4 节第 7 步）。试跑发现问题时先改草稿 `.work/drafts/pr-body.md`，重新运行 `check-pr.mjs format`，再创建。
+- 没有 `pwsh` 的机器上不能试跑：把这些块也写进“未验证”，注明没有 `pwsh`，未试跑。不为了试跑改用别的 shell 改写清单。
+
+```powershell
+Push-Location .work/drafts   # gh resolves the image paths in the body from the body file's folder
+gh pr create --base main --head <分支名> --title "<标题>" --body-file pr-body.md --attach '../evidence/before/<场景>.png' --attach '../evidence/after/<场景>.png'
+Pop-Location
+```
+
+- 没有截图时去掉 `--attach`。`--attach` 的参数用 `evidence-md.mjs compare` 打印的那一行。正文里引用了的图片原地换成 `https://github.com/user-attachments/assets/<id>`，没引用的追加在正文末尾（说明漏写了引用，要补上）。
+- **让图片点击能打开原图**：取回正文，包成 `[![说明](地址)](地址)` 再写回（编辑正文不触发 CI）：
+
+  ```powershell
+  $pr = gh pr view <分支名> --json number,body | ConvertFrom-Json
+  [IO.File]::WriteAllText((Resolve-Path .work/drafts/pr-body.md), $pr.body)
+  node scripts/evidence-md.mjs link .work/drafts/pr-body.md
+  gh pr edit $pr.number --body-file .work/drafts/pr-body.md
+  ```
+
+  然后打开 PR 页面看一遍图片是否都显示。
+
+推送到 `main` 会被 Git 钩子拒绝；不要用 `--no-verify`，也不要强制推送到 `main`。
+
+只有用户调用 `/pr` 才推送并创建 PR；用户说“开始处理”时，做到 `npm run verify` 通过并汇报为止。创建后告诉用户：PR 链接、CI 状态、工作树目录。CI 只在推送新提交时运行（Wakarito ADR 0031）：勾选验收项、编辑正文和合并都不触发。验收是否勾完不影响检查是否全绿。
+
+PR 创建后到用户验收结束前，不要改动这个工作树里的文件：用户正在这个目录里验收。
+
+**修复成批推送**：每推送一次，CI 就完整运行一次，所以验收中的修复攒在一起推送。
+
+1. 用户发现某一项不符时，先把整张清单做完，把所有失败项写进 PR 评论（“第 N 项失败：现象……”）再交给 Claude；只有某一项挡住了后面所有步骤时才提前交。
+2. Claude 读完全部失败项，修复前先在工作树里运行 `git pull --ff-only`（用户可能点过“Update branch”而没有提；没有新提交时它什么也不做），再一次修好。
+3. 先改 PR 正文：在清单末尾为每个失败项追加复验条目，接着往后编号；本地运行 `node scripts/check-pr.mjs format` 确认编号。以后改 PR 标题时也一样先在本地检查：标题会成为 `main` 上的提交信息，推送之后才改的标题，CI 要等下一次推送才检查。编辑正文不触发 CI，所以要在推送之前改，推送触发的那次运行才会检查新正文。
+4. 一次提交、一次推送（命令同上），然后告诉用户复验从第几项开始。
+5. 修复改变了画面、并且有新的截图（用户提供，或工作台可用之后自己截的）时，把有变化的截图放进 `.work\evidence\after\`（覆盖旧文件），用 `evidence-md.mjs compare` 生成片段，写成一条“复验对比”评论，用 `gh pr comment <编号> --body-file <草稿> --attach …` 贴出（同样在草稿所在目录运行），清单末尾的复验条目指向这条评论。PR 正文里原来的对比不改：它记录的是当时验收的版本。
+
+合并后的收尾用 `/done <编号>`，在主目录会话里调用（一个会话不能删除自己所在的目录）。

@@ -1,0 +1,92 @@
+name: 缺陷
+description: 软件的行为与预期不符
+title: '【缺陷】模块：'
+labels: ['type:bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        标题格式：`【缺陷】模块：详细描述`，写到半年后只看标题也能想起是什么事。
+        选填项没有内容时写“无（原因）”；“调查结论”到“决定”可以先保留默认值，调查后再更新。
+  - type: textarea
+    id: summary
+    attributes:
+      label: 现象概要
+      description: 一两句话说明哪里不对。
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境
+      description: 提交号、Windows 版本、显示缩放、游戏窗口模式和分辨率、截屏后端（例如 dxcam、Windows Graphics Capture）。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 编号的步骤；需要命令时给出可以直接复制的 PowerShell 命令。
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 证据
+      description: |
+        截图或日志片段。游戏截图可以直接贴，不需要遮挡（ADR 0002）。截图用 `gh issue create/edit --attach` 上传（网页上直接拖进来也可以），写成点击能打开原图的 `[![说明](地址)](地址)`，并注明来源（工作台截屏 / 用户提供 / 录像帧）。
+      value: 无（尚未收集）
+  - type: checkboxes
+    id: reproduced
+    attributes:
+      label: 复现确认
+      options:
+        - label: 已按上述步骤复现（在评论中注明由谁、何时、在哪个版本上复现）
+  - type: textarea
+    id: root-cause
+    attributes:
+      label: 调查结论
+      description: 根本原因，以及判断依据。
+      value: 待调查
+  - type: textarea
+    id: options
+    attributes:
+      label: 方案选项
+      description: 至少包括结合本项目的推荐方案和业界常规方案；两者不同时写明差别。
+      value: |
+        | 方案 | 做法 | 优点 | 缺点 | 成本 |
+        |---|---|---|---|---|
+        | A（推荐） |  |  |  |  |
+        | B |  |  |  |  |
+
+        推荐理由：
+  - type: textarea
+    id: decision
+    attributes:
+      label: 决定
+      description: 选了哪个方案、为什么。影响长期架构的决定另写 ADR，这里放链接。
+      value: 待决定
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      description: 做到什么程度算完成，每一条从 1 开始编号；PR 的用户验收清单从这里生成，并用“（标准 N）”指向这里。
+      value: |
+        - [ ] 1.
+    validations:
+      required: true
