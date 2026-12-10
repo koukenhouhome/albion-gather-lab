@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Node (workflow scripts, ADR 0003)
+node_modules/
+
+# A worktree's screenshots and drafts; uploaded to GitHub, never committed
+.work/
+
+# Models, datasets, recordings and raw game frames live outside the repo (ADR 0006)
+*.pt
+*.onnx
+*.engine
+*.mp4
+*.mkv
+*.avi
+/data/
+/sessions/
+/recordings/
+/runs/
+
+# Local configuration
+.env
+.env.*
+.claude/settings.local.json
