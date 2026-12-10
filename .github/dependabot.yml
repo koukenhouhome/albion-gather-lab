@@ -1,7 +1,20 @@
 version: 2
 updates:
-  # package.json only holds prettier; the uv ecosystem is added with the Python tooling (Issue #3).
+  # package.json holds prettier and pyright (the Python type checker, Issue #3).
   - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  # The uv workspace: every member's dependencies and the dev group, through the root uv.lock.
+  - package-ecosystem: uv
     directory: /
     schedule:
       interval: weekly

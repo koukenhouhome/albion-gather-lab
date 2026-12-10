@@ -3,8 +3,7 @@ name: CI
 # Wakarito ADR 0031: runs only when a PR is opened or reopened or new commits are pushed to it (the
 # default pull_request types). Editing the PR body, e.g. ticking acceptance boxes, does not run it,
 # and neither does merging: main gets exactly the code this run tested on the PR (after "Update
-# branch" when the PR was behind). Python checks (ruff, type check, pytest via uv) are added in
-# Issue #3.
+# branch" when the PR was behind).
 on:
   pull_request:
 
@@ -43,6 +42,29 @@ jobs:
       - run: npm ci
       - run: npm run format:check
       - run: npm test
+
+  python:
+    name: Python 检查（ruff、pyright、import-linter、pytest）
+    # Windows, the only platform the project runs on (Issue #3): later dependencies such as dxcam
+    # and windows-capture ship Windows wheels only.
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # Takes the uv version from `required-version` in pyproject.toml; uv then installs the
+      # Python version named in .python-version.
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      # pyright is an npm devDependency.
+      - run: npm ci
+      # A fresh checkout must sync from the committed lockfile as is (Issue #3, 验收标准 2).
+      - run: uv sync --locked
+      - run: npm run check:py
 
   workflows:
     name: 工作流静态检查（actionlint）
