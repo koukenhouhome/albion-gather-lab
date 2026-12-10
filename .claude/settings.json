@@ -1,0 +1,52 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(gh pr merge:*)",
+      "PowerShell(gh pr merge:*)",
+      "Bash(gh auth login:*)",
+      "PowerShell(gh auth login:*)",
+      "Bash(gh auth logout:*)",
+      "PowerShell(gh auth logout:*)",
+      "Bash(gh auth switch:*)",
+      "PowerShell(gh auth switch:*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/scripts/claude-hooks.mjs\" pre-command || true",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/scripts/claude-hooks.mjs\" pre-edit || true",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/scripts/claude-hooks.mjs\" session-start || true",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+#!/bin/sh
+# A merge that is not a fast-forward creates a commit without running pre-commit; Git runs this
+# hook instead. Apply the same rule: no commits on main (Wakarito ADR 0016, adopted by ADR 0003).
+
+exec "$(dirname "$0")/pre-commit"

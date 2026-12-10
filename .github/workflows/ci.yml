@@ -1,0 +1,61 @@
+name: CI
+
+# Wakarito ADR 0031: runs only when a PR is opened or reopened or new commits are pushed to it (the
+# default pull_request types). Editing the PR body, e.g. ticking acceptance boxes, does not run it,
+# and neither does merging: main gets exactly the code this run tested on the PR (after "Update
+# branch" when the PR was behind). Python checks (ruff, type check, pytest via uv) are added in
+# Issue #3.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-format:
+    name: PR 标题与正文格式
+    # Dependabot PRs have no issue and do not follow the template (docs/WORKFLOW.md, 例外).
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      # A body edited after the last push is checked on the next push; /pr checks it locally first.
+      - run: node scripts/check-pr.mjs format
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+
+  checks:
+    name: 格式、脚本单元测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm test
+
+  workflows:
+    name: 工作流静态检查（actionlint）
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      # Pinned by digest (actionlint 1.7.12, same version as the local winget package) so the
+      # image cannot change under us. The image bundles shellcheck, so run: scripts are checked too.
+      # Dependabot does not see this pin. To update: take the tag's digest from
+      # https://hub.docker.com/r/rhysd/actionlint/tags, replace version and digest here, and keep
+      # the local winget package (rhysd.actionlint) on the same version.
+      - run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo
+          rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          -color

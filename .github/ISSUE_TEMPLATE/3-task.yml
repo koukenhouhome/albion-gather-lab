@@ -1,0 +1,55 @@
+name: 任务
+description: 文档、重构、测试、维护（依赖、构建、CI）等不改变产品行为的工作
+title: '【类型】模块：'
+body:
+  - type: markdown
+    attributes:
+      value: |
+        标题格式：`【文档】`、`【重构】`、`【测试】`或`【维护】`开头，再写`模块：详细描述`。
+        提交后请添加与下面“类型”对应的标签：文档 `type:docs`、重构 `type:refactor`、测试 `type:test`、维护 `type:chore`（Claude 创建时会自动添加）。
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 类型
+      options:
+        - 文档
+        - 重构
+        - 测试
+        - 维护
+    validations:
+      required: true
+  - type: textarea
+    id: background
+    attributes:
+      label: 背景与目标
+      description: 为什么要做、做完后有什么改善。
+    validations:
+      required: true
+  - type: textarea
+    id: current-state
+    attributes:
+      label: 现状
+      description: |
+        现在是什么样子。分开写“已验证”（附依据：读了哪个文件哪一行、哪次截图）和“推测”；有截图时用 `--attach` 附上并注明来源。
+      value: 无（尚未调查）
+  - type: textarea
+    id: approach
+    attributes:
+      label: 做法
+      description: 计划怎么做；有多个可选做法时列出并标出推荐。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      description: 做到什么程度算完成，每一条从 1 开始编号；PR 的用户验收清单从这里生成，并用“（标准 N）”指向这里。
+      value: |
+        - [ ] 1.
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: 范围外
+      value: 无（原因）

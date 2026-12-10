@@ -1,0 +1,19 @@
+#!/bin/sh
+# Refuses commits on main. Every change is made on an issue branch in its own worktree and
+# reaches main through a pull request; GitHub creates the commits on main when a PR is
+# squash-merged (Wakarito ADR 0016, adopted by ADR 0003).
+#
+# Plain POSIX sh on purpose: the hook must keep working when Node is not on PATH.
+
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null)
+
+if [ "$branch" = "main" ]; then
+  cat >&2 <<'EOF'
+已拒绝：不能在 main 上提交。
+所有改动都在 Issue 自己的工作树里做，再通过 PR 合并（见 docs/WORKFLOW.md）。
+新建工作树：在主目录运行 node scripts/workspace.mjs start <Issue 编号> <类型> <英文名>
+EOF
+  exit 1
+fi
+
+exit 0
