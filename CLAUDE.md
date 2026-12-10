@@ -6,7 +6,7 @@
 
 ## 现状
 
-建仓阶段：已有 ADR、从 Wakarito 移植的流程工具（ADR 0003，#2）和 uv workspace 骨架（#3）：四个空包 `packages/{contracts,io,agent,workbench}`，导入名 `agl_contracts`、`agl_io`、`agl_agent`、`agl_workbench`。Python 3.14 和 GPU 推理环境见 ADR 0009。
+建仓阶段：已有 ADR、从 Wakarito 移植的流程工具（ADR 0003，#2）和 uv workspace 骨架（#3）：四个包 `packages/{contracts,io,agent,workbench}`，导入名 `agl_contracts`、`agl_io`、`agl_agent`、`agl_workbench`。`contracts` 已有 v0 最小契约（#4，Pydantic）：时间戳、带坐标系的点（`ScreenPoint`、`ClientPoint`）和换算、帧、事件、动作意图、JSONL 读写；其余三个包还是空的。Python 3.14 和 GPU 推理环境见 ADR 0009。
 
 ## 开发流程
 

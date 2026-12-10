@@ -3,7 +3,9 @@ name = "agl-contracts"
 version = "0.0.0"
 description = "Shared data contracts: frames, observations, events, action intents, coordinate systems, timestamps."
 requires-python = ">=3.14,<3.15"
-dependencies = []
+dependencies = [
+    "pydantic>=2.14.4",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14"]

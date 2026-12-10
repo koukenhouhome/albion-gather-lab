@@ -53,6 +53,9 @@ include = ["packages", "tests"]
 pythonVersion = "3.14"
 pythonPlatform = "Windows"
 typeCheckingMode = "strict"
+# A `pyright: ignore` that no longer suppresses anything is an error, so tests can prove that
+# pyright rejects a mix-up (e.g. a ScreenPoint where a ClientPoint is expected, Issue #4).
+reportUnnecessaryTypeIgnoreComment = "error"
 venvPath = "."
 venv = ".venv"
 
