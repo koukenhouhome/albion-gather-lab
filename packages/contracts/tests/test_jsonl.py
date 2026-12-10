@@ -8,6 +8,7 @@ import pytest
 from agl_contracts import (
     SCHEMA_VERSION,
     ActionIntent,
+    ClientGeometry,
     ClientPoint,
     Event,
     FrameMeta,
@@ -18,6 +19,7 @@ from agl_contracts import (
     MouseClick,
     MouseMove,
     Record,
+    ScreenPoint,
     Timestamp,
     dump_record,
     load_record,
@@ -30,7 +32,12 @@ FRAME = FrameRef(frame_id=41)
 
 # One of every record type, and every action type inside an intent.
 RECORDS: list[Record] = [
-    FrameMeta(frame_id=41, ts=TS, source="fake", width=1920, height=1080),
+    FrameMeta(
+        frame_id=41,
+        ts=TS,
+        source="fake",
+        geometry=ClientGeometry(origin=ScreenPoint(x=-1920, y=0), width=1920, height=1080),
+    ),
     Event(event_id="e1", ts=TS, kind="session_started"),
     Event(
         event_id="e2",
@@ -108,7 +115,7 @@ def test_blank_lines_are_skipped(tmp_path: Path) -> None:
     "line",
     [
         '{"record_type": "unknown"}',
-        dump_record(RECORDS[0]).replace('"schema_version":1', '"schema_version":2'),
+        dump_record(RECORDS[0]).replace('"schema_version":2', '"schema_version":3'),
         "not json",
     ],
     ids=["unknown-type", "future-version", "not-json"],
