@@ -9,16 +9,12 @@ from typing import Annotated, Final, Literal
 
 from pydantic import Field, JsonValue
 
-from agl_contracts._model import ContractModel
+from agl_contracts._model import ContractModel, Identifier, NonNegativeInt, PositiveInt
 from agl_contracts.clock import Timestamp
 from agl_contracts.coords import ClientPoint
 
 SCHEMA_VERSION: Final = 1
 """Bump when a record changes incompatibly; readers reject versions they do not know."""
-
-type NonNegativeInt = Annotated[int, Field(ge=0)]
-type PositiveInt = Annotated[int, Field(gt=0)]
-type Identifier = Annotated[str, Field(min_length=1)]
 
 
 class FrameRef(ContractModel):
@@ -59,6 +55,8 @@ class Event(ContractModel):
     frame: FrameRef | None = None
     """The frame the event was seen in, if any."""
     payload: dict[str, JsonValue] = Field(default_factory=dict[str, JsonValue])
+    """Finite JSON values only. Treat it as read-only: the model is frozen but the dict is not,
+    and because of it an `Event` is not hashable."""
 
 
 class Issuer(StrEnum):

@@ -90,6 +90,13 @@ def test_event_payload_must_be_json() -> None:
         Event(event_id="e2", ts=TS, kind="x", payload={"a": object()})  # pyright: ignore[reportArgumentType]
 
 
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_event_payload_rejects_non_finite_floats(value: float) -> None:
+    # JSON cannot hold them; Pydantic would write null and the round trip would change the record.
+    with pytest.raises(ValidationError):
+        Event(event_id="e1", ts=TS, kind="x", payload={"nested": [value]})
+
+
 def test_event_frame_is_optional() -> None:
     assert Event(event_id="e1", ts=TS, kind="session_started").frame is None
 

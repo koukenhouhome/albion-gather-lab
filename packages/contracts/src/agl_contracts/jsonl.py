@@ -29,14 +29,16 @@ def write_jsonl(path: Path, records: Iterable[Record]) -> None:
 
 def iter_jsonl(path: Path) -> Iterator[Record]:
     """Yield the records in `path`, skipping blank lines."""
-    with path.open(encoding="utf-8") as file:
-        for line_no, line in enumerate(file, start=1):
-            if not line.strip():
+    # Binary mode so that a decoding error is reported with its line, like any other bad line.
+    with path.open("rb") as file:
+        for line_no, raw in enumerate(file, start=1):
+            if not raw.strip():
                 continue
             try:
-                yield load_record(line)
-            except ValueError as exc:
+                record = load_record(raw.decode("utf-8"))
+            except ValueError as exc:  # includes UnicodeDecodeError and ValidationError
                 raise ValueError(f"{path}:{line_no}: invalid record") from exc
+            yield record
 
 
 def read_jsonl(path: Path) -> list[Record]:

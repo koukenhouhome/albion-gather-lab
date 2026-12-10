@@ -119,3 +119,12 @@ def test_bad_lines_report_file_and_line(tmp_path: Path, line: str) -> None:
 
     with pytest.raises(ValueError, match=r"bad\.jsonl:2"):
         read_jsonl(path)
+
+
+def test_undecodable_line_reports_file_and_line(tmp_path: Path) -> None:
+    path = tmp_path / "bad.jsonl"
+    # A UTF-8 sequence cut in the middle, as in a recording truncated mid-write.
+    path.write_bytes(dump_record(RECORDS[0]).encode() + b"\n" + b'{"kind": "\xe6\x97"}\n')
+
+    with pytest.raises(ValueError, match=r"bad\.jsonl:2"):
+        read_jsonl(path)

@@ -5,13 +5,11 @@ Integer nanoseconds avoid float rounding, so a timestamp survives a JSON round t
 
 import time
 from collections.abc import Callable
-from typing import Annotated, Self
+from typing import Self
 
-from pydantic import Field, model_validator
+from pydantic import model_validator
 
-from agl_contracts._model import ContractModel
-
-type NonNegativeInt = Annotated[int, Field(ge=0)]
+from agl_contracts._model import ContractModel, NonNegativeInt
 
 
 class Timestamp(ContractModel):

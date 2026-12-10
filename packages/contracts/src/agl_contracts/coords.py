@@ -10,13 +10,9 @@ scale factor takes part (Issue #4).
 """
 
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Literal, Self
 
-from pydantic import Field
-
-from agl_contracts._model import ContractModel
-
-type PositiveInt = Annotated[int, Field(gt=0)]
+from agl_contracts._model import ContractModel, PositiveInt
 
 
 class CoordinateSpace(StrEnum):
