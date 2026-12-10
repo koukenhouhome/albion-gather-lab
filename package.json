@@ -19,7 +19,7 @@
     "workspace": "node scripts/workspace.mjs",
     "py:format:check": "uv run --locked ruff format --check",
     "py:lint": "uv run --locked ruff check",
-    "py:types": "pyright",
+    "py:types": "uv sync --locked --quiet && pyright",
     "py:imports": "uv run --locked lint-imports",
     "py:test": "uv run --locked pytest",
     "check:py": "npm run py:format:check && npm run py:lint && npm run py:types && npm run py:imports && npm run py:test",

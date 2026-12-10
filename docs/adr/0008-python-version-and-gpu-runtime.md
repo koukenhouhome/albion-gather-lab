@@ -22,7 +22,7 @@
 | ----------------------- | -------- | ---------------------------------------- |
 | torch（cu132 源）       | 2.15.0   | cp311–cp315                              |
 | torch（cu130 源）       | 2.14.1   | cp310–cp315                              |
-| torch（cu128 源）       | 2.11.0   | cp310–cp314（不再更新）                  |
+| torch（cu128 源）       | 2.11.0   | cp310–cp314（最新只到 2.11.0）           |
 | torch（PyPI）           | 2.15.0   | cp311–cp315，约 120 MiB，只有 CPU 构建   |
 | onnxruntime-gpu（PyPI） | 1.32.0   | cp311–**cp314**，CUDA 13.0、cuDNN 9 构建 |
 | numpy                   | 2.5.5    | cp312–cp315                              |
@@ -62,14 +62,14 @@
 
 ## 备选方案
 
-| 方案                                       | 优点                                       | 缺点                                                                        | 为什么没选                                   |
-| ------------------------------------------ | ------------------------------------------ | --------------------------------------------------------------------------- | -------------------------------------------- |
-| Python 3.15                                | 最新                                       | onnxruntime-gpu 和 dxcam 还没有 3.15 的 Windows 安装包                      | 关键依赖装不上                               |
-| Python 3.13                                | 生态更成熟，各种包的支持时间更长           | 实测和 3.14 没有差别                                                        | 规则是选关键依赖都支持的最新版本             |
-| PyTorch cu128 构建                         | 第一个支持 Blackwell 的 CUDA 版本          | 官方源停在 torch 2.11，和 PyPI 上 CUDA 13 构建的 onnxruntime-gpu 大版本不同 | 不再更新，也无法和 ONNX Runtime 共用 CUDA 库 |
-| 安装系统级 CUDA Toolkit，让各个库共用      | 不依赖 torch 带的动态库                    | 多一个要手动安装和升级的系统组件，版本要和每个库对齐                        | Python 安装包已经自带所需的库                |
-| PyPI 上的 torch（CPU 构建）加 ONNX Runtime | 安装包小（约 120 MiB，CUDA 构建约 2.9 GB） | 训练和 PyTorch 推理只能用 CPU；ONNX Runtime 也找不到 CUDA 库                | 检测模型的训练和对比需要 GPU                 |
-| 用系统 Python 或 winget 安装的 Python      | 不需要 uv 下载解释器                       | 全局规则规定 Python 只用 uv 管理                                            | 与本机环境规则冲突                           |
+| 方案                                       | 优点                                              | 缺点                                                                                                 | 为什么没选                                         |
+| ------------------------------------------ | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| Python 3.15                                | 最新                                              | onnxruntime-gpu 和 dxcam 还没有 3.15 的 Windows 安装包                                               | 关键依赖装不上                                     |
+| Python 3.13                                | 生态更成熟，各种包的支持时间更长                  | 实测和 3.14 没有差别                                                                                 | 规则是选关键依赖都支持的最新版本                   |
+| PyTorch cu128 构建                         | 第一个支持 Blackwell 的 CUDA 版本                 | 官方源最新只到 torch 2.11.0（2026-12-10 查询），和 PyPI 上 CUDA 13 构建的 onnxruntime-gpu 大版本不同 | torch 版本落后，也无法和 ONNX Runtime 共用 CUDA 库 |
+| 安装系统级 CUDA Toolkit，让各个库共用      | 不依赖 torch 带的动态库                           | 多一个要手动安装和升级的系统组件，版本要和每个库对齐                                                 | Python 安装包已经自带所需的库                      |
+| PyPI 上的 torch（CPU 构建）加 ONNX Runtime | 安装包小（约 120 MiB，CUDA 构建解压后约 2.8 GiB） | 训练和 PyTorch 推理只能用 CPU；ONNX Runtime 也找不到 CUDA 库                                         | 检测模型的训练和对比需要 GPU                       |
+| 用系统 Python 或 winget 安装的 Python      | 不需要 uv 下载解释器                              | 全局规则规定 Python 只用 uv 管理                                                                     | 与本机环境规则冲突                                 |
 
 ## 后果
 
@@ -78,7 +78,7 @@
   - 不需要 CUDA Toolkit，换机器时只要驱动足够新，`uv sync` 就能装出能用的 GPU 环境。
   - torch 和 ONNX Runtime 共用一套 CUDA 库，不会在同一个进程里加载两个 CUDA 版本。
 - 代价和风险：
-  - CUDA 构建的 torch 很大（`torch\lib` 约 2.9 GB）。每个工作树各有一个 `.venv`，uv 的缓存用硬链接时不重复占用，跨盘时会复制。
+  - CUDA 构建的 torch 很大（`torch\lib` 实测 2861 MiB，约 2.8 GiB）。每个工作树各有一个 `.venv`，uv 的缓存用硬链接时不重复占用，跨盘时会复制。
   - torch 来自 PyTorch 官方源，dependabot 的 uv 生态可能看不到它的新版本，升级要手动进行。
   - ONNX Runtime 依赖 torch 的 `lib` 目录。只装 ONNX Runtime、不装 torch 的环境，要改装 `onnxruntime-gpu[cuda,cudnn]`（从 PyPI 装 NVIDIA 的动态库）。
   - 本次只测了推理，没有测训练、TensorRT 执行提供程序和 Ultralytics。

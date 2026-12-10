@@ -16,7 +16,7 @@ dev = ["import-linter>=2.17", "pytest>=9.2", "ruff>=0.17.6"]
 
 [tool.uv]
 package = false
-required-version = ">=0.13.7,<0.14"
+required-version = ">=0.13.7"
 
 [tool.uv.workspace]
 members = ["packages/*"]
@@ -68,8 +68,25 @@ xfail_strict = true
 # through processes and files, not imports.
 [tool.importlinter]
 root_packages = ["agl_contracts", "agl_io", "agl_agent", "agl_workbench"]
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "ADR 0002 dependency direction"
 type = "layers"
 layers = ["agl_workbench | agl_agent", "agl_io", "agl_contracts"]
+
+# ADR 0002: contracts depends only on basic libraries such as Pydantic. Heavy runtime libraries
+# (capture, vision, inference) belong in io or agent.
+[[tool.importlinter.contracts]]
+name = "ADR 0002 contracts stays free of heavy runtime libraries"
+type = "forbidden"
+source_modules = ["agl_contracts"]
+forbidden_modules = [
+  "cv2",
+  "dxcam",
+  "mss",
+  "onnxruntime",
+  "torch",
+  "ultralytics",
+  "windows_capture",
+]
