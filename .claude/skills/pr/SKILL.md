@@ -18,7 +18,7 @@ disable-model-invocation: true
 ## 1. 自检
 
 1. 确认位置：运行 `node scripts/workspace.mjs check <编号>`。它只在“当前目录是该 Issue 的工作树、分支属于该 Issue”时成功；失败就停下来告诉用户，不要绕过。
-2. 运行 `npm run verify`，全部通过后再继续；失败就先修复。目前它只包含流程脚本的检查；Python 的检查（ruff、类型检查、`uv run pytest`）由 Issue #3 加进 `verify`。在那之前，改了 Python 代码时自己另外运行相应的 `uv run` 命令，并把结果写进“自动检查”。
+2. 运行 `npm run verify`，全部通过后再继续；失败就先修复。它包含流程脚本的检查和 Python 的检查（`npm run check:py`：ruff、pyright、import-linter、pytest）。
 3. 运行 `/code-review` 审查本分支的改动。处理发现的问题，记录“发现了什么、怎么处理的”。
 
 ## 2. 提交
@@ -56,7 +56,7 @@ node scripts/workspace.mjs check <编号> && git add -A && git commit -F <提交
 3. **关联 Issue**：`Closes #<编号>`。
 4. **改动说明**：改了什么、为什么；方案的选择链接到 Issue 的“决定”，不重复。
 5. **验证与证据**：四个 `###` 小节都要有内容，没有时写“无（原因）”（`check-pr.mjs format` 会检查）。
-   - `### 自动检查`：`npm run verify` 的结果和测试数量的变化（例如“812 → 830”）、新增或修改的测试；Python 检查接入 `verify` 之前，另写自己运行的 `uv run` 命令及结果；安全相关时写反向检查的结果。
+   - `### 自动检查`：`npm run verify` 的结果和测试数量的变化（例如“812 → 830”）、新增或修改的测试；安全相关时写反向检查的结果。
    - `### AI 审查`：`/code-review` 的发现和处理，每条写“已修复”或“不修改（原因）”。
    - `### 前后对比`：第 3 节生成的片段。没有可见变化，或没有截图时写“无（原因）”，没有截图工具时的原因见第 3 节。
    - `### 验收标准对照`：表格 `| 标准 | 证据 |`，Issue 的每条验收标准一行，证据写对比项、测试名或文档改动；没有自动证据的写“由用户验收第 N 项确认”。**创建前逐条核对**：每条标准都有一行、每行都有证据。
