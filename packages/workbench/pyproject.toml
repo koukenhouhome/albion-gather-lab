@@ -1,0 +1,10 @@
+[project]
+name = "agl-workbench"
+version = "0.0.0"
+description = "Development hands-and-eyes platform: local service, MCP tools, web UI, rolling recording."
+requires-python = ">=3.14,<3.15"
+dependencies = ["agl-contracts", "agl-io"]
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14"]
+build-backend = "uv_build"

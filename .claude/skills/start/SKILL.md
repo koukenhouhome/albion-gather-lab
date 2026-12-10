@@ -30,7 +30,7 @@ node scripts/workspace.mjs start <编号> <类型> <英文名>
 
 - 脚本先 `git fetch`，再从最新的 `origin/main` 新建分支 `<类型>/<编号>-<英文名>` 和目录 `<主目录>-<编号>`（例如 `D:\src\albion-gather-lab-12`），建好素材目录 `.work/evidence/before/`、`.work/evidence/after/`、`.work/drafts/`（被 `.gitignore` 忽略，Wakarito ADR 0032），然后运行 `npm ci`；工作树里有 `pyproject.toml` 时再运行 `uv sync`。
 - **在前台运行这条命令，并把工具的超时设到 10 分钟**（600000 毫秒；默认只有 2 分钟，冷缓存时可能被截断），和第 3 节的交接在用户发起的同一轮里完成。不要放在后台：后台任务结束时应用会自动唤醒会话，那一轮不是用户发起的，应用会拒绝新开会话（Wakarito #54）。
-- 本仓库的 `node_modules` 很小（只有 prettier），`npm ci` 很快；`uv sync` 的耗时取决于 Python 依赖和缓存，没有量过。
+- 本仓库的 `node_modules` 很小（只有 prettier 和 pyright），`npm ci` 很快；`uv sync` 在空缓存时约 7 秒，有缓存时不到 1 秒（Issue #3 实测，工作区还没有第三方运行时依赖；加入 PyTorch 后会变长）。
 - **超时的退路**：命令超时或被截断时，工作树和分支可能已经建好，而依赖没装完。先看 `git worktree list` 里有没有这个工作树，并确认没有 `npm`、`node`、`uv` 进程还在这个目录里运行（`Get-Process node, uv`）；没有了再在工作树目录里无条件重新运行 `npm ci`，有 `pyproject.toml` 时再运行 `uv sync`（都可以重复运行；同样前台、超时 10 分钟）。依然不行时停下来，把原因告诉用户。不要自行改成后台运行、跳过安装或换别的办法。依赖装好后，请用户确认一句再新开会话：那一轮是用户发起的，应用才允许。
 - 脚本在主目录和任何工作树里都可以运行。
 - 目录或分支已经存在时脚本会拒绝，并且不改动任何东西。不要绕过：把原因告诉用户，由用户决定是继续用已有的工作树，还是先清理。

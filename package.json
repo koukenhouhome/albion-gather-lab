@@ -2,7 +2,7 @@
   "name": "albion-gather-lab",
   "version": "0.0.0",
   "private": true,
-  "description": "Workflow tooling for albion-gather-lab (Node runs only the scripts in scripts/; the project itself is Python).",
+  "description": "Workflow tooling for albion-gather-lab and the type checker (pyright). Node runs only scripts/ and pyright; the project itself is Python (uv workspace).",
   "license": "UNLICENSED",
   "type": "module",
   "engines": {
@@ -17,9 +17,16 @@
     "check:pr": "node scripts/check-pr.mjs",
     "check:hooks": "node scripts/git-hooks.mjs check",
     "workspace": "node scripts/workspace.mjs",
-    "verify": "npm run check:hooks && npm run format:check && npm run lint:workflows && npm test"
+    "py:format:check": "uv run --locked ruff format --check",
+    "py:lint": "uv run --locked ruff check",
+    "py:types": "uv sync --locked --quiet && pyright",
+    "py:imports": "uv run --locked lint-imports",
+    "py:test": "uv run --locked pytest",
+    "check:py": "npm run py:format:check && npm run py:lint && npm run py:types && npm run py:imports && npm run py:test",
+    "verify": "npm run check:hooks && npm run format:check && npm run lint:workflows && npm test && npm run check:py"
   },
   "devDependencies": {
-    "prettier": "^3.10.2"
+    "prettier": "^3.10.2",
+    "pyright": "^1.1.414"
   }
 }

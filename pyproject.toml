@@ -1,0 +1,92 @@
+# Workspace root (ADR 0002, Issue #3). The root is not a package itself (`package = false`): it
+# only ties the members together, holds the shared dev tools and the tool configuration, and
+# installs every member into the one .venv that `uv sync` creates.
+[project]
+name = "albion-gather-lab"
+version = "0.0.0"
+description = "Screen-only Albion Online gathering agent (personal research project)."
+readme = "README.md"
+# Python version and GPU runtime: ADR 0009. Upper bound because onnxruntime-gpu and dxcam ship
+# no Windows wheels for 3.15 yet; raise both bounds together with a new ADR.
+requires-python = ">=3.14,<3.15"
+dependencies = ["agl-contracts", "agl-io", "agl-agent", "agl-workbench"]
+
+[dependency-groups]
+dev = ["import-linter>=2.17", "pytest>=9.2", "ruff>=0.17.6"]
+
+[tool.uv]
+package = false
+required-version = ">=0.13.7"
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+# Sources declared at the root apply to every member.
+[tool.uv.sources]
+agl-contracts = { workspace = true }
+agl-io = { workspace = true }
+agl-agent = { workspace = true }
+agl-workbench = { workspace = true }
+
+[tool.ruff]
+line-length = 100
+src = ["packages/*/src", "packages/*/tests", "tests"]
+
+[tool.ruff.lint]
+select = [
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "F",   # pyflakes
+  "I",   # isort
+  "N",   # pep8-naming
+  "UP",  # pyupgrade
+  "B",   # flake8-bugbear
+  "SIM", # flake8-simplify
+  "PT",  # flake8-pytest-style
+  "RUF", # ruff-specific rules
+]
+
+# Type checking: pyright in strict mode, installed through npm (package.json) and run by
+# `npm run py:types`. It reads the packages from the uv-managed .venv.
+[tool.pyright]
+include = ["packages", "tests"]
+pythonVersion = "3.14"
+pythonPlatform = "Windows"
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["packages", "tests"]
+# importlib mode lets several packages own test files with the same basename.
+addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
+xfail_strict = true
+
+# Dependency direction (ADR 0002): a package may import the layers below it, never above it, and
+# agent and workbench (same layer, `|`) never import each other. workbench talks to the agent
+# through processes and files, not imports.
+[tool.importlinter]
+root_packages = ["agl_contracts", "agl_io", "agl_agent", "agl_workbench"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "ADR 0002 dependency direction"
+type = "layers"
+layers = ["agl_workbench | agl_agent", "agl_io", "agl_contracts"]
+
+# ADR 0002: contracts depends only on basic libraries such as Pydantic. Heavy runtime libraries
+# (capture, vision, inference) belong in io or agent.
+[[tool.importlinter.contracts]]
+name = "ADR 0002 contracts stays free of heavy runtime libraries"
+type = "forbidden"
+source_modules = ["agl_contracts"]
+forbidden_modules = [
+  "cv2",
+  "dxcam",
+  "mss",
+  "onnxruntime",
+  "torch",
+  "ultralytics",
+  "windows_capture",
+]

@@ -6,7 +6,7 @@
 
 ## 现状
 
-建仓阶段：已有 ADR 和从 Wakarito 移植的流程工具（ADR 0003，#2）。Python 工程（uv workspace）还没建立，由 #3 完成。
+建仓阶段：已有 ADR、从 Wakarito 移植的流程工具（ADR 0003，#2）和 uv workspace 骨架（#3）：四个空包 `packages/{contracts,io,agent,workbench}`，导入名 `agl_contracts`、`agl_io`、`agl_agent`、`agl_workbench`。Python 3.14 和 GPU 推理环境见 ADR 0009。
 
 ## 开发流程
 
@@ -19,7 +19,9 @@
 ## 常用命令
 
 ```bash
-npm run verify        # 完成任何改动前都要通过：钩子检查、格式检查、工作流检查、脚本测试（#3 之后加入 Python 的检查）
+npm run verify        # 完成任何改动前都要通过：钩子检查、格式检查、工作流检查、脚本测试、Python 检查（check:py）
+npm run check:py      # 只跑 Python 检查：ruff 格式和代码检查、pyright（strict）、import-linter（ADR 0002 的依赖方向）、pytest
+uv sync               # 按 uv.lock 安装工作区（/start 会调用）；解释器目录 UV_PYTHON_INSTALL_DIR 要在 AppData 之外（ADR 0009）
 npm test              # 流程脚本的测试（node:test）
 npm run format        # 用 Prettier 格式化 Markdown、YAML、JSON
 node scripts/workspace.mjs start <编号> <类型> <英文名>   # 为 Issue 新建分支和同级工作树（/start 会调用）
