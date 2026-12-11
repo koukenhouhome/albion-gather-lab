@@ -41,6 +41,7 @@ def _parser() -> argparse.ArgumentParser:
     latency = commands.add_parser("latency", help="end-to-end latency with a marker window")
     latency.add_argument("--backend", choices=BACKENDS, required=True)
     latency.add_argument("--flips", type=int, default=120)
+    latency.add_argument("--exe", default=ALBION_EXE, help="put the marker on this game's monitor")
     latency.add_argument("--out", type=Path, help="output directory (default under AGL_DATA_ROOT)")
     return parser
 
@@ -62,15 +63,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     system = default_system()  # first: makes the process Per-Monitor DPI Aware V2
     command = cast(str, args.command)
+    probe = probe_game(system, cast(str, args.exe))
     if command == "latency":
         backend = cast(Backend, args.backend)
         out = cast(Path | None, args.out) or default_output_dir(backend, "marker")
-        run = run_marker_latency(backend, system, cast(int, args.flips), out)
+        # Same monitor as the game when it runs: refresh rate is part of the latency.
+        monitor = None if probe.window is None else system.monitor(probe.window.hwnd)
+        at = (200, 200) if monitor is None else (monitor.rect.left + 100, monitor.rect.top + 100)
+        run = run_marker_latency(backend, system, cast(int, args.flips), out, at=at)
         print(json.dumps(asdict(run), indent=2))
         print(f"raw data: {out}")
         return 0
 
-    probe = probe_game(system, cast(str, args.exe))
     if command == "probe":
         print(_probe_json(probe))
         return 0 if probe.window is not None else 1

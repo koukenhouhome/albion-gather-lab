@@ -43,6 +43,17 @@ class Rect:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class Monitor:
+    """A display monitor."""
+
+    rect: Rect
+    """Its area on the virtual desktop."""
+    primary: bool
+    device_name: str
+    """GDI device name, e.g. "\\\\.\\DISPLAY2"; DXGI names its outputs the same way."""
+
+
 class WindowSystem(Protocol):
     """The window-system queries the probe and the capture backends need."""
 
@@ -86,8 +97,8 @@ class WindowSystem(Protocol):
         """The DPI of the monitor the window is on."""
         ...
 
-    def monitor_rect(self, hwnd: int) -> tuple[Rect, bool] | None:
-        """The rectangle of the monitor the window is on, and whether it is the primary one."""
+    def monitor(self, hwnd: int) -> Monitor | None:
+        """The monitor the window is on (the one it overlaps most), or None if on none."""
         ...
 
 

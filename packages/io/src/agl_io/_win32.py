@@ -10,7 +10,7 @@ import sys
 from ctypes import wintypes
 from typing import Any, Final
 
-from agl_io.window import Rect
+from agl_io.window import Monitor, Rect
 
 if sys.platform != "win32":  # pragma: no cover - the project targets Windows only (ADR 0009)
     raise ImportError("agl_io._win32 needs Windows")
@@ -32,12 +32,13 @@ _TH32CS_SNAPPROCESS: Final = 0x2
 _INVALID_HANDLE_VALUE: Final = ctypes.c_void_p(-1).value
 
 
-class _MonitorInfo(ctypes.Structure):
+class _MonitorInfoEx(ctypes.Structure):
     _fields_ = (
         ("cbSize", wintypes.DWORD),
         ("rcMonitor", wintypes.RECT),
         ("rcWork", wintypes.RECT),
         ("dwFlags", wintypes.DWORD),
+        ("szDevice", wintypes.WCHAR * 32),
     )
 
 
@@ -73,7 +74,7 @@ def _declare() -> None:
         (_user32, "GetWindowTextW", ctypes.c_int, [hwnd, wintypes.LPWSTR, ctypes.c_int]),
         (_user32, "GetDpiForWindow", wintypes.UINT, [hwnd]),
         (_user32, "MonitorFromWindow", wintypes.HMONITOR, [hwnd, dword]),
-        (_user32, "GetMonitorInfoW", bool_, [wintypes.HMONITOR, ctypes.POINTER(_MonitorInfo)]),
+        (_user32, "GetMonitorInfoW", bool_, [wintypes.HMONITOR, ctypes.POINTER(_MonitorInfoEx)]),
         (_user32, "SetProcessDpiAwarenessContext", bool_, [ctypes.c_void_p]),
         (_user32, "GetThreadDpiAwarenessContext", ctypes.c_void_p, []),
         (_user32, "GetAwarenessFromDpiAwarenessContext", ctypes.c_int, [ctypes.c_void_p]),
@@ -223,12 +224,16 @@ class Win32WindowSystem:
     def dpi(self, hwnd: int) -> int | None:
         return int(_user32.GetDpiForWindow(hwnd)) or None
 
-    def monitor_rect(self, hwnd: int) -> tuple[Rect, bool] | None:
-        monitor = _user32.MonitorFromWindow(hwnd, _MONITOR_DEFAULTTONULL)
-        if not monitor:
+    def monitor(self, hwnd: int) -> Monitor | None:
+        handle = _user32.MonitorFromWindow(hwnd, _MONITOR_DEFAULTTONULL)
+        if not handle:
             return None
-        info = _MonitorInfo()
-        info.cbSize = ctypes.sizeof(_MonitorInfo)
-        if not _user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        info = _MonitorInfoEx()
+        info.cbSize = ctypes.sizeof(_MonitorInfoEx)
+        if not _user32.GetMonitorInfoW(handle, ctypes.byref(info)):
             return None
-        return _rect(info.rcMonitor), bool(info.dwFlags & _MONITORINFOF_PRIMARY)
+        return Monitor(
+            rect=_rect(info.rcMonitor),
+            primary=bool(info.dwFlags & _MONITORINFOF_PRIMARY),
+            device_name=str(info.szDevice),
+        )

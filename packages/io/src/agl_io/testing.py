@@ -9,7 +9,7 @@ import numpy as np
 
 from agl_contracts import ClientGeometry, SessionClock
 from agl_io.capture import FrameSourceBase, Pixels
-from agl_io.window import Rect
+from agl_io.window import Monitor, Rect
 
 
 @dataclass
@@ -32,8 +32,9 @@ class FakeSystem:
     processes: dict[int, str] = field(default_factory=dict[int, str])
     windows: dict[int, FakeWindow] = field(default_factory=dict[int, FakeWindow])
     foreground: int | None = None
-    monitor: Rect = field(default_factory=lambda: Rect(0, 0, 3840, 2160))
-    primary: bool = True
+    display: Monitor = field(
+        default_factory=lambda: Monitor(Rect(0, 0, 3840, 2160), True, "\\\\.\\DISPLAY1")
+    )
 
     def process_ids(self, exe_name: str) -> list[int]:
         return [pid for pid, name in self.processes.items() if name.lower() == exe_name.lower()]
@@ -75,8 +76,8 @@ class FakeSystem:
     def dpi(self, hwnd: int) -> int | None:
         return self.windows[hwnd].dpi
 
-    def monitor_rect(self, hwnd: int) -> tuple[Rect, bool] | None:
-        return self.monitor, self.primary
+    def monitor(self, hwnd: int) -> Monitor | None:
+        return self.display
 
 
 def gradient(height: int, width: int) -> Pixels:

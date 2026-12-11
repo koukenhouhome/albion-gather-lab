@@ -79,6 +79,11 @@ def _window_dict(window: GameWindow | None) -> dict[str, Any] | None:
     return data
 
 
+def _monitor_dict(system: WindowSystem, hwnd: int) -> dict[str, Any] | None:
+    monitor = system.monitor(hwnd)
+    return None if monitor is None else asdict(monitor)
+
+
 def _save_png(path: Path, frame: Frame) -> None:
     if not cv2.imwrite(str(path), frame.pixels[..., :3]):
         raise OSError(f"could not write {path}")
@@ -192,6 +197,7 @@ def run_capture(
         **asdict(run),
         "window_before": _window_dict(window_before),
         "window_after": _window_dict(describe_window(system, hwnd)),
+        "monitor": _monitor_dict(system, hwnd),
         "environment": environment(),
     }
     (out_dir / "summary.json").write_text(
@@ -216,15 +222,20 @@ def run_marker_latency(
     flips: int,
     out_dir: Path,
     *,
+    at: tuple[int, int] = (200, 200),
     period: float = 0.25,
     timeout: float = 0.5,
 ) -> MarkerRun:
     """Flip a marker window between black and white `flips` times; time each flip until the
-    first captured frame whose centre pixel shows the new colour."""
+    first captured frame whose centre pixel shows the new colour.
+
+    `at` is the marker's top-left on screen; put it on the game's monitor, because the
+    monitor's refresh rate is part of the latency.
+    """
     out_dir.mkdir(parents=True, exist_ok=False)
     root = tkinter.Tk()
     root.title("agl capture latency marker")
-    root.geometry(f"{_MARKER_SIZE_PX}x{_MARKER_SIZE_PX}+200+200")
+    root.geometry(f"{_MARKER_SIZE_PX}x{_MARKER_SIZE_PX}+{at[0]}+{at[1]}")
     root.attributes("-topmost", True)  # pyright: ignore[reportUnknownMemberType]
     root.configure(background="black")
     root.update()
@@ -250,7 +261,13 @@ def run_marker_latency(
     run = MarkerRun(
         backend=backend, flips=flips, seen=len(latencies), latency_ms=percentiles_ms(latencies)
     )
-    summary = {"kind": "marker_latency", **asdict(run), "environment": environment()}
+    summary = {
+        "kind": "marker_latency",
+        **asdict(run),
+        "at": list(at),
+        "monitor": _monitor_dict(system, hwnd),
+        "environment": environment(),
+    }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     (out_dir / "latencies_ns.json").write_text(json.dumps(latencies) + "\n", encoding="utf-8")
     return run
