@@ -35,6 +35,7 @@ function git(cwd, args) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
   return {
     ok: result.status === 0,
+    status: result.status,
     stdout: (result.stdout ?? '').trim(),
     stderr: (result.stderr ?? '').trim(),
   };
@@ -301,11 +302,16 @@ export function removeLeftovers(path, remove = rmSync) {
  *   path: string,
  *   branch: string,
  *   pr: number,
+ *   headSha: string,
+ *   behind: number,
  *   primary: string,
  *   synced: boolean,
  *   leftover: string[],
  *   removeError?: string | undefined,
- * }} `leftover` lists files that are still in the worktree directory; normally it is empty.
+ * }} `headSha` is the pull request's head when it was merged; `behind` counts the commits on its
+ *   first-parent line that the local branch never pulled (typically the merge commit of
+ *   "Update branch"), normally 0.
+ *   `leftover` lists files that are still in the worktree directory; normally it is empty.
  *   `removeError` is why the directory itself could not be removed (e.g. in use by a process)
  */
 export function done({ cwd, issue, mergedPrs = findMergedPrs }) {
@@ -333,13 +339,7 @@ export function done({ cwd, issue, mergedPrs = findMergedPrs }) {
     throw new WorkspaceError(`分支 ${branch} 还没有已合并的 PR，没有删除任何东西`);
   }
   const tip = mustGit(path, ['rev-parse', 'HEAD']);
-  const pr = merged.find((candidate) => candidate.headSha === tip);
-  if (!pr) {
-    const numbers = merged.map((candidate) => `#${candidate.number}`).join('、');
-    throw new WorkspaceError(
-      `分支 ${branch} 的最新提交 ${tip.slice(0, 7)} 不是已合并的 PR（${numbers}）合并时的提交：合并之后还有新的提交，没有删除任何东西`,
-    );
-  }
+  const { pr, behind } = containingPr(primary, branch, tip, merged);
 
   const removed = git(primary, ['worktree', 'remove', path]);
   if (!removed.ok) {
@@ -363,7 +363,89 @@ export function done({ cwd, issue, mergedPrs = findMergedPrs }) {
   const clean = mustGit(primary, ['status', '--porcelain']) === '';
   const synced =
     onMain && clean && git(primary, ['merge', '--quiet', '--ff-only', 'origin/main']).ok;
-  return { path, branch, pr: pr.number, primary, synced, leftover, removeError };
+  return {
+    path,
+    branch,
+    pr: pr.number,
+    headSha: pr.headSha,
+    behind,
+    primary,
+    synced,
+    leftover,
+    removeError,
+  };
+}
+
+/**
+ * Finds the merged pull request that holds every commit of the local branch. The branch tip is
+ * usually the pull request's head itself; after "Update branch" on GitHub the head is a merge
+ * commit the worktree never pulled, and the tip is one of its ancestors. Anything else means local
+ * commits that the pull request does not have.
+ *
+ * The head of a merged pull request is fetched from `refs/pull/<number>/head`: GitHub deletes the
+ * branch on merge, so a plain fetch no longer brings it. A failed fetch is a refusal, never a pass.
+ * @param {string} primary
+ * @param {string} branch
+ * @param {string} tip
+ * @param {{ number: number, headSha: string }[]} merged
+ * @returns {{ pr: { number: number, headSha: string }, behind: number }} `behind` counts the
+ *   commits on the pull request's first-parent line that the local branch does not have
+ */
+function containingPr(primary, branch, tip, merged) {
+  const exact = merged.find((candidate) => candidate.headSha === tip);
+  if (exact) return { pr: exact, behind: 0 };
+
+  for (const candidate of merged) {
+    const fetched = git(primary, ['fetch', '--quiet', 'origin', `pull/${candidate.number}/head`]);
+    if (!fetched.ok) {
+      throw new WorkspaceError(
+        [
+          `无法取回 PR #${candidate.number} 的最新提交（git fetch origin pull/${candidate.number}/head 失败），`,
+          `判断不了分支 ${branch} 的提交是否都已进了 PR，没有删除任何东西。请检查网络后重试：`,
+          fetched.stderr,
+        ].join('\n'),
+      );
+    }
+    const ancestor = git(primary, ['merge-base', '--is-ancestor', tip, candidate.headSha]);
+    if (ancestor.ok) {
+      // Count along the pull request's own line only: the merge commit of "Update branch" has the
+      // branch as its first parent, and the main commits it brings in are not commits of the branch.
+      const count = mustGit(primary, [
+        'rev-list',
+        '--count',
+        '--first-parent',
+        `${tip}..${candidate.headSha}`,
+      ]);
+      return { pr: candidate, behind: Number(count) };
+    }
+    // Exit code 1 means "not an ancestor"; anything else is an error such as a missing object.
+    if (ancestor.status !== 1) {
+      throw new WorkspaceError(
+        `判断提交关系失败（git merge-base --is-ancestor ${tip.slice(0, 7)} ${candidate.headSha.slice(0, 7)}），没有删除任何东西：\n${ancestor.stderr}`,
+      );
+    }
+  }
+
+  const extra = merged.map((candidate) => {
+    const count = mustGit(primary, ['rev-list', '--count', `${candidate.headSha}..${tip}`]);
+    return `有 ${count} 个提交不在 PR #${candidate.number} 里`;
+  });
+  throw new WorkspaceError(
+    `分支 ${branch} 的最新提交 ${tip.slice(0, 7)} ${extra.join('、')}：合并之后还有新的提交，没有删除任何东西`,
+  );
+}
+
+/**
+ * Builds the note for a branch that `done` removed while it was behind its pull request's head.
+ * @param {{ pr: number, headSha: string, behind: number }} result
+ * @returns {string | null} null when the branch was at the head
+ */
+export function behindReport({ pr, headSha, behind }) {
+  if (behind === 0) return null;
+  return [
+    `注意：本地分支落后于 PR #${pr} 合并时的最新提交 ${headSha.slice(0, 7)} 共 ${behind} 个提交（通常是 Update branch 生成的合并提交）。`,
+    '本地的提交都已进了 PR，所以照常删除；但验收时工作树可能没有同步到 PR 的最新提交。',
+  ].join('\n');
 }
 
 /**
@@ -411,6 +493,8 @@ function main() {
     } else if (command === 'done' && issue) {
       const result = done({ cwd, issue });
       console.log(`PR #${result.pr} 已合并：已删除工作树 ${result.path} 和分支 ${result.branch}`);
+      const behind = behindReport(result);
+      if (behind) console.log(behind);
       console.log(
         result.synced
           ? `主目录已同步到最新的 main：${result.primary}`
