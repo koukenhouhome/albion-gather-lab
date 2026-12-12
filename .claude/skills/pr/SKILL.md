@@ -69,7 +69,7 @@ node scripts/workspace.mjs check <编号> && git add -A && git commit -F <提交
    - 复选框下面不嵌套复选框，多个预期用普通列表。
 
    ````markdown
-   - [ ] 1. 准备（终端 A）：打开两个 PowerShell 7 窗口，下面叫“终端 A（运行程序）”和“终端 B（其他命令）”。PR 页面显示分支落后于 main（出现“Update branch”按钮）时，先点“Update branch”，等 CI 通过后再验收。然后在终端 A 运行下面的命令：确认 `git status --short` 没有输出（没有未提交的改动）；点过“Update branch”时运行 `git pull --ff-only`，输出里有 `package-lock.json` 时再运行 `npm ci`，有 `uv.lock` 时再运行 `uv sync`；最后一条显示的提交号与本 PR 的最新提交一致
+   - [ ] 1. 准备（终端 A）：打开两个 PowerShell 7 窗口，下面叫“终端 A（运行程序）”和“终端 B（其他命令）”。PR 页面显示分支落后于 main（出现“Update branch”按钮）时，先点“Update branch”，等 CI 通过后再验收（规则集要求分支是最新的，不点就不能合并）。然后在终端 A 运行下面的命令：确认 `git status --short` 没有输出（没有未提交的改动）；点过“Update branch”时运行 `git pull --ff-only`，输出里有 `package-lock.json` 时再运行 `npm ci`，有 `uv.lock` 时再运行 `uv sync`；最后一条显示的提交号与本 PR 的最新提交一致
      ```powershell
      Set-Location <工作树目录>
      git status --short
