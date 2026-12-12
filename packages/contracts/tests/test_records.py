@@ -6,7 +6,9 @@ from pydantic import ValidationError
 from agl_contracts import (
     SCHEMA_VERSION,
     ActionIntent,
+    ClientGeometry,
     ClientPoint,
+    CoordinateSpace,
     Event,
     FrameMeta,
     FrameRef,
@@ -15,10 +17,13 @@ from agl_contracts import (
     MouseButton,
     MouseClick,
     MouseMove,
+    ScreenPoint,
     Timestamp,
+    client_to_screen,
 )
 
 TS = Timestamp(monotonic_ns=1_000_000, session_ns=250)
+GEOMETRY = ClientGeometry(origin=ScreenPoint(x=100, y=50), width=1920, height=1080, dpi=192)
 
 
 def make_frame(**overrides: object) -> FrameMeta:
@@ -26,33 +31,35 @@ def make_frame(**overrides: object) -> FrameMeta:
         "frame_id": 7,
         "ts": TS,
         "source": "fake",
-        "width": 1920,
-        "height": 1080,
+        "geometry": GEOMETRY,
     }
     return FrameMeta.model_validate(fields | overrides)
 
 
-def test_frame_carries_id_times_source_and_size() -> None:
+def test_frame_carries_id_times_source_and_geometry() -> None:
     frame = make_frame()
 
     assert frame.record_type == "frame"
     assert frame.schema_version == SCHEMA_VERSION
-    assert (frame.frame_id, frame.ts, frame.source, frame.width, frame.height) == (
-        7,
-        TS,
-        "fake",
-        1920,
-        1080,
-    )
+    assert (frame.frame_id, frame.ts, frame.source, frame.geometry) == (7, TS, "fake", GEOMETRY)
+    assert (frame.width, frame.height) == (1920, 1080)
     assert frame.ref == FrameRef(frame_id=7)
+
+
+def test_frame_pixels_are_client_area_pixels() -> None:
+    frame = make_frame()
+
+    assert frame.space is CoordinateSpace.CLIENT_PX
+    # Pixel (0, 0) of the frame is the client area's top-left pixel on screen.
+    assert client_to_screen(ClientPoint(x=0, y=0), frame.geometry) == ScreenPoint(x=100, y=50)
 
 
 @pytest.mark.parametrize(
     "overrides",
     [
         {"frame_id": -1},
-        {"width": 0},
-        {"height": -1},
+        {"geometry": None},
+        {"space": "screen_px"},
         {"source": ""},
         {"frame_id": "7"},
         {"frame_id": True},
@@ -60,8 +67,8 @@ def test_frame_carries_id_times_source_and_size() -> None:
     ],
     ids=[
         "negative-id",
-        "zero-width",
-        "negative-height",
+        "no-geometry",
+        "screen-space",
         "empty-source",
         "str-id",
         "bool-id",
