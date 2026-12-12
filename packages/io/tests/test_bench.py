@@ -53,7 +53,10 @@ def test_run_capture_records_frames_and_writes_a_summary(
     system = FakeSystem(windows={1: FakeWindow(pid=1, client=Rect(0, 0, 8, 6))})
 
     def produce() -> None:
+        deadline = time.monotonic() + 5
         while not source.started:
+            if time.monotonic() > deadline:
+                return
             time.sleep(0.001)
         for _ in range(20):
             source.push(gradient(6, 8), geometry, present_ns=time.monotonic_ns())
@@ -62,7 +65,7 @@ def test_run_capture_records_frames_and_writes_a_summary(
     producer = threading.Thread(target=produce)
     producer.start()
     run = bench.run_capture("wgc", 1, system, 0.5, tmp_path / "run", label="test", log=print)
-    producer.join()
+    producer.join(timeout=5)
 
     assert run.frames + run.skipped_by_consumer == run.published == 20
     assert run.fps > 0

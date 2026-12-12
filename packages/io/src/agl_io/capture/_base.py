@@ -56,8 +56,8 @@ class FrameSourceBase(ABC):
 
     def start(self) -> None:
         with self._lock:
-            if self._started:
-                raise RuntimeError(f"{self.source} frame source was already started")
+            if self._started or self._stopped:
+                raise RuntimeError(f"{self.source} frame source was already started or stopped")
             self._started = True
         self._start()
 

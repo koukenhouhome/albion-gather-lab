@@ -121,6 +121,9 @@ class DxcamFrameSource(FrameSourceBase):
     def _stop(self) -> None:
         if self._thread is not None:
             self._thread.join(timeout=5)
+            if self._thread.is_alive():
+                # Releasing now would free buffers the stuck grab still uses; leak instead.
+                raise CaptureError("dxcam capture thread did not stop within 5 s")
         if self._camera is not None:
             self._camera.release()
 

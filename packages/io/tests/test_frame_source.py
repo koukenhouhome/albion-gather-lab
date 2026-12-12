@@ -117,6 +117,15 @@ def test_a_source_starts_once() -> None:
         source.start()
 
 
+def test_a_stopped_source_cannot_start() -> None:
+    source = FakeFrameSource()
+    source.stop()
+
+    with pytest.raises(RuntimeError, match="already started or stopped"):
+        source.start()
+    assert not source.started
+
+
 def test_context_manager_starts_and_stops() -> None:
     with FakeFrameSource() as source:
         assert source.started

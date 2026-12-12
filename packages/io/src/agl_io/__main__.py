@@ -84,6 +84,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("the game window was not found", file=sys.stderr)
         return 1
     backend = cast(Backend, args.backend)
+    if backend != "wgc" and cast(bool, args.cursor):
+        print("--cursor applies to wgc only; DXGI never captures the pointer", file=sys.stderr)
+        return 2
     label = cast(str, args.label)
     out = cast(Path | None, args.out) or default_output_dir(backend, label)
     run = run_capture(

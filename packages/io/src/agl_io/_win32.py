@@ -22,7 +22,6 @@ _dwmapi: Any = ctypes.WinDLL("dwmapi")
 _WNDENUMPROC: Any = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 _DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: Final = -4
-_DPI_AWARENESS_PER_MONITOR_AWARE: Final = 2
 _PROCESS_QUERY_LIMITED_INFORMATION: Final = 0x1000
 _DWMWA_EXTENDED_FRAME_BOUNDS: Final = 9
 _GW_OWNER: Final = 4
@@ -78,6 +77,7 @@ def _declare() -> None:
         (_user32, "SetProcessDpiAwarenessContext", bool_, [ctypes.c_void_p]),
         (_user32, "GetThreadDpiAwarenessContext", ctypes.c_void_p, []),
         (_user32, "GetAwarenessFromDpiAwarenessContext", ctypes.c_int, [ctypes.c_void_p]),
+        (_user32, "AreDpiAwarenessContextsEqual", bool_, [ctypes.c_void_p, ctypes.c_void_p]),
         (_kernel32, "OpenProcess", handle, [dword, bool_, dword]),
         (_kernel32, "CloseHandle", bool_, [handle]),
         (
@@ -105,16 +105,19 @@ def ensure_per_monitor_dpi_awareness() -> None:
 
     Call it before anything creates a window or imports a capture library: the awareness can be
     set only once per process, and dxcam would otherwise set the older V1 mode on its own.
-    Raise if the process already runs in a mode that is not per-monitor aware.
+    Raise if the process already runs in another mode, V1 included: ADR 0004 requires V2.
     """
     if _user32.SetProcessDpiAwarenessContext(_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2):
         return
-    # Already set (by us earlier, by the manifest or by a library). Per-monitor (V1 or V2) still
-    # reports physical pixels for the calls used here; anything else would scale them.
-    awareness = _user32.GetAwarenessFromDpiAwarenessContext(_user32.GetThreadDpiAwarenessContext())
-    if awareness != _DPI_AWARENESS_PER_MONITOR_AWARE:
+    # Already set, by us earlier, by the manifest or by a library; accept only V2.
+    current = _user32.GetThreadDpiAwarenessContext()
+    if not _user32.AreDpiAwarenessContextsEqual(
+        current, _DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    ):
+        awareness = _user32.GetAwarenessFromDpiAwarenessContext(current)
         raise RuntimeError(
-            f"process DPI awareness is {awareness}, not per-monitor; coordinates would be scaled"
+            f"process DPI awareness is {awareness}, not Per-Monitor V2 (ADR 0004); "
+            "create the window system before importing capture libraries"
         )
 
 
