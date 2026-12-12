@@ -128,6 +128,7 @@ Claude 用 `/start <编号>` 执行；用户说“开始处理 #编号”时也�
 - **自动检查**（Wakarito ADR 0031）：只在创建、重新打开 PR 和推送新提交时运行；编辑 PR 正文（包括勾选验收项）和合并到 `main` 都不触发。一个顺利的 PR 只运行一次，验收中每推送一轮修复再运行一次。
   - `CI`（每个 PR，`.github/workflows/ci.yml`）：PR 标题和正文格式（包括用户验收清单是否从 1 开始连续编号、验收代码块有没有读取不在同一块里设置的 `$env:AGL_*`）、代码格式（prettier）、流程脚本的单元测试、工作流静态检查（actionlint）。标题和正文在推送之后才改的，下一次推送时才检查，所以先改正文再推送，改标题时先在本地运行 `node scripts/check-pr.mjs format`。
   - `CI` 里的 Python 检查（`python` 任务，跑在 `windows-latest`）：从锁文件 `uv sync --locked`，再运行 `npm run check:py`，即 ruff 格式检查、ruff 代码检查、pyright（strict）、import-linter（ADR 0002 的依赖方向）和 pytest。本地的 `npm run verify` 包含同样的检查（Issue #3）。
+  - 这四个任务都是规则集 `protect-main` 的必过检查，合并前分支还必须是最新的（#12，见第 4 节）。
   - 用户验收清单有没有勾完不是检查：验收由用户自己完成，PR 列表里本来就显示清单进度（例如“3 of 11 tasks”）。
 - **证据放在 Issue 和 PR 里**（Wakarito ADR 0032）：不做本地报告。Issue 记录问题和现状，PR 记录改动和证据，结构由表单、模板和 `check-pr.mjs format` 固定。截图用 `gh --attach` 直接贴进正文或评论，长期保存、点开能看原图；附件不进仓库。详见下面的“截图和证据”。
 
@@ -155,10 +156,11 @@ Claude 用 `/start <编号>` 执行；用户说“开始处理 #编号”时也�
 
 ## 4. 用户验收与合并
 
-1. **合并前同步**：并行的工作树很多，`main` 可能在 PR 创建后前进。PR 页面显示分支落后于 `main`（出现“Update branch”按钮）时，先点“Update branch”，等 CI 通过后再验收，并在工作树里运行 `git pull --ff-only`（输出里有 `package-lock.json` 时再运行 `npm ci`，有 `uv.lock` 时再运行 `uv sync`）。这样验收的就是合并后 `main` 上的代码组合；合并本身不再触发 CI（Wakarito ADR 0031）。这一步写在验收清单的“准备”一项里。
+1. **合并前同步**：并行的工作树很多，`main` 可能在 PR 创建后前进。PR 页面显示分支落后于 `main`（出现“Update branch”按钮）时，先点“Update branch”，等 CI 通过后再验收，并在工作树里运行 `git pull --ff-only`（输出里有 `package-lock.json` 时再运行 `npm ci`，有 `uv.lock` 时再运行 `uv sync`）。这样验收的就是合并后 `main` 上的代码组合；合并本身不再触发 CI（Wakarito ADR 0031）。这一步写在验收清单的“准备”一项里。规则集 `protect-main` 要求分支是最新的（#12），不做这一步就合并不了。
 2. 在 Issue 的工作树里，按 PR 里“用户验收”的命令和步骤逐项操作，每完成一项就勾选。验收期间 Claude 不改动这个工作树。
 3. **修复成批推送**：某一项和预期不符时不勾选，继续做完整张清单，再把所有失败项写进 PR 评论（“第 N 项失败：现象……”）交给 Claude；只有某一项挡住了后面所有步骤时才提前交。Claude 一次修好全部失败项，先在清单末尾追加复验条目（接着往后编号），再一次推送。每推送一次 CI 就完整运行一次，一项一推会成倍消耗 GitHub Actions 的分钟数。
-4. 全部勾选、所有检查变绿后再合并。服务器端的规则集 `protect-main` 已开启：禁止直接推送、强制推送和删除 `main`，合并必须经过 PR，只允许压缩合并，任何人都不能绕过（#1）。它不检查验收是否完成，验收靠自觉。
+4. 全部勾选后合并。服务器端的规则集 `protect-main` 已开启，任何人都不能绕过：禁止直接推送、强制推送和删除 `main`，合并必须经过 PR，只允许压缩合并（#1）；CI 的四个任务（`PR 标题与正文格式`、`格式、脚本单元测试`、`Python 检查（ruff、pyright、import-linter、pytest）`、`工作流静态检查（actionlint）`）是必过检查，而且分支必须是最新的（#12）。检查没有全部通过，或者分支落后于 `main` 时，合并按钮是灰的。规则集不检查验收是否完成，验收靠自觉。
+   - 两个 PR 先后合并时，先合并的那个让 `main` 前进，后一个就落后了：先点“Update branch”，等 CI 重新跑完、全部通过，再按第 1 步在工作树里同步，然后才能合并。
 5. 用 **Squash and merge** 合并。Issue 会自动关闭，远程分支会自动删除。
 6. 收尾：用户在主目录会话里调用 `/done <编号>`（在 Issue 专属会话里调用时，Claude 会停下来请用户换到主目录会话）。Claude 完成 PR“风险与后续”下 `### 后续` 里写的合并后检查，归档这个 Issue 的专属会话，再运行 `node scripts/workspace.mjs done <编号>`：确认 PR 已合并、工作树里没有未提交的改动之后，删除工作树和本地分支，并把主目录快进到最新的 `main`。
    - **默认执行**（沿用 Wakarito #123 里用户的同意）：调用 `/done` 就是同意归档工作目录是该工作树、并且空闲的会话，删除工作树和分支，快进主目录，不再逐项询问。汇报时列出归档了哪些会话。
@@ -169,21 +171,21 @@ Claude 用 `/start <编号>` 执行；用户说“开始处理 #编号”时也�
 
 ## 例外
 
-- Dependabot 的依赖更新 PR 没有对应的 Issue，跳过“PR 标题与正文格式”，其余检查必须通过后才能合并。
+- Dependabot 的依赖更新 PR 没有对应的 Issue，`ci.yml` 用 `if` 跳过“PR 标题与正文格式”，其余三个必过检查通过、分支是最新的，才能合并。GitHub 文档说因条件跳过的任务按通过计算，不会挡住合并；本仓库还没有实测，等第一个 Dependabot PR 确认（#12 验收标准 3）。
 - 仓库初始化提交（bootstrap）直接提交到 `main`，这是唯一一次例外（ADR 0003）。
 
 ## 与 Wakarito 的差异
 
-| 项目                      | Wakarito                                                                                                    | 本仓库                                                                                                                    | 原因                                                                                 |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `package.json` 和依赖     | npm workspaces，运行时和开发依赖很多（Electron、AWS SDK、Vitest 等）                                        | `private`，没有运行时依赖，开发依赖是 prettier（版本和 Wakarito 相同）和 Python 的类型检查器 pyright                      | Node 只运行流程脚本；项目本身是 Python（ADR 0003）                                   |
-| 脚本测试                  | Vitest                                                                                                      | `node --test`（`node:test`）                                                                                              | 不为几个脚本测试引入 Vitest 和它的依赖树                                             |
-| `npm run verify` 的内容   | 钩子检查、格式、ESLint、工作流检查、类型检查、测试、构建、CDK 合成、冒烟测试                                | 钩子检查、格式、工作流检查、脚本测试、Python 检查（ruff、pyright、import-linter、pytest）                                 | 没有 TypeScript、构建和云端部分；类型检查和测试是 Python 的                          |
-| `/start` 建工作树时装依赖 | `npm ci`                                                                                                    | `npm ci`，有 `pyproject.toml` 时再 `uv sync`                                                                              | Python 依赖由 uv 管理（每个工作树各有一份 `.venv`）                                  |
-| 标签和里程碑              | `area:core/desktop/cloud`；`v1 内测`、`v1 正式`、`v1.1`、`v2`                                               | `area:contracts/io/agent/workbench/data`；`v0 手眼骨架`、`v0.1 复现采集基线`                                              | 模块和阶段不同；类型和状态标签不变                                                   |
-| 证据和截图                | 截图脚本 `capture.mjs` 用模型替身启动应用，自动截“修改前 / 修改后”；截图只含公开或自己编写的文本            | 还没有截图工具，写“无（原因：还没有截图工具，见 #7）”，用户提供截图时照常附上；游戏截图可以直接贴，不需要遮挡（ADR 0002） | 截图工具要等工作台（Issue #7）；本仓库的内容是游戏画面，规则由 ADR 0002 规定         |
-| 验收环境变量前缀          | `WAKARITO_*`（例如 `WAKARITO_USER_DATA_DIR`）                                                               | `AGL_*`（例如数据目录 `AGL_DATA_ROOT`，ADR 0006）                                                                         | 前缀跟项目走；`check-pr.mjs` 对前缀的检查规则不变                                    |
-| CI 的任务                 | `pr-format`、`checks`（格式、ESLint、类型检查、测试、CDK 合成）、`workflows`，另有 Windows 的 `desktop.yml` | `pr-format`、`checks`（格式、脚本测试）、`python`（Windows，Python 检查）、`workflows`；没有 `desktop.yml`                | 没有桌面端和云端；工作流静态检查和 PR 格式检查原样保留                               |
-| Dependabot                | npm（含 TypeScript 和 `@types/node` 的忽略规则）和 github-actions                                           | npm（prettier、pyright）、uv 和 github-actions                                                                            | Node 依赖只剩两个开发工具；Python 依赖由 uv 的锁文件管理                             |
-| `AGENTS.md` 的角色        | 没有，只有 `CLAUDE.md`                                                                                      | 有一行的 `AGENTS.md`，指向 `CLAUDE.md`，不写规则（ADR 0007）                                                              | 本仓库让 Codex 作为 Claude 的助手参与，Codex 读 `AGENTS.md`；规则只维护一份          |
-| 仓库可见性与分支保护      | 私有；没有 GitHub Pro，服务器端分支保护关闭（Wakarito ADR 0016）                                            | 公开；规则集 `protect-main` 已开启（禁止直接推送、强制推送和删除 `main`，合并必须经过 PR，只允许压缩合并）                | 公开仓库可以免费使用服务器端规则；它和 Git 钩子、Claude 钩子组成分层防护（ADR 0002） |
+| 项目                      | Wakarito                                                                                                    | 本仓库                                                                                                                                          | 原因                                                                                 |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `package.json` 和依赖     | npm workspaces，运行时和开发依赖很多（Electron、AWS SDK、Vitest 等）                                        | `private`，没有运行时依赖，开发依赖是 prettier（版本和 Wakarito 相同）和 Python 的类型检查器 pyright                                            | Node 只运行流程脚本；项目本身是 Python（ADR 0003）                                   |
+| 脚本测试                  | Vitest                                                                                                      | `node --test`（`node:test`）                                                                                                                    | 不为几个脚本测试引入 Vitest 和它的依赖树                                             |
+| `npm run verify` 的内容   | 钩子检查、格式、ESLint、工作流检查、类型检查、测试、构建、CDK 合成、冒烟测试                                | 钩子检查、格式、工作流检查、脚本测试、Python 检查（ruff、pyright、import-linter、pytest）                                                       | 没有 TypeScript、构建和云端部分；类型检查和测试是 Python 的                          |
+| `/start` 建工作树时装依赖 | `npm ci`                                                                                                    | `npm ci`，有 `pyproject.toml` 时再 `uv sync`                                                                                                    | Python 依赖由 uv 管理（每个工作树各有一份 `.venv`）                                  |
+| 标签和里程碑              | `area:core/desktop/cloud`；`v1 内测`、`v1 正式`、`v1.1`、`v2`                                               | `area:contracts/io/agent/workbench/data`；`v0 手眼骨架`、`v0.1 复现采集基线`                                                                    | 模块和阶段不同；类型和状态标签不变                                                   |
+| 证据和截图                | 截图脚本 `capture.mjs` 用模型替身启动应用，自动截“修改前 / 修改后”；截图只含公开或自己编写的文本            | 还没有截图工具，写“无（原因：还没有截图工具，见 #7）”，用户提供截图时照常附上；游戏截图可以直接贴，不需要遮挡（ADR 0002）                       | 截图工具要等工作台（Issue #7）；本仓库的内容是游戏画面，规则由 ADR 0002 规定         |
+| 验收环境变量前缀          | `WAKARITO_*`（例如 `WAKARITO_USER_DATA_DIR`）                                                               | `AGL_*`（例如数据目录 `AGL_DATA_ROOT`，ADR 0006）                                                                                               | 前缀跟项目走；`check-pr.mjs` 对前缀的检查规则不变                                    |
+| CI 的任务                 | `pr-format`、`checks`（格式、ESLint、类型检查、测试、CDK 合成）、`workflows`，另有 Windows 的 `desktop.yml` | `pr-format`、`checks`（格式、脚本测试）、`python`（Windows，Python 检查）、`workflows`；没有 `desktop.yml`                                      | 没有桌面端和云端；工作流静态检查和 PR 格式检查原样保留                               |
+| Dependabot                | npm（含 TypeScript 和 `@types/node` 的忽略规则）和 github-actions                                           | npm（prettier、pyright）、uv 和 github-actions                                                                                                  | Node 依赖只剩两个开发工具；Python 依赖由 uv 的锁文件管理                             |
+| `AGENTS.md` 的角色        | 没有，只有 `CLAUDE.md`                                                                                      | 有一行的 `AGENTS.md`，指向 `CLAUDE.md`，不写规则（ADR 0007）                                                                                    | 本仓库让 Codex 作为 Claude 的助手参与，Codex 读 `AGENTS.md`；规则只维护一份          |
+| 仓库可见性与分支保护      | 私有；没有 GitHub Pro，服务器端分支保护关闭（Wakarito ADR 0016）                                            | 公开；规则集 `protect-main` 已开启（禁止直接推送、强制推送和删除 `main`，合并必须经过 PR，只允许压缩合并，CI 的四个任务必过，分支必须是最新的） | 公开仓库可以免费使用服务器端规则；它和 Git 钩子、Claude 钩子组成分层防护（ADR 0002） |

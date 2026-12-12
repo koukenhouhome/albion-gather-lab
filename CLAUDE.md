@@ -12,7 +12,7 @@
 
 一个 Issue 一个工作树（`albion-gather-lab-<编号>`）一个 PR，主目录永远停在 `main`。完整规则见 `docs/WORKFLOW.md`；四个入口：`/issue` → `/start <编号>` → `/pr` → `/done <编号>`。
 
-- `.githooks/`：拒绝在 `main` 上提交和向 `main` 推送；`npm ci` 时自动启用（`core.hooksPath`，所有工作树共用）。服务器端还有规则集 `protect-main`。
+- `.githooks/`：拒绝在 `main` 上提交和向 `main` 推送；`npm ci` 时自动启用（`core.hooksPath`，所有工作树共用）。服务器端还有规则集 `protect-main`：合并必须经过 PR，CI 的四个任务必须通过，分支必须是最新的（`docs/WORKFLOW.md` 第 4 节）。
 - `.claude/settings.json` + `scripts/claude-hooks.mjs`：在工具调用前拒绝主目录里的编辑和分支操作、推送到 `main`、合并 PR、切换 GitHub 账号；会话开始时写明会话角色（调度会话，或某个 Issue 的专属会话）。
 - Codex 只作为 Claude 的助手参与，委派时遵守 ADR 0007（沙箱、不联网、不碰游戏输入工具和数据目录、由 Claude 验收和提交）。
 
