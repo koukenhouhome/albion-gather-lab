@@ -18,6 +18,7 @@ import { after, afterEach, before, beforeEach, describe, it as nodeIt, mock } fr
 import {
   WORK_DIRS,
   WorkspaceError,
+  behindReport,
   branchName,
   check,
   done,
@@ -262,6 +263,33 @@ describe('done', () => {
     return { path, branch, tip };
   }
   const merged = (/** @type {string} */ headSha) => () => [{ number: 12, headSha }];
+  /** Publishes a commit as pull request 12's head, the ref GitHub keeps after the branch is deleted. */
+  const publishPullHead = (/** @type {string} */ sha) =>
+    git(primary, 'push', '--quiet', 'origin', `${sha}:refs/pull/12/head`);
+  /**
+   * Does what "Update branch" on GitHub does: merges the latest main into the pull request on the
+   * server. The merge commit exists only on origin (as refs/pull/12/head), so the primary checkout
+   * and the worktree do not have it, just like a worktree that was not pulled after the update.
+   * @param {string} branch
+   */
+  function updateBranchOnGitHub(branch) {
+    advanceRemoteMain();
+    const other = join(root, 'other');
+    git(other, 'fetch', '--quiet', 'origin', branch);
+    git(other, 'switch', '--quiet', '-c', 'pull-12', 'FETCH_HEAD');
+    git(
+      other,
+      'merge',
+      '--quiet',
+      '--no-ff',
+      '-m',
+      'Merge branch main into the pull request',
+      'main',
+    );
+    const head = git(other, 'rev-parse', 'HEAD');
+    git(other, 'push', '--quiet', 'origin', `${head}:refs/pull/12/head`);
+    return head;
+  }
   const notMerged = () => [];
   const stillThere = (/** @type {{ path: string, branch: string }} */ issue) =>
     existsSync(issue.path) && exists(primary, `refs/heads/${issue.branch}`);
@@ -308,10 +336,44 @@ describe('done', () => {
 
   it('refuses when the branch has commits made after the pull request', () => {
     const issue = pushedIssue();
+    publishPullHead(issue.tip);
     commitFile(issue.path, 'late.txt');
     assert.throws(
       () => done({ cwd: primary, issue: '7', mergedPrs: merged(issue.tip) }),
-      /还有新的提交/,
+      /有 1 个提交不在 PR #12 里：合并之后还有新的提交/,
+    );
+    assert.strictEqual(stillThere(issue), true);
+  });
+
+  it('removes the branch when it is only behind the head of the pull request (Update branch not pulled)', () => {
+    const issue = pushedIssue();
+    const head = updateBranchOnGitHub(issue.branch);
+    assert.strictEqual(exists(primary, `${head}^{commit}`), false);
+    const result = done({ cwd: primary, issue: '7', mergedPrs: merged(head) });
+    assert.partialDeepStrictEqual(result, { pr: 12, headSha: head, behind: 1 });
+    assert.strictEqual(existsSync(issue.path), false);
+    assert.strictEqual(exists(primary, `refs/heads/${issue.branch}`), false);
+  });
+
+  it('refuses when the branch is behind the pull request and also has commits of its own', () => {
+    const issue = pushedIssue();
+    const head = updateBranchOnGitHub(issue.branch);
+    commitFile(issue.path, 'late.txt');
+    assert.throws(
+      () => done({ cwd: primary, issue: '7', mergedPrs: merged(head) }),
+      /有 1 个提交不在 PR #12 里：合并之后还有新的提交/,
+    );
+    assert.strictEqual(stillThere(issue), true);
+  });
+
+  it('refuses, deleting nothing, when the head of the pull request cannot be fetched', () => {
+    const issue = pushedIssue();
+    const head = updateBranchOnGitHub(issue.branch);
+    // As if offline: origin cannot be reached.
+    git(primary, 'remote', 'set-url', 'origin', join(root, 'unreachable.git'));
+    assert.throws(
+      () => done({ cwd: primary, issue: '7', mergedPrs: merged(head) }),
+      /无法取回 PR #12 的最新提交（git fetch origin pull\/12\/head 失败）/,
     );
     assert.strictEqual(stillThere(issue), true);
   });
@@ -428,6 +490,19 @@ describe('removeLeftovers', () => {
     const remove = mock.fn();
     assert.deepStrictEqual(removeLeftovers(dir, remove).files, [join(dir, 'a.txt')]);
     assert.strictEqual(remove.mock.callCount(), 0);
+  });
+});
+
+describe('behindReport', () => {
+  it('is null when the branch was at the head of the pull request', () => {
+    assert.strictEqual(behindReport({ pr: 12, headSha: 'a'.repeat(40), behind: 0 }), null);
+  });
+
+  it('says how far behind the branch was and that acceptance may have missed it', () => {
+    const report = behindReport({ pr: 20, headSha: `9702696${'0'.repeat(33)}`, behind: 1 });
+    assert.ok(report?.includes('落后于 PR #20 合并时的最新提交 9702696 共 1 个提交'));
+    assert.ok(report?.includes('Update branch'));
+    assert.ok(report?.includes('验收时工作树可能没有同步'));
   });
 });
 

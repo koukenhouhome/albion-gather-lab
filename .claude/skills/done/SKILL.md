@@ -35,7 +35,7 @@ gh pr list --head <分支名> --state all --json number,title,state,mergedAt
 
 **默认执行**（`docs/WORKFLOW.md` 第 4 节第 6 条）：用户调用 `/done` 就是同意归档空闲的会话、删除工作树和分支、快进主目录，下面这些步骤不再逐项询问。遇到写着“停下来”的情况才停。
 
-1. 归档之前先确认脚本不会拒绝：工作树里没有未提交的改动（`git -C <工作树目录> status --short` 没有输出），本地分支的最新提交就是 PR 合并时的提交。有问题就**停下来**告诉用户，不要归档。
+1. 归档之前先确认脚本不会拒绝：工作树里没有未提交的改动（`git -C <工作树目录> status --short` 没有输出），本地分支没有 PR 里没有的提交（本地最新提交就是 PR 合并时的最新提交，或者是它的祖先：点过 Update branch 后工作树没同步时就是这样，脚本会照常删除并提示落后了几个提交）。提交号不相等时，在主目录运行 `git fetch origin pull/<PR 编号>/head`，再运行 `git merge-base --is-ancestor <本地最新提交> <PR 合并时的最新提交>`，退出码为 0 才算通过。有问题就**停下来**告诉用户，不要归档。
 2. 用 `mcp__ccd_session_mgmt__list_sessions`（`linked: true`，必要时不加）找出工作目录是该工作树的、还没归档的会话（专属会话，以及其他以该目录为工作目录的会话）。
 3. 其中有会话正在运行（不是空闲）时，**停下来**告诉用户：归档会打断它，由用户决定等它结束还是直接归档。都空闲时直接用 `mcp__ccd_session_mgmt__archive_session` 归档，记下归档了哪些，汇报时列出。
 4. Claude 归档不了的会话（命令行里开的）和用户自己在这个目录里开的终端、正在运行的程序（例如工作台服务、录屏进程），**停下来**请用户关闭；等用户确认后再继续。
@@ -53,7 +53,7 @@ node scripts/workspace.mjs done <编号>
 
 - 该分支有已合并的 PR；
 - 工作树里没有未提交的改动；
-- 本地分支的最新提交就是 PR 合并时的那个提交（之后没有新提交）；
+- 本地分支的提交都在 PR 里：本地最新提交就是 PR 合并时的最新提交，或者是它的祖先（落后时照常删除，并在输出里写明落后几个提交，通常是 Update branch 生成的合并提交）；本地有 PR 里没有的提交（合并后又有新提交）时拒绝。判断落后要用 `git fetch origin pull/<PR 编号>/head` 取回 PR 的最新提交，取不到（例如离线）时也拒绝；
 - 不是在要删除的工作树里运行。
 
 脚本拒绝时不要绕过：不用 `git worktree remove --force`，不手动删除目录，不用 `git branch -D` 自己删分支。把原因告诉用户。删除到一半失败时（Windows 上文件被占用），脚本会给出手动清理的命令：把它转告用户，由用户决定是否运行。
@@ -70,7 +70,7 @@ Windows 上 `git worktree remove` 不删目录联接（npm 在 `node_modules` �
 
 - 完成了哪些合并后的检查；
 - 里程碑：用 `gh issue view <编号> --json milestone --jq .milestone` 看这个 Issue 的里程碑（没有则跳过）；再用 `gh api repos/{owner}/{repo}/milestones --jq '.[] | select(.title=="<名称>") | [.number, .open_issues, .closed_issues] | @tsv'` 查。未关闭数为 0 时，提示用户这个里程碑的 Issue 已全部关闭，是否关闭由用户决定；**不要自行关闭里程碑**（`gh api -X PATCH .../milestones/<号> -f state=closed` 只在用户明确要求后运行）；
-- 删除了哪个工作树和分支，主目录是否已同步；
+- 删除了哪个工作树和分支，主目录是否已同步；脚本提示本地分支落后于 PR 的最新提交时，转告用户：验收时工作树可能没有按 `docs/WORKFLOW.md` 第 4 节第 1 步同步；
 - `git worktree list` 的现状；
 - PR“风险与后续”里还没处理的后续事项（要另开 Issue 的先问用户）；
 - 归档了哪些会话（名字和标题，第 3 节默认执行）；还有哪些要由用户自己关闭。
