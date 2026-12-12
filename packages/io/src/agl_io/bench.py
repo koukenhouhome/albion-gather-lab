@@ -241,6 +241,7 @@ def run_marker_latency(
     root.update()
     hwnd = int(root.wm_frame(), 16)
     clock = SessionClock()
+    monitor = _monitor_dict(system, hwnd)  # read now: the window is gone when we write it out
     latencies: list[int] = []
     try:
         with open_frame_source(backend, hwnd, system, clock) as source:
@@ -265,7 +266,7 @@ def run_marker_latency(
         "kind": "marker_latency",
         **asdict(run),
         "at": list(at),
-        "monitor": _monitor_dict(system, hwnd),
+        "monitor": monitor,
         "environment": environment(),
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

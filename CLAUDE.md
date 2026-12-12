@@ -6,7 +6,7 @@
 
 ## 现状
 
-建仓阶段：已有 ADR、从 Wakarito 移植的流程工具（ADR 0003，#2）和 uv workspace 骨架（#3）：四个包 `packages/{contracts,io,agent,workbench}`，导入名 `agl_contracts`、`agl_io`、`agl_agent`、`agl_workbench`。`contracts` 已有 v0 最小契约（#4，Pydantic）：时间戳、带坐标系的点（`ScreenPoint`、`ClientPoint`）和换算、帧、事件、动作意图、JSONL 读写；其余三个包还是空的。Python 3.14 和 GPU 推理环境见 ADR 0009。
+建仓阶段：已有 ADR、从 Wakarito 移植的流程工具（ADR 0003，#2）和 uv workspace 骨架（#3）：四个包 `packages/{contracts,io,agent,workbench}`，导入名 `agl_contracts`、`agl_io`、`agl_agent`、`agl_workbench`。`contracts` 已有 v0 最小契约（#4，Pydantic）：时间戳、带坐标系的点（`ScreenPoint`、`ClientPoint`）和换算、帧（像素属于客户区，`schema_version` 2）、事件、动作意图、JSONL 读写。`io` 已有游戏窗口探测和截屏（#5）：`agl_io.window`、`agl_io.capture`（帧来源接口，只留最新帧；默认 WGC，备用 DXcam，ADR 0010），基准测试命令 `uv run python -m agl_io`；测试用的假对象在 `agl_io.testing`。`agent`、`workbench` 还是空的。Python 3.14 和 GPU 推理环境见 ADR 0009。
 
 ## 开发流程
 
