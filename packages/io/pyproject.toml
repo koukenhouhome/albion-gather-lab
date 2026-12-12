@@ -3,7 +3,13 @@ name = "agl-io"
 version = "0.0.0"
 description = "Screen capture and the single input execution layer, shared by the agent and the workbench."
 requires-python = ">=3.14,<3.15"
-dependencies = ["agl-contracts"]
+dependencies = [
+    "agl-contracts",
+    "dxcam>=0.3.0",
+    "numpy>=2.5.5",
+    "opencv-python>=5.1.0.95",
+    "windows-capture>=2.0.1",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14"]

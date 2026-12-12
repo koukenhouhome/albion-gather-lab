@@ -23,6 +23,7 @@
 | [0007](0007-codex-as-claude-assistant.md)                 | Codex 作为 Claude Code 的助手；CLAUDE.md 是唯一的规则来源，AGENTS.md 只是一行指针；沙箱边界和验收规则                                              | 已接受                                    | 2026-12-10 |
 | [0008](0008-local-paths-in-text-not-in-code.md)           | 本机绝对路径可以写在文字里（文档、Issue、PR、日志、注释），程序代码、配置和数据清单里不写死；取代 ADR 0002 的路径规则                              | 已接受                                    | 2026-12-10 |
 | [0009](0009-python-version-and-gpu-runtime.md)            | Python 3.14；PyTorch 官方源的 CUDA 13 构建（cu132）加 PyPI 的 onnxruntime-gpu，共用 torch 带的 CUDA 库，不装 CUDA Toolkit；解释器放在 AppData 之外 | 已接受                                    | 2026-12-10 |
+| [0010](0010-capture-backend-wgc.md)                       | 截屏默认用 WGC 按窗口截取（`windows-capture`），DXcam 作为备用后端保留在帧来源接口后面                                                             | 已接受                                    | 2026-12-12 |
 
 ## 尚未决定
 
@@ -30,7 +31,6 @@
 
 | 事项                 | 现状                                                                           | 决定时机                         | 相关 ADR   |
 | -------------------- | ------------------------------------------------------------------------------ | -------------------------------- | ---------- |
-| 截屏后端             | WGC 和 DXcam 待基准测试                                                        | v0 基准测试完成后                | 0005       |
 | 检测模型路线         | 先用 Ultralytics 复现旧基线，再和 YOLO26、RF-DETR、D-FINE 等比较；同时看许可证 | 基线复现之后                     | 0001、0006 |
 | 本地 VLM 是否接入    | 暂不接入，先做 50–100 帧对比评测                                               | 评测完成后                       | 0005       |
 | 网页工作台的界面技术 | 倾向 FastAPI 加 HTMX                                                           | v0 工作台开工时                  | 0004、0005 |

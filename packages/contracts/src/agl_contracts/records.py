@@ -9,12 +9,15 @@ from typing import Annotated, Final, Literal
 
 from pydantic import Field, JsonValue
 
-from agl_contracts._model import ContractModel, Identifier, NonNegativeInt, PositiveInt
+from agl_contracts._model import ContractModel, Identifier, NonNegativeInt
 from agl_contracts.clock import Timestamp
-from agl_contracts.coords import ClientPoint
+from agl_contracts.coords import ClientGeometry, ClientPoint, CoordinateSpace
 
-SCHEMA_VERSION: Final = 1
-"""Bump when a record changes incompatibly; readers reject versions they do not know."""
+SCHEMA_VERSION: Final = 2
+"""Bump when a record changes incompatibly; readers reject versions they do not know.
+
+History: 1 (Issue #4) first version; 2 (Issue #5) `FrameMeta` declares its coordinate space and
+carries the client-area geometry instead of a bare width and height."""
 
 
 class FrameRef(ContractModel):
@@ -24,18 +27,36 @@ class FrameRef(ContractModel):
 
 
 class FrameMeta(ContractModel):
-    """Metadata of one captured frame. The pixels stay in agl_io; they are not a JSON contract."""
+    """Metadata of one captured frame. The pixels stay in agl_io; they are not a JSON contract.
+
+    A frame always covers exactly the game window's client area, so pixel (x, y) of the frame is
+    `ClientPoint(x=x, y=y)` and `client_to_screen(point, meta.geometry)` finds it on screen.
+    Backends that capture more (a whole monitor, or a window with its title bar) crop first
+    (Issue #5).
+    """
 
     record_type: Literal["frame"] = "frame"
-    schema_version: Literal[1] = SCHEMA_VERSION
+    schema_version: Literal[2] = SCHEMA_VERSION
     frame_id: NonNegativeInt
     """Increases by at least one per captured frame within a session; gaps mean dropped frames."""
     ts: Timestamp
     """When the frame was captured."""
     source: Identifier
     """Which capture backend produced it, e.g. "wgc", "dxcam" or "fake"."""
-    width: PositiveInt
-    height: PositiveInt
+    space: Literal[CoordinateSpace.CLIENT_PX] = CoordinateSpace.CLIENT_PX
+    """The coordinate space of the frame's pixels; always the client area."""
+    geometry: ClientGeometry
+    """Where the client area was on screen when the frame was captured; its size is the frame's."""
+
+    @property
+    def width(self) -> int:
+        """Frame width in pixels, equal to the client area's."""
+        return self.geometry.width
+
+    @property
+    def height(self) -> int:
+        """Frame height in pixels, equal to the client area's."""
+        return self.geometry.height
 
     @property
     def ref(self) -> FrameRef:
@@ -47,7 +68,7 @@ class Event(ContractModel):
     """Something that happened, for the event stream and the recordings (ADR 0005)."""
 
     record_type: Literal["event"] = "event"
-    schema_version: Literal[1] = SCHEMA_VERSION
+    schema_version: Literal[2] = SCHEMA_VERSION
     event_id: Identifier
     ts: Timestamp
     kind: Identifier
@@ -104,7 +125,7 @@ class ActionIntent(ContractModel):
     """A typed request to act. Policies and Claude emit intents; only agl_io executes them."""
 
     record_type: Literal["action_intent"] = "action_intent"
-    schema_version: Literal[1] = SCHEMA_VERSION
+    schema_version: Literal[2] = SCHEMA_VERSION
     intent_id: Identifier
     ts: Timestamp
     """When the intent was issued."""
