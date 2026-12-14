@@ -162,7 +162,9 @@ def trial(
 
     source = open_frame_source("wgc", probe.window.hwnd, system, SessionClock())
     frames = PinnedFrames(source)
-    controller = open_input_controller(frames, config=config, exe_name=exe_name)
+    monitor = Win32InputMonitor(config.hotkey)
+    monitor.key_log = []
+    controller = open_input_controller(frames, config=config, monitor=monitor, exe_name=exe_name)
     passed: dict[str, bool] = {}
     with source, controller:
         run = _Trial(controller, frames, say)
@@ -214,6 +216,16 @@ def trial(
         passed["human_pause"] = paused and refused
         controller.revoke_lease(Actor.USER, "trial finished")
 
+    keys = monitor.key_log
+    stop_downs = sum(
+        1 for m, vk, _, own in keys if vk == config.hotkey.vk and m in (0x100, 0x104) and not own
+    )
+    say(
+        f"hooks: {sum(1 for *_, own in keys if not own)} key events from people, "
+        f"{sum(1 for *_, own in keys if own)} of our own; "
+        f"stop key down {stop_downs}x; "
+        f"max callback lag {monitor.max_lag_ms} ms, {monitor.slow_callbacks} slow"
+    )
     for phase, ok in passed.items():
         say(f"{phase}: {'PASS' if ok else 'FAIL'}")
     return all(passed.values()) and len(passed) == 4

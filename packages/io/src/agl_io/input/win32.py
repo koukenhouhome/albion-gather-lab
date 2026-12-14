@@ -448,6 +448,7 @@ def open_input_controller(
     *,
     config: SafetyConfig | None = None,
     audit: AuditSink | None = None,
+    monitor: Win32InputMonitor | None = None,
     exe_name: str = ALBION_EXE,
 ) -> InputController:
     """The real controller: Win32 input and hooks, audit under `AGL_DATA_ROOT`. Call `start()`."""
@@ -460,7 +461,7 @@ def open_input_controller(
         system=Win32InputSystem(),
         windows=windows,
         frames=frames,
-        monitor=Win32InputMonitor(config.hotkey),
+        monitor=monitor or Win32InputMonitor(config.hotkey),
         audit=audit or AuditLog(default_audit_dir()),
         config=config,
         exe_name=exe_name,
