@@ -63,6 +63,8 @@ class SafetyConfig:
     """The watchdog releases a key or button held longer than this (decision 8)."""
     echo_timeout_s: float = 1.0
     """The hook must see our own input within this time, or the stop trips (decision 8)."""
+    cursor_settle_s: float = 0.1
+    """How long a move may take to reach its target pixel before the action is aborted."""
 
     def __post_init__(self) -> None:
         if not 0 < self.rate_per_s <= HARD_RATE_LIMIT_PER_S:
@@ -73,6 +75,8 @@ class SafetyConfig:
             raise ValueError(f"lease_s must be in (0, {MAX_LEASE_S}]")
         if self.human_quiet_s < 0 or self.frame_max_age_s <= 0:
             raise ValueError("time limits must be positive")
+        if not 0 < self.cursor_settle_s <= 1:
+            raise ValueError("cursor_settle_s must be in (0, 1]")
         if self.latest_frame_max_age_s <= 0 or self.echo_timeout_s <= 0:
             raise ValueError("time limits must be positive")
         if not 0 < self.max_hold_s <= MAX_HOLD_MS / 1000:

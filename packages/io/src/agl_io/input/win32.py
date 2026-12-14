@@ -196,6 +196,7 @@ def _declare() -> None:
         ),
         (_kernel32, "GetCurrentThreadId", wintypes.DWORD, []),
         (_kernel32, "GetModuleHandleW", wintypes.HMODULE, [wintypes.LPCWSTR]),
+        (_kernel32, "GetTickCount", wintypes.DWORD, []),
     ]
     for dll, name, restype, argtypes in signatures:
         function = getattr(dll, name)
@@ -325,6 +326,12 @@ class Win32InputMonitor:
         self._failed = False
         self._hooks: list[int] = []
         # Keep the callbacks referenced for as long as the hooks exist.
+        self.max_lag_ms = 0
+        """Longest delay between an event and our callback seeing it (diagnosis, see below)."""
+        self.slow_callbacks = 0
+        """Callbacks that ran more than 100 ms after their event."""
+        self.key_log: list[tuple[int, int, int, bool]] | None = None
+        """Set to a list to record (message, vk, flags, own) of every key event (diagnosis)."""
         self._keyboard_proc: Any = _HOOKPROC(self._on_keyboard)
         self._mouse_proc: Any = _HOOKPROC(self._on_mouse)
 
@@ -381,6 +388,10 @@ class Win32InputMonitor:
         if code >= 0:
             try:
                 event = KBDLLHOOKSTRUCT.from_address(lparam)
+                self._lag(int(event.time))
+                if self.key_log is not None:
+                    own = is_own(int(event.dwExtraInfo))
+                    self.key_log.append((int(wparam), int(event.vkCode), int(event.flags), own))
                 self._keyboard(
                     int(wparam), int(event.vkCode), int(event.flags), int(event.dwExtraInfo)
                 )
@@ -392,10 +403,20 @@ class Win32InputMonitor:
         if code >= 0:
             try:
                 event = MSLLHOOKSTRUCT.from_address(lparam)
+                self._lag(int(event.time))
                 self._mouse(int(event.flags), int(event.dwExtraInfo))
             except Exception:
                 self._failed = True
         return int(_user32.CallNextHookEx(None, code, wparam, lparam))
+
+    def _lag(self, event_ms: int) -> None:
+        # Windows drops a hook whose callbacks are too slow (LowLevelHooksTimeout), silently.
+        # Python callbacks need the GIL, so measure how late they run.
+        lag = (int(_kernel32.GetTickCount()) - event_ms) & 0xFFFF_FFFF
+        if lag < 0x8000_0000:  # ignore events stamped "after" now (clock wrap)
+            self.max_lag_ms = max(self.max_lag_ms, lag)
+            if lag > 100:
+                self.slow_callbacks += 1
 
     def _keyboard(self, message: int, vk: int, flags: int, extra_info: int) -> None:
         listener = self._listener

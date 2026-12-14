@@ -92,6 +92,7 @@ from agl_io.window import ALBION_EXE, GameWindow, WindowSystem, describe_window,
 _S: Final = 1_000_000_000
 _WATCHDOG_INTERVAL_S: Final = 0.05
 _AFTER_FRAME_TIMEOUT_S: Final = 0.2
+_POLL_NS: Final = 1_000_000
 
 
 class Reason(StrEnum):
@@ -249,6 +250,7 @@ class InputController:
         self._signals: queue.SimpleQueue[_Signal] = queue.SimpleQueue()
         self._wake = threading.Event()
         self._watchdog_wake = threading.Event()
+        self._never = threading.Event()  # for waits nothing may cut short
         self._listener = _Listener(self._signals, (self._wake, self._watchdog_wake), self._clock)
 
         now = self._clock.now_ns()
@@ -676,14 +678,30 @@ class InputController:
                     del self._held_keys[key]
 
     def _move(self, to: ClientPoint, geometry: ClientGeometry) -> None:
+        """Move and wait until the cursor is on the target pixel; refuse to go on otherwise.
+
+        `SendInput` only queues the move: the cursor changes once the system has processed it,
+        after every low-level hook (ours included) has seen it. So poll for a short while instead
+        of reading the position once (Issue #6 criterion 7, first trial).
+        """
         target = client_to_screen(to, geometry)
+        start = self._system.cursor_position()
+        sent_ns = self._clock.now_ns()
         self._send((RawMove(target),))
-        actual = self._system.cursor_position()
-        if actual != target:
-            raise _Refusal(
-                Reason.CURSOR_MISMATCH,
-                f"cursor at ({actual.x}, {actual.y}), expected ({target.x}, {target.y})",
-            )
+        deadline = sent_ns + round(self._config.cursor_settle_s * _S)
+        while True:
+            actual = self._system.cursor_position()
+            now = self._clock.now_ns()
+            if actual == target:
+                return
+            if now >= deadline:
+                raise _Refusal(
+                    Reason.CURSOR_MISMATCH,
+                    f"cursor at ({actual.x}, {actual.y}), expected ({target.x}, {target.y}); "
+                    f"it was at ({start.x}, {start.y}) before the move; "
+                    f"waited {(now - sent_ns) / 1e6:.0f} ms",
+                )
+            self._clock.sleep_until(min(deadline, now + _POLL_NS), self._never)
 
     def _send(self, events: tuple[RawInput, ...]) -> None:
         if self._echo_since_ns is None:

@@ -212,6 +212,10 @@ class FakeInput:
     batches: list[tuple[RawInput, ...]] = field(default_factory=list[tuple[RawInput, ...]])
     cursor_drift: tuple[int, int] = (0, 0)
     """Where the cursor lands relative to the target of a move (simulates a scaling bug)."""
+    cursor_lag_reads: int = 0
+    """How many cursor reads after a move still see the old position (the move is queued)."""
+    _stale_reads: int = 0
+    _old_cursor: ScreenPoint | None = None
     fail: bool = False
     clock: FakeClock | None = None
     sent_ns: list[int] = field(default_factory=list[int])
@@ -229,11 +233,16 @@ class FakeInput:
             self.sent_ns.append(self.clock.now_ns())
         for event in events:
             if isinstance(event, RawMove):
+                self._old_cursor = self.cursor
+                self._stale_reads = self.cursor_lag_reads
                 self.cursor = event.to.offset(*self.cursor_drift)
         if self.monitor is not None and self.monitor.echo and self.monitor.listener is not None:
             self.monitor.listener.own_input()
 
     def cursor_position(self) -> ScreenPoint:
+        if self._stale_reads > 0 and self._old_cursor is not None:
+            self._stale_reads -= 1
+            return self._old_cursor
         return self.cursor
 
 

@@ -50,6 +50,8 @@ def _parser() -> argparse.ArgumentParser:
 
     watch = commands.add_parser("input-watch", help="count what the input hooks see; sends nothing")
     watch.add_argument("--seconds", type=float, default=10.0)
+    watch.add_argument("--capture", action="store_true", help="run WGC capture meanwhile")
+    watch.add_argument("--exe", default=ALBION_EXE)
 
     trial = commands.add_parser(
         "input-trial", help="supervised in-game input test (Issue #6 criterion 7); SENDS INPUT"
@@ -126,7 +128,12 @@ def _input_command(command: str, args: argparse.Namespace) -> int:
     from agl_io.input.trial import trial, watch
 
     if command == "input-watch":
-        print(json.dumps(watch(cast(float, args.seconds)), indent=2))
+        report = watch(
+            cast(float, args.seconds),
+            capture=cast(bool, args.capture),
+            exe_name=cast(str, args.exe),
+        )
+        print(json.dumps(report, indent=2))
         return 0
     x, y = cast(list[int], args.click)
     ok = trial(

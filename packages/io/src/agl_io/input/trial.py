@@ -50,19 +50,50 @@ class _Counter:
         self._add("own")
 
 
-def watch(seconds: float, config: SafetyConfig | None = None) -> dict[str, int]:
-    """Count the events the hooks see for `seconds`. Sends no input."""
+def watch(
+    seconds: float,
+    config: SafetyConfig | None = None,
+    *,
+    capture: bool = False,
+    exe_name: str = ALBION_EXE,
+) -> dict[str, object]:
+    """Report what the hooks see for `seconds`: counts, every key event, callback lag.
+
+    With `capture`, a WGC frame source runs on the game window meanwhile, as during a trial, to
+    see whether capture slows the hook callbacks down. Sends no input.
+    """
     config = config or SafetyConfig()
-    default_system()  # Per-Monitor DPI Aware V2 first
+    system = default_system()  # Per-Monitor DPI Aware V2 first
     monitor = Win32InputMonitor(config.hotkey)
+    monitor.key_log = []
     counter = _Counter()
+    source = None
+    if capture:
+        probe = probe_game(system, exe_name)
+        if probe.window is None:
+            raise RuntimeError("the game window was not found")
+        source = open_frame_source("wgc", probe.window.hwnd, system, SessionClock())
+        source.start()
     monitor.start(counter)
     try:
         time.sleep(seconds)
         alive = monitor.alive
     finally:
         monitor.stop()
-    return {**counter.counts, "alive_at_end": int(alive)}
+        if source is not None:
+            source.stop()
+    keys = [
+        {"message": hex(m), "vk": hex(vk), "flags": hex(f), "own": own}
+        for m, vk, f, own in monitor.key_log
+    ]
+    return {
+        "counts": dict(counter.counts),
+        "keys": keys,
+        "max_callback_lag_ms": monitor.max_lag_ms,
+        "slow_callbacks": monitor.slow_callbacks,
+        "alive_at_end": alive,
+        "frames": None if source is None else source.stats().published,
+    }
 
 
 @dataclass
@@ -146,26 +177,30 @@ def trial(
         lease = run.lease()
         passed["key"] = lease is not None and run.act(KeyTap(scan_code=key_scan_code), lease).ok
 
-        say(f"3. emergency stop: press {config.hotkey.name} now")
+        say(f"3. emergency stop ({config.hotkey.name})")
         lease = run.lease()
-        tripped = run.wait_for(
-            "the stop", lambda: controller.status().emergency_stopped, timeout_s=15
-        )
-        denied = False
+        tripped = denied = cleared = False
+        if lease is not None:
+            say(f"   lease granted: press {config.hotkey.name} now")
+            tripped = run.wait_for(
+                "the stop", lambda: controller.status().emergency_stopped, timeout_s=15
+            )
         if tripped:
             try:
                 controller.acquire_lease(Issuer.CLAUDE)
             except LeaseDeniedError as error:
                 denied = True
                 say(f"  lease while stopped: denied ({error.reason}) as expected")
-        say(f"   now press {config.hotkey.name} again to clear the stop")
-        cleared = run.wait_for(
-            "the clear", lambda: not controller.status().emergency_stopped, timeout_s=15
-        )
-        passed["emergency_stop"] = lease is not None and tripped and denied and cleared
+            say(f"   now press {config.hotkey.name} again to clear the stop")
+            cleared = run.wait_for(
+                "the clear", lambda: not controller.status().emergency_stopped, timeout_s=15
+            )
+        passed["emergency_stop"] = tripped and denied and cleared
 
-        say("4. pause on human input: when the lease is granted, move the mouse")
+        say("4. pause on human input")
         lease = run.lease()
+        if lease is not None:
+            say("   lease granted: move the mouse now")
         paused = lease is not None and run.wait_for(
             "human input", lambda: controller.status().lease_holder is None, timeout_s=15
         )

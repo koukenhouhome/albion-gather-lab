@@ -193,3 +193,28 @@ def test_cursor_not_landing_on_target_aborts_before_pressing(rig: InputRig) -> N
 
     assert (result.outcome, result.reason) == (AuditOutcome.ABORTED, Reason.CURSOR_MISMATCH)
     assert rig.input.events == [RawMove(SCREEN_P)]  # no button went down
+    assert "before the move" in result.detail
+
+
+def test_click_waits_for_a_queued_move_to_reach_the_target(rig: InputRig) -> None:
+    # First trial on kou-01: reading the cursor right after SendInput still saw the old
+    # position. The move is only queued; the controller polls until it lands.
+    rig.input.cursor_lag_reads = 5
+    start = rig.clock.now_ns()
+
+    result = rig.run(MouseClick(at=P))
+
+    assert result.ok, result
+    assert rig.input.batches == [(RawMove(SCREEN_P),), (LEFT_DOWN, LEFT_UP)]
+    assert rig.clock.now_ns() - start == 5_000_000  # five 1 ms polls
+
+
+def test_cursor_that_never_arrives_aborts_after_the_settle_time(rig: InputRig) -> None:
+    rig.input.cursor_lag_reads = 1000
+    start = rig.clock.now_ns()
+
+    result = rig.run(MouseClick(at=P))
+
+    assert result.reason is Reason.CURSOR_MISMATCH
+    assert rig.clock.now_ns() - start == 100_000_000
+    assert rig.input.events == [RawMove(SCREEN_P)]
