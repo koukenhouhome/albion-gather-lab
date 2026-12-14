@@ -88,7 +88,8 @@ def test_mouse_hold_keeps_the_button_down_for_its_duration(rig: InputRig) -> Non
     start = rig.clock.now_ns()
     assert rig.run(MouseHold(at=P, duration_ms=750)).ok
 
-    assert rig.input.events == [RawMove(SCREEN_P), LEFT_DOWN, RawMove(SCREEN_P), LEFT_UP]
+    # The release needs no second move: the cursor is already there.
+    assert rig.input.events == [RawMove(SCREEN_P), LEFT_DOWN, LEFT_UP]
     assert rig.clock.now_ns() - start == 750_000_000
 
 
@@ -218,3 +219,11 @@ def test_cursor_that_never_arrives_aborts_after_the_settle_time(rig: InputRig) -
     assert result.reason is Reason.CURSOR_MISMATCH
     assert rig.clock.now_ns() - start == 100_000_000
     assert rig.input.events == [RawMove(SCREEN_P)]
+
+
+def test_no_move_is_sent_when_the_cursor_is_already_on_target(rig: InputRig) -> None:
+    rig.input.cursor = SCREEN_P
+
+    assert rig.run(MouseClick(at=P)).ok
+
+    assert rig.input.batches == [(LEFT_DOWN, LEFT_UP)]

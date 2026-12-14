@@ -20,6 +20,7 @@ from agl_contracts import (
     KeyDown,
     KeyHold,
     KeyTap,
+    KeyUp,
     MouseButton,
     MouseClick,
     MouseDown,
@@ -39,6 +40,7 @@ from agl_io.input import (
     SafetyConfig,
 )
 from agl_io.testing import InputRig, noise
+from agl_io.window import Rect
 
 P = ClientPoint(x=10, y=20)
 
@@ -580,3 +582,59 @@ def test_monitor_dying_revokes_the_lease(rig: InputRig) -> None:
 
     assert result.reason is Reason.MONITOR_DOWN
     assert rig.input.batches == []
+
+
+# --- review findings (PR for #6) --------------------------------------------------------------
+
+
+def test_losing_the_foreground_releases_held_input(rig: InputRig) -> None:
+    lease = rig.lease()
+    rig.controller.execute(rig.intent(KeyDown(scan_code=0x11)), lease)
+
+    rig.windows.foreground = None
+    rig.controller.poll()
+
+    assert rig.input.events[-1] == RawKey(0x11, False, False)
+    assert rig.outcomes(AuditKind.RELEASE)[-1] == (AuditOutcome.RELEASED, "game_not_foreground")
+
+
+def test_frames_smaller_than_the_window_are_rejected_not_raised(rig: InputRig) -> None:
+    rig.windows.windows[0x100].client = Rect(-1920, 696, 0, 2000)  # the window grew taller
+
+    result = rig.run(MouseClick(at=ClientPoint(x=10, y=1200)))
+
+    assert_rejected(rig, result.reason, Reason.FRAME_SIZE_CHANGED)
+
+
+def test_sequence_holding_longer_than_the_watchdog_allows_is_rejected(rig: InputRig) -> None:
+    sequence = ActionSequence(
+        steps=(
+            TimedStep(at_ms=0, action=KeyDown(scan_code=0x11)),
+            TimedStep(at_ms=25_000, action=KeyUp(scan_code=0x11)),
+        )
+    )
+
+    assert_rejected(rig, rig.run(sequence).reason, Reason.HOLD_TOO_LONG)
+
+
+def test_long_gap_in_a_sequence_keeps_the_lease(rig: InputRig) -> None:
+    sequence = ActionSequence(
+        steps=(
+            TimedStep(at_ms=0, action=KeyTap(scan_code=0x39)),
+            TimedStep(at_ms=30_000, action=KeyTap(scan_code=0x39)),
+        )
+    )
+    rig.clock.call_at(29.9, rig.frame)  # capture keeps running meanwhile
+
+    result = rig.run(sequence)
+
+    assert result.ok, result
+    assert result.steps_done == 2
+
+
+def test_injected_stop_key_is_not_attributed_to_the_user(rig: InputRig) -> None:
+    rig.monitor.press_hotkey(injected=True)
+    rig.controller.poll()
+
+    tripped = rig.audits(AuditKind.EMERGENCY_STOP)[-1]
+    assert (tripped.outcome, tripped.actor) == (AuditOutcome.TRIPPED, Actor.SYSTEM)

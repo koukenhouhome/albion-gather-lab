@@ -125,6 +125,7 @@ class Reason(StrEnum):
     CURSOR_MISMATCH = "cursor_mismatch"
     SEND_FAILED = "send_failed"
     HOLD_TIMEOUT = "hold_timeout"
+    HOLD_TOO_LONG = "hold_too_long"
     REQUESTED = "requested"
     HOTKEY = "hotkey"
     INJECTED_HOTKEY = "injected_hotkey"
@@ -438,13 +439,16 @@ class InputController:
             for op in ops:
                 deadline = start_ns + op.offset_ns
                 while True:
-                    self._clock.sleep_until(deadline, self._wake)
+                    # Wake at least once a second: a running sequence keeps its lease alive
+                    # through long gaps between steps (it is input in progress).
+                    self._clock.sleep_until(min(deadline, self._clock.now_ns() + _S), self._wake)
                     with self._lock:
                         self._drain()
                         now = self._clock.now_ns()
                         self._tick(now)
                         self._check_running(intent, lease)
                         if now < deadline:
+                            self._renew(now)
                             continue
                         self._run_op(op, now)
                         self._renew(now)
@@ -525,10 +529,11 @@ class InputController:
         if any(key.scan_code == reserved for op in ops for key in keys(op.kind)):
             raise _Refusal(Reason.HOTKEY_RESERVED, f"{self._config.hotkey.name} is the stop key")
         self._check_releases(ops)
+        self._check_hold_spans(ops)
         geometry = self._game_geometry()
         for op in ops:
             self._check_points(points(op.kind), geometry)
-        self._check_frames(intent, ops, now)
+        self._check_frames(intent, ops, now, geometry)
         self._check_rate(ops, now, step_count(intent.action))
 
     def _check_releases(self, ops: list[Op]) -> None:
@@ -580,7 +585,28 @@ class InputController:
                     f"({point.x}, {point.y}) is outside {geometry.width}x{geometry.height}",
                 )
 
-    def _check_frames(self, intent: ActionIntent, ops: list[Op], now: int) -> None:
+    def _check_hold_spans(self, ops: list[Op]) -> None:
+        """Refuse plans that keep a key or button down longer than the watchdog allows."""
+        limit_ns = round(self._config.max_hold_s * _S)
+        since: dict[Key | MouseButton, int] = {}
+        for op in ops:
+            match op.kind:
+                case Press(button=button) | KeyChange(key=button, down=True):
+                    since.setdefault(button, op.offset_ns)
+                case Release(button=button) | KeyChange(key=button):
+                    start = since.pop(button, None)
+                    if start is not None and op.offset_ns - start > limit_ns:
+                        raise _Refusal(
+                            Reason.HOLD_TOO_LONG,
+                            f"held {(op.offset_ns - start) / _S:g} s; "
+                            f"at most {self._config.max_hold_s:g} s",
+                        )
+                case _:
+                    pass
+
+    def _check_frames(
+        self, intent: ActionIntent, ops: list[Op], now: int, geometry: ClientGeometry
+    ) -> None:
         config = self._config
         based = self._frames.frame(intent.based_on)
         if based is None:
@@ -602,7 +628,8 @@ class InputController:
         targets = [point for op in ops for point in press_points(op.kind)]
         if not targets:
             return
-        if based.pixels.shape != latest.pixels.shape:
+        size = (geometry.height, geometry.width)
+        if based.pixels.shape[:2] != size or latest.pixels.shape[:2] != size:
             raise _Refusal(Reason.FRAME_SIZE_CHANGED, "the client area changed size")
         for point in targets:
             change = region_change(based, latest, point, config.target_region_px)
@@ -686,6 +713,8 @@ class InputController:
         """
         target = client_to_screen(to, geometry)
         start = self._system.cursor_position()
+        if start == target:
+            return  # nothing to send; a zero-distance move might not reach the hook at all
         sent_ns = self._clock.now_ns()
         self._send((RawMove(target),))
         deadline = sent_ns + round(self._config.cursor_settle_s * _S)
@@ -803,7 +832,7 @@ class InputController:
     def _on_hotkey(self, injected: bool) -> None:
         if not self._stopped:
             self._trip(
-                Actor.USER,
+                Actor.SYSTEM if injected else Actor.USER,
                 Reason.INJECTED_HOTKEY if injected else Reason.HOTKEY,
                 "stop key injected by a program" if injected else "stop key pressed",
             )
@@ -831,6 +860,10 @@ class InputController:
             self._end_lease(AuditOutcome.EXPIRED, Actor.SYSTEM, Reason.LEASE_EXPIRED, "")
         if self._lease is not None and not self._monitor.alive:
             self._end_lease(AuditOutcome.REVOKED, Actor.SYSTEM, Reason.MONITOR_DOWN, "")
+        if self._held_keys or self._held_buttons:
+            window = self._game_window()
+            if window is None or not window.foreground:
+                self._release_all(Reason.GAME_NOT_FOREGROUND, Actor.SYSTEM)
         hold_ns = round(self._config.max_hold_s * _S)
         if any(
             now - t > hold_ns for t in (*self._held_keys.values(), *self._held_buttons.values())

@@ -147,7 +147,7 @@ class FakeClock:
 
     def __init__(self, start_s: float = 1000.0) -> None:
         self._now = round(start_s * _S)
-        self._pending: list[tuple[int, int, Callable[[], None]]] = []
+        self._pending: list[tuple[int, int, Callable[[], object]]] = []
         self._order = itertools.count()
 
     def now_ns(self) -> int:
@@ -156,7 +156,7 @@ class FakeClock:
     def advance(self, seconds: float) -> None:
         self._run_until(self._now + round(seconds * _S), None)
 
-    def call_at(self, seconds_from_now: float, callback: Callable[[], None]) -> None:
+    def call_at(self, seconds_from_now: float, callback: Callable[[], object]) -> None:
         at = self._now + round(seconds_from_now * _S)
         heapq.heappush(self._pending, (at, next(self._order), callback))
 
