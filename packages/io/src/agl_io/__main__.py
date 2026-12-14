@@ -1,10 +1,14 @@
-"""Command line: probe the game window and run the capture benchmark (Issue #5).
+"""Command line: probe the game window, run the capture benchmark (#5), check the input layer (#6).
 
     uv run python -m agl_io probe
     uv run python -m agl_io bench --backend wgc --seconds 300 --label steady
     uv run python -m agl_io latency --backend dxcam --flips 120
+    uv run python -m agl_io input-watch --seconds 10
+    uv run python -m agl_io input-trial --click 960 540 --key 0x39
 
-This only observes: it never sends mouse or keyboard input (ADR 0004).
+Everything except `input-trial` only observes. `input-trial` sends real input through the safe
+input layer and is meant for the supervised test of Issue #6 criterion 7, with the user at the
+keyboard (ADR 0004).
 """
 
 import argparse
@@ -43,6 +47,17 @@ def _parser() -> argparse.ArgumentParser:
     latency.add_argument("--flips", type=int, default=120)
     latency.add_argument("--exe", default=ALBION_EXE, help="put the marker on this game's monitor")
     latency.add_argument("--out", type=Path, help="output directory (default under AGL_DATA_ROOT)")
+
+    watch = commands.add_parser("input-watch", help="count what the input hooks see; sends nothing")
+    watch.add_argument("--seconds", type=float, default=10.0)
+
+    trial = commands.add_parser(
+        "input-trial", help="supervised in-game input test (Issue #6 criterion 7); SENDS INPUT"
+    )
+    trial.add_argument("--click", type=int, nargs=2, metavar=("X", "Y"), required=True)
+    trial.add_argument("--key", type=lambda text: int(text, 0), default=0x39, help="scan code")
+    trial.add_argument("--countdown", type=int, default=5)
+    trial.add_argument("--exe", default=ALBION_EXE)
     return parser
 
 
@@ -63,6 +78,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     system = default_system()  # first: makes the process Per-Monitor DPI Aware V2
     command = cast(str, args.command)
+    if command in ("input-watch", "input-trial"):
+        return _input_command(command, args)
     probe = probe_game(system, cast(str, args.exe))
     if command == "latency":
         backend = cast(Backend, args.backend)
@@ -101,6 +118,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(json.dumps(asdict(run), indent=2))
     print(f"raw data: {out}")
     return 0
+
+
+def _input_command(command: str, args: argparse.Namespace) -> int:
+    # Imported here: Windows-only, and only these commands need the input layer.
+    from agl_contracts import ClientPoint
+    from agl_io.input.trial import trial, watch
+
+    if command == "input-watch":
+        print(json.dumps(watch(cast(float, args.seconds)), indent=2))
+        return 0
+    x, y = cast(list[int], args.click)
+    ok = trial(
+        ClientPoint(x=x, y=y),
+        cast(int, args.key),
+        countdown_s=cast(int, args.countdown),
+        exe_name=cast(str, args.exe),
+    )
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

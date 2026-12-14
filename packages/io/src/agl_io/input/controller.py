@@ -594,7 +594,9 @@ class InputController:
             latest is None
             or (now - latest.meta.ts.monotonic_ns) / _S > config.latest_frame_max_age_s
         ):
-            raise _Refusal(Reason.NO_FRESH_FRAME, "no frame captured in the last 0.5 s")
+            raise _Refusal(
+                Reason.NO_FRESH_FRAME, f"no frame in the last {config.latest_frame_max_age_s:g} s"
+            )
         targets = [point for op in ops for point in press_points(op.kind)]
         if not targets:
             return
