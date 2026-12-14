@@ -8,18 +8,34 @@ import pytest
 from agl_contracts import (
     SCHEMA_VERSION,
     ActionIntent,
+    ActionSequence,
+    Actor,
+    AuditKind,
+    AuditOutcome,
     ClientGeometry,
     ClientPoint,
     Event,
     FrameMeta,
     FrameRef,
+    InputAudit,
     Issuer,
+    Key,
+    KeyChord,
+    KeyDown,
+    KeyHold,
     KeyTap,
+    KeyUp,
     MouseButton,
     MouseClick,
+    MouseDown,
+    MouseDrag,
+    MouseHold,
     MouseMove,
+    MouseUp,
+    MouseWheel,
     Record,
     ScreenPoint,
+    TimedStep,
     Timestamp,
     dump_record,
     load_record,
@@ -67,6 +83,40 @@ RECORDS: list[Record] = [
         based_on=FRAME,
         action=KeyTap(scan_code=0x4B, extended=True),
     ),
+    ActionIntent(
+        intent_id="i4",
+        ts=TS,
+        issuer=Issuer.AGENT,
+        based_on=FRAME,
+        action=ActionSequence(
+            steps=(
+                TimedStep(at_ms=0, action=KeyDown(scan_code=0x11)),
+                TimedStep(
+                    at_ms=10,
+                    action=MouseDrag(start=ClientPoint(x=1, y=2), end=ClientPoint(x=30, y=40)),
+                ),
+                TimedStep(at_ms=20, action=MouseWheel(at=ClientPoint(x=5, y=5), clicks=-3)),
+                TimedStep(at_ms=30, action=MouseHold(at=ClientPoint(x=5, y=5), duration_ms=50)),
+                TimedStep(at_ms=40, action=MouseDown(at=ClientPoint(x=5, y=5))),
+                TimedStep(at_ms=50, action=MouseUp()),
+                TimedStep(at_ms=60, action=KeyHold(scan_code=0x1E, duration_ms=100)),
+                TimedStep(
+                    at_ms=70, action=KeyChord(keys=(Key(scan_code=0x1D), Key(scan_code=0x1F)))
+                ),
+                TimedStep(at_ms=500, action=KeyUp(scan_code=0x11)),
+            )
+        ),
+    ),
+    InputAudit(
+        audit_id="a1",
+        ts=TS,
+        kind=AuditKind.ACTION,
+        outcome=AuditOutcome.REJECTED,
+        actor=Actor.CLAUDE,
+        before=FRAME,
+        reason="rate_limited",
+        detail="needs 3 tokens, 1 left",
+    ),
 ]
 
 
@@ -92,7 +142,7 @@ def test_mixed_file_round_trip(tmp_path: Path) -> None:
     for line in lines:
         obj = json.loads(line)
         assert obj["schema_version"] == SCHEMA_VERSION
-        assert obj["record_type"] in {"frame", "event", "action_intent"}
+        assert obj["record_type"] in {"frame", "event", "action_intent", "input_audit"}
 
 
 def test_file_bytes_survive_a_second_round_trip(tmp_path: Path) -> None:
@@ -115,7 +165,7 @@ def test_blank_lines_are_skipped(tmp_path: Path) -> None:
     "line",
     [
         '{"record_type": "unknown"}',
-        dump_record(RECORDS[0]).replace('"schema_version":2', '"schema_version":3'),
+        dump_record(RECORDS[0]).replace('"schema_version":3', '"schema_version":4'),
         "not json",
     ],
     ids=["unknown-type", "future-version", "not-json"],
