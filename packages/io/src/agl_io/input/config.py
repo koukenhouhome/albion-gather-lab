@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from agl_contracts import MAX_HOLD_MS
+from agl_io.input.frames import CHANGE_MEASURES, ChangeMeasure
 
 HARD_RATE_LIMIT_PER_S: Final = 30
 """Actions per second that no configuration can exceed (decision 3)."""
@@ -57,8 +58,10 @@ class SafetyConfig:
     """The newest frame must be at most this old to compare against (decision 7)."""
     target_region_px: int = 48
     """Side of the square around a target point that must not have changed (decision 7)."""
+    target_change_measure: ChangeMeasure = "grey_mad"
+    """How the target region's change is measured (decision 7; Issue #25)."""
     target_change_threshold: float = 8.0
-    """Largest allowed mean absolute grey-level difference, 0-255 (decision 7)."""
+    """Largest allowed change, in the measure's own unit (decision 7; Issue #25)."""
     max_hold_s: float = MAX_HOLD_MS / 1000
     """The watchdog releases a key or button held longer than this (decision 8)."""
     echo_timeout_s: float = 1.0
@@ -83,3 +86,5 @@ class SafetyConfig:
             raise ValueError(f"max_hold_s must be in (0, {MAX_HOLD_MS / 1000}]")
         if self.target_region_px < 1 or self.target_change_threshold < 0:
             raise ValueError("target region and threshold must be positive")
+        if self.target_change_measure not in CHANGE_MEASURES:
+            raise ValueError(f"target_change_measure must be one of {CHANGE_MEASURES}")

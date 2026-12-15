@@ -632,12 +632,15 @@ class InputController:
         if based.pixels.shape[:2] != size or latest.pixels.shape[:2] != size:
             raise _Refusal(Reason.FRAME_SIZE_CHANGED, "the client area changed size")
         for point in targets:
-            change = region_change(based, latest, point, config.target_region_px)
+            change = region_change(
+                based, latest, point, config.target_region_px, config.target_change_measure
+            )
             if change > config.target_change_threshold:
                 raise _Refusal(
                     Reason.TARGET_CHANGED,
-                    f"around ({point.x}, {point.y}) the picture changed by {change:.1f} "
-                    f"(max {config.target_change_threshold:g}) since frame "
+                    f"around ({point.x}, {point.y}) the picture changed by {change:.3g} "
+                    f"(max {config.target_change_threshold:g} by {config.target_change_measure}) "
+                    f"since frame "
                     f"{based.meta.frame_id}",
                 )
 

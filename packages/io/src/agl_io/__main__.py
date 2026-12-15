@@ -5,6 +5,8 @@
     uv run python -m agl_io latency --backend dxcam --flips 120
     uv run python -m agl_io input-watch --seconds 10
     uv run python -m agl_io input-trial --click 960 540 --key 0x39
+    uv run python -m agl_io frame-sample --seconds 600 --every 1 --label idle-a
+    uv run python -m agl_io frame-change-report <session dir> [<session dir> ...]
 
 Everything except `input-trial` only observes. `input-trial` sends real input through the safe
 input layer and is meant for the supervised test of Issue #6 criterion 7, with the user at the
@@ -19,9 +21,19 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import cast
 
-from agl_io.bench import default_output_dir, run_capture, run_marker_latency
-from agl_io.capture import BACKENDS, Backend
-from agl_io.window import ALBION_EXE, GameProbe, default_system, probe_game
+from agl_contracts import SessionClock
+from agl_io.bench import default_output_dir, environment, run_capture, run_marker_latency
+from agl_io.capture import BACKENDS, Backend, open_frame_source
+from agl_io.framereport import DEFAULT_INTERVALS_S, markdown_table, run_report
+from agl_io.framesample import default_sample_dir, run_sampling
+from agl_io.window import (
+    ALBION_EXE,
+    GameProbe,
+    GameWindow,
+    WindowSystem,
+    default_system,
+    probe_game,
+)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -60,6 +72,23 @@ def _parser() -> argparse.ArgumentParser:
     trial.add_argument("--key", type=lambda text: int(text, 0), default=0x39, help="scan code")
     trial.add_argument("--countdown", type=int, default=5)
     trial.add_argument("--exe", default=ALBION_EXE)
+
+    sample = commands.add_parser(
+        "frame-sample", help="save the newest game frame every N seconds (Issue #25); sends nothing"
+    )
+    sample.add_argument("--seconds", type=float, required=True)
+    sample.add_argument("--every", type=float, default=1.0, help="seconds between samples")
+    sample.add_argument("--label", required=True, help="scenario, e.g. idle-a, changes")
+    sample.add_argument("--exe", default=ALBION_EXE)
+    sample.add_argument("--out", type=Path, help="output directory (default under AGL_DATA_ROOT)")
+
+    report = commands.add_parser(
+        "frame-change-report", help="false refusals and misses of each change measure (Issue #25)"
+    )
+    report.add_argument("sessions", type=Path, nargs="+", help="frame-sample directories")
+    report.add_argument("--size", type=int, default=48, help="side of the compared square, px")
+    report.add_argument("--intervals", type=float, nargs="+", default=list(DEFAULT_INTERVALS_S))
+    report.add_argument("--out", type=Path, help="write the full report as JSON here")
     return parser
 
 
@@ -82,6 +111,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     command = cast(str, args.command)
     if command in ("input-watch", "input-trial"):
         return _input_command(command, args)
+    if command == "frame-change-report":
+        return _report_command(args)
     probe = probe_game(system, cast(str, args.exe))
     if command == "latency":
         backend = cast(Backend, args.backend)
@@ -102,6 +133,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(_probe_json(probe), file=sys.stderr)
         print("the game window was not found", file=sys.stderr)
         return 1
+    if command == "frame-sample":
+        return _sample_command(args, probe.window, system)
     backend = cast(Backend, args.backend)
     if backend != "wgc" and cast(bool, args.cursor):
         print("--cursor applies to wgc only; DXGI never captures the pointer", file=sys.stderr)
@@ -143,6 +176,52 @@ def _input_command(command: str, args: argparse.Namespace) -> int:
         exe_name=cast(str, args.exe),
     )
     return 0 if ok else 1
+
+
+def _sample_command(args: argparse.Namespace, window: GameWindow, system: WindowSystem) -> int:
+    label = cast(str, args.label)
+    out = cast(Path | None, args.out) or default_sample_dir(label)
+    extra: dict[str, object] = {
+        "window_before": _window_json(window),
+        "monitor": None if (m := system.monitor(window.hwnd)) is None else asdict(m),
+        "environment": environment(),
+    }
+    with open_frame_source("wgc", window.hwnd, system, SessionClock()) as source:
+        if source.wait_newer(None, 5.0) is None:
+            print("no frame within 5 s", file=sys.stderr)
+            return 1
+        run = run_sampling(
+            source,
+            cast(float, args.seconds),
+            cast(float, args.every),
+            out,
+            label=label,
+            extra=extra,
+        )
+    print(json.dumps(asdict(run), indent=2))
+    print(f"raw data: {out}")
+    return 0
+
+
+def _window_json(window: GameWindow | None) -> dict[str, object] | None:
+    if window is None:
+        return None
+    data = asdict(window)
+    data["geometry"] = None if window.geometry is None else window.geometry.model_dump(mode="json")
+    return data
+
+
+def _report_command(args: argparse.Namespace) -> int:
+    intervals = cast(list[float], args.intervals)
+    reports, samples = run_report(
+        cast(list[Path], args.sessions),
+        cast(Path | None, args.out),
+        size=cast(int, args.size),
+        intervals=intervals,
+    )
+    print(f"{len(samples)} scored pairs x points")
+    print(markdown_table(reports, intervals))
+    return 0
 
 
 if __name__ == "__main__":
