@@ -1,0 +1,107 @@
+"""Claude cannot clear the emergency stop (Issue #7, criteria 7 and 11; Issue #6, decision 2).
+
+The tools and routes are listed here by name. A new one fails these tests until it is added to the
+list, and then it is called while the stop is on, so nobody adds a way around the stop unnoticed.
+"""
+
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+from starlette.routing import Mount, Route
+
+from agl_contracts import Actor, AuditKind, AuditOutcome
+from agl_workbench.testing import WorkbenchRig, call_mcp
+from agl_workbench.web import create_routes
+
+TOOL_CALLS: dict[str, dict[str, Any]] = {
+    "get_status": {},
+    "screenshot": {"save_as": "boundary"},
+    "emergency_stop": {"reason": "clear"},
+}
+ROUTES = {
+    ("/", "GET"),
+    ("/status", "GET"),
+    ("/emergency-stop", "POST"),
+    ("/mcp", "*"),
+    ("/static", "*"),
+}
+
+
+def stopped(rig: WorkbenchRig) -> bool:
+    return rig.workbench.status().input.emergency_stopped
+
+
+def test_the_workbench_starts_stopped(rig: WorkbenchRig, client: TestClient) -> None:
+    assert stopped(rig)
+    (record,) = [r for r in rig.audit.records if r.kind is AuditKind.EMERGENCY_STOP]
+    assert (record.actor, record.outcome) == (Actor.SYSTEM, AuditOutcome.TRIPPED)
+
+
+def test_a_restarted_workbench_is_stopped_again(rig: WorkbenchRig, tmp_path: Path) -> None:
+    rig.workbench.start()
+    rig.monitor.press_hotkey()
+    assert not stopped(rig)
+    rig.workbench.emergency_stop(Actor.CLAUDE, "something is wrong")
+    rig.workbench.close()
+    restarted = WorkbenchRig(tmp_path)
+    restarted.workbench.start()
+    try:
+        assert stopped(restarted)
+    finally:
+        restarted.workbench.close()
+
+
+def test_no_mcp_tool_clears_the_stop(rig: WorkbenchRig, client: TestClient) -> None:
+    rig.see_game()
+    names = {tool["name"] for tool in call_mcp(client, "tools/list")["tools"]}
+    assert names == set(TOOL_CALLS)
+    for name, arguments in TOOL_CALLS.items():
+        result = call_mcp(client, "tools/call", {"name": name, "arguments": arguments})
+        assert not result.get("isError"), result
+        assert stopped(rig), name
+    assert not any(r.outcome is AuditOutcome.CLEARED for r in rig.audit.records)
+
+
+def test_no_web_request_clears_the_stop(rig: WorkbenchRig, client: TestClient) -> None:
+    routes = {
+        (route.path, method)
+        for route in create_routes(rig.workbench, rig.config).routes
+        if isinstance(route, Route | Mount)
+        for method in (getattr(route, "methods", None) or {"*"}) - {"HEAD"}
+    }
+    assert routes == ROUTES
+    for path, _ in ROUTES:
+        for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            for body in ({}, {"action": "clear"}):
+                client.request(method, path, data=body, follow_redirects=False)
+                assert stopped(rig), (method, path)
+    assert not any(r.outcome is AuditOutcome.CLEARED for r in rig.audit.records)
+
+
+def test_only_the_physical_key_clears_the_stop(rig: WorkbenchRig, client: TestClient) -> None:
+    rig.monitor.press_hotkey(injected=True)  # e.g. Claude sends the key from a script
+    assert stopped(rig)
+    rig.monitor.press_hotkey()
+    assert not stopped(rig)
+
+
+def test_both_stop_controls_trip_the_stop(rig: WorkbenchRig, client: TestClient) -> None:
+    rig.monitor.press_hotkey()
+    call_mcp(client, "tools/call", {"name": "emergency_stop", "arguments": {"reason": "looks odd"}})
+    assert stopped(rig)
+    rig.monitor.press_hotkey()
+    client.post("/emergency-stop", follow_redirects=False)
+    assert stopped(rig)
+    tripped = [r for r in rig.audit.records if r.outcome is AuditOutcome.TRIPPED]
+    assert [(r.actor, r.detail) for r in tripped[1:]] == [
+        (Actor.CLAUDE, "looks odd"),
+        (Actor.USER, "button on the status page"),
+    ]
+
+
+def test_nothing_is_ever_sent_to_the_game(rig: WorkbenchRig, client: TestClient) -> None:
+    rig.see_game()
+    for name, arguments in TOOL_CALLS.items():
+        call_mcp(client, "tools/call", {"name": name, "arguments": arguments})
+    assert rig.input.batches == []

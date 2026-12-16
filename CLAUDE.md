@@ -6,7 +6,7 @@
 
 ## 现状
 
-建仓阶段：已有 ADR、从 Wakarito 移植的流程工具（ADR 0003，#2）和 uv workspace 骨架（#3）：四个包 `packages/{contracts,io,agent,workbench}`，导入名 `agl_contracts`、`agl_io`、`agl_agent`、`agl_workbench`。`contracts` 已有 v0 最小契约（#4，Pydantic）：时间戳、带坐标系的点（`ScreenPoint`、`ClientPoint`）和换算、帧（像素属于客户区，`schema_version` 2）、事件、动作意图、JSONL 读写。`io` 已有游戏窗口探测和截屏（#5）：`agl_io.window`、`agl_io.capture`（帧来源接口，只留最新帧；默认 WGC，备用 DXcam，ADR 0010），基准测试命令 `uv run python -m agl_io`；测试用的假对象在 `agl_io.testing`。`io` 还有共用的安全输入库 `agl_io.input`（#6）：所有游戏输入只经过 `InputController`，它强制执行急停、人类输入时暂停、输入租约、前台和客户区检查、频率上限、带帧引用的检查，并写只追加的审计日志；`schema_version` 为 3。`agent`、`workbench` 还是空的。Python 3.14 和 GPU 推理环境见 ADR 0009。
+建仓阶段：已有 ADR、从 Wakarito 移植的流程工具（ADR 0003，#2）和 uv workspace 骨架（#3）：四个包 `packages/{contracts,io,agent,workbench}`，导入名 `agl_contracts`、`agl_io`、`agl_agent`、`agl_workbench`。`contracts` 已有 v0 最小契约（#4，Pydantic）：时间戳、带坐标系的点（`ScreenPoint`、`ClientPoint`）和换算、帧（像素属于客户区，`schema_version` 2）、事件、动作意图、JSONL 读写。`io` 已有游戏窗口探测和截屏（#5）：`agl_io.window`、`agl_io.capture`（帧来源接口，只留最新帧；默认 WGC，备用 DXcam，ADR 0010），基准测试命令 `uv run python -m agl_io`；测试用的假对象在 `agl_io.testing`。`io` 还有共用的安全输入库 `agl_io.input`（#6）：所有游戏输入只经过 `InputController`，它强制执行急停、人类输入时暂停、输入租约、前台和客户区检查、频率上限、带帧引用的检查，并写只追加的审计日志；`schema_version` 为 3。`workbench` 已有本机服务的只读部分（#7）：状态网页、MCP 工具 `get_status`、`screenshot`、`emergency_stop`，用 `uv run python -m agl_workbench` 启动，用法见 `docs/WORKBENCH.md`；它每次启动都处于急停，网页和 MCP 都不能解除；测试用的假对象在 `agl_workbench.testing`。MCP 输入工具在 #27。`agent` 还是空的。Python 3.14 和 GPU 推理环境见 ADR 0009。
 
 ## 开发流程
 
@@ -22,6 +22,7 @@
 npm run verify        # 完成任何改动前都要通过：钩子检查、格式检查、工作流检查、脚本测试、Python 检查（check:py）
 npm run check:py      # 只跑 Python 检查：ruff 格式和代码检查、pyright（strict）、import-linter（ADR 0002 的依赖方向）、pytest
 uv sync               # 按 uv.lock 安装工作区（/start 会调用）；解释器目录 UV_PYTHON_INSTALL_DIR 要在 AppData 之外（ADR 0009）
+uv run python -m agl_workbench   # 启动工作台（状态页 http://127.0.0.1:18765；要先设置 AGL_WORKBENCH_TOKEN，见 docs/WORKBENCH.md）
 npm test              # 流程脚本的测试（node:test）
 npm run format        # 用 Prettier 格式化 Markdown、YAML、JSON
 node scripts/workspace.mjs start <编号> <类型> <英文名>   # 为 Issue 新建分支和同级工作树（/start 会调用）

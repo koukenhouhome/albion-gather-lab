@@ -1,0 +1,18 @@
+{
+  "version": "0.0.1",
+  "autoVerify": false,
+  "configurations": [
+    {
+      "name": "workbench",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "python", "-m", "agl_workbench"],
+      "port": 18765,
+      "autoPort": false,
+      "url": "http://127.0.0.1:18765"
+    },
+    {
+      "name": "workbench-running",
+      "url": "http://127.0.0.1:18765"
+    }
+  ]
+}

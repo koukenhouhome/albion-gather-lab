@@ -1,0 +1,66 @@
+"""Where the workbench listens and the secret its MCP endpoint asks for (Issue #7)."""
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Final
+
+HOST: Final = "127.0.0.1"
+"""Loopback only, and not configurable: nothing on the network may reach the workbench."""
+DEFAULT_PORT: Final = 18765
+"""Fixed, because `.mcp.json` and `.claude/launch.json` name it.
+
+Above 15000 on purpose: kou-01 hands out dynamic ports from 1024 to 15000, and Hyper-V reserves
+changing blocks of that range, 8765 among them (measured for Issue #7)."""
+TOKEN_ENV: Final = "AGL_WORKBENCH_TOKEN"
+MIN_TOKEN_LENGTH: Final = 32
+
+
+class ConfigError(RuntimeError):
+    """The workbench cannot start with these settings."""
+
+
+@dataclass(frozen=True, slots=True)
+class WorkbenchConfig:
+    token: str = field(repr=False)
+    """Bearer token of the MCP endpoint. Kept out of `repr` so it never lands in a log."""
+    data_root: Path
+    port: int = DEFAULT_PORT
+
+    def __post_init__(self) -> None:
+        if len(self.token) < MIN_TOKEN_LENGTH:
+            raise ConfigError(f"{TOKEN_ENV} must have at least {MIN_TOKEN_LENGTH} characters")
+        if not all("!" <= char <= "~" for char in self.token):
+            raise ConfigError(f"{TOKEN_ENV} must be printable ASCII without spaces")
+
+    @property
+    def screenshot_dir(self) -> Path:
+        return self.data_root / "screenshots"
+
+    @property
+    def audit_dir(self) -> Path:
+        return self.data_root / "audit"
+
+    @property
+    def hosts(self) -> tuple[str, ...]:
+        """The `Host` values a local client sends; anything else is DNS rebinding."""
+        return (f"{HOST}:{self.port}", f"localhost:{self.port}")
+
+    @property
+    def origins(self) -> tuple[str, ...]:
+        """The `Origin` values our own pages send; anything else is another site."""
+        return tuple(f"http://{host}" for host in self.hosts)
+
+
+def config_from_env(port: int = DEFAULT_PORT) -> WorkbenchConfig:
+    """Read the token and the data directory; say what to do if one is missing."""
+    token = os.environ.get(TOKEN_ENV, "")
+    if not token:
+        raise ConfigError(
+            f"{TOKEN_ENV} is not set. Set it once as a user environment variable, then restart "
+            "the terminal and the Claude app (docs/WORKBENCH.md)."
+        )
+    root = os.environ.get("AGL_DATA_ROOT")
+    if not root:
+        raise ConfigError("AGL_DATA_ROOT is not set; it names the data directory (ADR 0006)")
+    return WorkbenchConfig(token=token, data_root=Path(root), port=port)

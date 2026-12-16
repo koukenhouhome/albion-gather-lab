@@ -1,0 +1,132 @@
+:root {
+  color-scheme: light dark;
+  --text: light-dark(#1d2330, #e8ebf2);
+  --muted: light-dark(#5b6475, #9aa4b8);
+  --surface: light-dark(#ffffff, #1a1f2b);
+  --page: light-dark(#eef1f6, #10141d);
+  --line: light-dark(#d5dbe6, #2d3546);
+  --on: light-dark(#1b8a4b, #43c97f);
+  --off: light-dark(#9aa3b3, #5d677b);
+  --alert: light-dark(#c4262e, #ff6b6b);
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font:
+    16px/1.5 'Segoe UI',
+    'Microsoft YaHei UI',
+    sans-serif;
+}
+
+main {
+  max-width: 34rem;
+  margin: 0 auto;
+  padding: 1.5rem 1rem;
+}
+
+h1 {
+  margin: 0 0 1rem;
+  font-size: 1.25rem;
+}
+
+.lamps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.lamp {
+  display: grid;
+  grid-template-columns: 1rem 5rem 1fr;
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.75rem 1rem;
+}
+
+.lamp + .lamp {
+  border-top: 1px solid var(--line);
+}
+
+.dot {
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 50%;
+  background: var(--off);
+}
+
+.on .dot {
+  background: var(--on);
+}
+
+.alert .dot {
+  background: var(--alert);
+}
+
+.alert .text {
+  color: var(--alert);
+  font-weight: 600;
+}
+
+.name {
+  color: var(--muted);
+}
+
+.details {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 1rem 0;
+  font-size: 0.875rem;
+}
+
+.details dt {
+  color: var(--muted);
+}
+
+.details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+button {
+  width: 100%;
+  padding: 0.875rem;
+  border: 0;
+  border-radius: 8px;
+  background: #c4262e;
+  color: #ffffff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #a81f26;
+}
+
+button:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 2px;
+}
+
+.note {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+#offline {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--alert);
+  border-radius: 8px;
+  color: var(--alert);
+}
+
+.stale {
+  opacity: 0.45;
+}

@@ -45,6 +45,8 @@ select = [
   "PT",  # flake8-pytest-style
   "RUF", # ruff-specific rules
 ]
+# The status page is in Chinese (Issue #7); its punctuation is not a typo for ASCII.
+allowed-confusables = ["，", "。", "：", "（", "）"]
 
 # Type checking: pyright in strict mode, installed through npm (package.json) and run by
 # `npm run py:types`. It reads the packages from the uv-managed .venv.
