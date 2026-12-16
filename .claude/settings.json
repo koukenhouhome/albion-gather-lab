@@ -1,5 +1,10 @@
 {
   "permissions": {
+    "allow": [
+      "mcp__workbench__get_status",
+      "mcp__workbench__screenshot",
+      "mcp__workbench__emergency_stop"
+    ],
     "deny": [
       "Bash(gh pr merge:*)",
       "PowerShell(gh pr merge:*)",

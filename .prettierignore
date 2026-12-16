@@ -13,3 +13,6 @@ build/
 dist/
 *.egg-info/
 coverage/
+
+# Third-party file, kept byte for byte as published (ADR 0011)
+packages/workbench/src/agl_workbench/static/htmx-*

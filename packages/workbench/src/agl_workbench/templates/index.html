@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="htmx-config"
+      content='{"includeIndicatorStyles": false, "allowEval": false, "timeout": 3000}'
+    />
+    <title>工作台</title>
+    <link rel="stylesheet" href="/static/workbench.css" />
+    <script src="/static/htmx-2.0.11.min.js" defer></script>
+    <script src="/static/workbench.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <h1>工作台</h1>
+      <p id="offline" role="alert" hidden>连不上工作台，下面是断开之前的状态。</p>
+      <div id="status" hx-get="/status" hx-trigger="every 1s" hx-sync="this:drop">
+        {% include "status.html" %}
+      </div>
+      <form method="post" action="/emergency-stop" hx-post="/emergency-stop" hx-target="#status">
+        <button type="submit">紧急停止</button>
+      </form>
+      <p class="note">急停只能由你按键盘上的 Pause 键解除，网页和 Claude 都解除不了。</p>
+    </main>
+  </body>
+</html>

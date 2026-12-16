@@ -1,0 +1,28 @@
+<ul class="lamps">
+  {% for lamp in lamps %}
+  <li class="lamp {{ lamp.level }}">
+    <span class="dot" aria-hidden="true"></span>
+    <span class="name">{{ lamp.name }}</span>
+    <span class="text">{{ lamp.text }}</span>
+  </li>
+  {% endfor %}
+</ul>
+<dl class="details">
+  {% set area = status.game.client_area %} {% if area %}
+  <dt>游戏画面</dt>
+  <dd>{{ area.width }}×{{ area.height }}，屏幕位置 ({{ area.origin.x }}, {{ area.origin.y }})</dd>
+  {% endif %} {% if status.game.scale %}
+  <dt>显示缩放</dt>
+  <dd>{{ "%.0f" | format(status.game.scale * 100) }}%</dd>
+  {% endif %} {% if status.capture.latest_frame_id is not none %}
+  <dt>最新一帧</dt>
+  <dd>#{{ status.capture.latest_frame_id }}，{{ status.capture.latest_frame_age_ms }} 毫秒前</dd>
+  {% endif %} {% if status.capture.last_error %}
+  <dt>截屏错误</dt>
+  <dd>{{ status.capture.last_error }}</dd>
+  {% endif %}
+  <dt>代码版本</dt>
+  <dd>{{ status.service.commit }}</dd>
+  <dt>已运行</dt>
+  <dd>{{ "%.0f" | format(status.service.uptime_s) }} 秒</dd>
+</dl>
