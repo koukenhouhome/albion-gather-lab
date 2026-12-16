@@ -14,12 +14,14 @@ import cv2
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
-from agl_contracts import CoordinateSpace
+from agl_contracts import CoordinateSpace, Timestamp
 from agl_io.capture import Frame, Pixels
 
 JPEG_QUALITY: Final = 90
 _PNG_LEVEL: Final = 1
 """Fastest: about 0.2 s for a 1080p game frame; higher levels save little (measured for #7)."""
+MAX_IMAGE_BYTES: Final = 7_000_000
+"""The Claude API takes at most 10 MB of base64 per image, i.e. 7.5 MB of data."""
 _NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
 type ImageFormat = Literal["png", "jpeg"]
@@ -46,6 +48,8 @@ class ScreenshotInfo(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     frame_id: int
+    ts: Timestamp
+    """When the frame was captured; `monotonic_ns` is on the same clock as the audit log."""
     age_ms: int
     """How old the frame was when it was picked. Large while the game is minimized."""
     space: Literal[CoordinateSpace.CLIENT_PX] = CoordinateSpace.CLIENT_PX
@@ -92,12 +96,18 @@ def take(
     pixels = frame.pixels[area.y : area.y + area.height, area.x : area.x + area.width]
     chosen: ImageFormat = image_format or ("jpeg" if region is None else "png")
     data = encode(pixels, chosen)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ScreenshotError(
+            f"the {chosen} image is too large ({len(data) / 1e6:.1f} MB); "
+            "ask for a smaller region or for jpeg"
+        )
     saved_path = None
     if save_as is not None:
         png = data if chosen == "png" else encode(pixels, "png")
         saved_path = str(_save(png, directory, frame.meta.frame_id, save_as))
     info = ScreenshotInfo(
         frame_id=frame.meta.frame_id,
+        ts=frame.meta.ts,
         age_ms=max(0, (now_ns - frame.meta.ts.monotonic_ns) // 1_000_000),
         region=area,
         frame_width=width,

@@ -69,7 +69,7 @@ def build_mcp(workbench: Workbench) -> MCPServer:
 
         Always safe to call. Only the user can clear the stop, with the physical Pause key."""
         workbench.emergency_stop(Actor.CLAUDE, reason)
-        return workbench.status().input
+        return workbench.input_status()
 
     server = MCPServer(name=SERVER_NAME, instructions=_INSTRUCTIONS, log_level="WARNING")
     server.add_tool(

@@ -42,7 +42,7 @@ def lamps(status: WorkbenchStatus) -> list[Lamp]:
     return [
         _game_lamp(status.game),
         _window_lamp(status.game),
-        _capture_lamp(status.capture),
+        _capture_lamp(status.capture, status.game),
         _lease_lamp(status.input),
         _stop_lamp(status.input),
     ]
@@ -60,7 +60,9 @@ def _window_lamp(game: GameStatus) -> Lamp:
     return Lamp("窗口", "off", "已最小化" if game.minimized else "不在前台")
 
 
-def _capture_lamp(capture: CaptureStatus) -> Lamp:
+def _capture_lamp(capture: CaptureStatus, game: GameStatus) -> Lamp:
+    if capture.running and game.minimized:
+        return Lamp("截屏", "off", "窗口已最小化，没有新画面")
     if capture.running and capture.fps is None:
         return Lamp("截屏", "on", "刚开始截屏")
     if capture.fps is not None:

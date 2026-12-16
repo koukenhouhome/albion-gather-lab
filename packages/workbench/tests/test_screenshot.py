@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from agl_io.testing import GEOMETRY, gradient
+from agl_workbench import screenshot
 from agl_workbench.screenshot import Region, ScreenshotError
 from agl_workbench.testing import WorkbenchRig
 
@@ -50,7 +51,18 @@ def test_the_format_can_be_chosen(rig: WorkbenchRig) -> None:
 def test_the_age_of_the_frame_is_reported(rig: WorkbenchRig) -> None:
     rig.see_game()
     rig.clock.advance(3)
-    assert rig.workbench.screenshot().info.age_ms == 3000
+    info = rig.workbench.screenshot().info
+    assert info.age_ms == 3000
+    assert info.ts.monotonic_ns == rig.clock.now_ns() - 3_000_000_000
+
+
+def test_an_image_the_api_would_reject_is_refused(
+    rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(screenshot, "MAX_IMAGE_BYTES", 1000)
+    rig.see_game()
+    with pytest.raises(ScreenshotError, match="too large"):
+        rig.workbench.screenshot(image_format="png")
 
 
 @pytest.mark.parametrize(

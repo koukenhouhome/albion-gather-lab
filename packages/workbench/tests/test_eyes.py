@@ -126,3 +126,27 @@ def test_the_watcher_thread_finds_the_game_and_ends_with_close(rig: WorkbenchRig
     rig.eyes.close()
     assert rig.sources[0].stopped
     assert not rig.eyes.view().running
+
+
+def test_a_dead_window_shows_no_frame_even_before_the_watcher_looks(rig: WorkbenchRig) -> None:
+    rig.see_game()
+    rig.sources[0].closed = True
+    assert rig.eyes.latest() is None
+    rig.sources[0].closed = False
+    assert rig.eyes.latest() is not None
+    rig.close_game()
+    assert rig.eyes.latest() is None
+    assert rig.eyes.wait_newer(None, 0) is None
+
+
+def test_a_capture_that_starts_after_close_is_stopped(
+    rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def close_meanwhile(self: FakeFrameSource) -> None:
+        rig.eyes.close()
+
+    rig.open_game()
+    monkeypatch.setattr(FakeFrameSource, "_start", close_meanwhile)
+    rig.eyes.tick()
+    assert rig.sources[0].stopped
+    assert not rig.eyes.view().running

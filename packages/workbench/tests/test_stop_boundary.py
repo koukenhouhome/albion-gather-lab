@@ -7,6 +7,7 @@ list, and then it is called while the stop is on, so nobody adds a way around th
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from starlette.routing import Mount, Route
 
@@ -98,6 +99,21 @@ def test_both_stop_controls_trip_the_stop(rig: WorkbenchRig, client: TestClient)
         (Actor.CLAUDE, "looks odd"),
         (Actor.USER, "button on the status page"),
     ]
+
+
+def test_the_stop_is_reported_even_if_the_window_cannot_be_read(
+    rig: WorkbenchRig, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(exe_name: str) -> list[int]:
+        raise OSError("window system trouble")
+
+    rig.monitor.press_hotkey()
+    monkeypatch.setattr(rig.windows, "process_ids", fail)
+    result = call_mcp(
+        client, "tools/call", {"name": "emergency_stop", "arguments": {"reason": "now"}}
+    )
+    assert not result.get("isError"), result
+    assert result["structuredContent"]["emergency_stopped"] is True
 
 
 def test_nothing_is_ever_sent_to_the_game(rig: WorkbenchRig, client: TestClient) -> None:

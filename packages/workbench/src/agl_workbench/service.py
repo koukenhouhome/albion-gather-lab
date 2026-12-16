@@ -67,7 +67,6 @@ class Workbench:
         window = probe.window
         view = self._eyes.view()
         frame = self._eyes.latest()
-        control = self._controller.status()
         now = self._now_ns()
         return WorkbenchStatus(
             game=GameStatus(
@@ -91,18 +90,23 @@ class Workbench:
                 rejected=view.stats.rejected,
                 last_error=view.stats.last_error,
             ),
-            input=InputStatus(
-                emergency_stopped=control.emergency_stopped,
-                lease_holder=control.lease_holder,
-                lease_left_s=_rounded(control.lease_left_s),
-                monitor_alive=control.monitor_alive,
-                since_human_input_s=_rounded(control.since_human_input_s),
-            ),
+            input=self.input_status(),
             service=ServiceStatus(
                 commit=self._commit,
                 uptime_s=round((now - self._started_ns) / 1e9, 1),
                 pid=os.getpid(),
             ),
+        )
+
+    def input_status(self) -> InputStatus:
+        """The input part alone. It does not look at the game window, so it cannot fail with it."""
+        control = self._controller.status()
+        return InputStatus(
+            emergency_stopped=control.emergency_stopped,
+            lease_holder=control.lease_holder,
+            lease_left_s=_rounded(control.lease_left_s),
+            monitor_alive=control.monitor_alive,
+            since_human_input_s=_rounded(control.since_human_input_s),
         )
 
     def screenshot(

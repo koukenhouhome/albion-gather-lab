@@ -11,7 +11,7 @@ import uvicorn
 from agl_io.input import AuditLog
 from agl_io.input.win32 import open_input_controller
 from agl_io.window import default_system
-from agl_workbench.config import DEFAULT_PORT, HOST, ConfigError, WorkbenchConfig, config_from_env
+from agl_workbench.config import HOST, ConfigError, WorkbenchConfig, config_from_env
 from agl_workbench.eyes import Eyes
 from agl_workbench.service import Workbench, running_commit
 from agl_workbench.web import create_app
@@ -46,10 +46,9 @@ def open_workbench(config: WorkbenchConfig) -> Workbench:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m agl_workbench", description=__doc__)
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"default {DEFAULT_PORT}")
-    args = parser.parse_args(argv)
+    parser.parse_args(argv)
     try:
-        config = config_from_env(args.port)
+        config = config_from_env()
         listener = bind(config.port)
     except ConfigError as error:
         print(f"error: {error}", file=sys.stderr)

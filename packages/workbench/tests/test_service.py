@@ -91,6 +91,13 @@ def test_the_token_is_required_and_never_printed(
     assert TOKEN not in repr(WorkbenchConfig(token=TOKEN, data_root=Path()))
 
 
+def test_there_is_no_option_for_a_second_workbench(capsys: pytest.CaptureFixture[str]) -> None:
+    """Two workbenches would have two stops, and one Pause press would clear one of them."""
+    with pytest.raises(SystemExit):
+        main(["--port", "18766"])
+    assert "unrecognized arguments" in capsys.readouterr().err
+
+
 # --- the page (criterion 4) ---------------------------------------------------------------------
 
 
@@ -117,6 +124,7 @@ def test_the_lamps_follow_the_game(rig: WorkbenchRig, client: TestClient) -> Non
     assert texts(rig)["窗口"] == ("off", "不在前台")
     rig.windows.windows[HWND].minimized = True
     assert texts(rig)["窗口"] == ("off", "已最小化")
+    assert texts(rig)["截屏"] == ("off", "窗口已最小化，没有新画面")
     rig.windows.windows = {}
     assert texts(rig)["游戏"] == ("off", "已启动，还没有窗口")
 

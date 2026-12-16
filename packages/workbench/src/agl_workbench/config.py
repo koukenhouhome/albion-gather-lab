@@ -8,7 +8,9 @@ from typing import Final
 HOST: Final = "127.0.0.1"
 """Loopback only, and not configurable: nothing on the network may reach the workbench."""
 DEFAULT_PORT: Final = 18765
-"""Fixed, because `.mcp.json` and `.claude/launch.json` name it.
+"""Fixed: `.mcp.json` and `.claude/launch.json` name it, and holding it is what keeps the workbench
+to one instance. Two would each have an emergency stop, and one press of Pause would trip the one
+and clear the other.
 
 Above 15000 on purpose: kou-01 hands out dynamic ports from 1024 to 15000, and Hyper-V reserves
 changing blocks of that range, 8765 among them (measured for Issue #7)."""
@@ -52,7 +54,7 @@ class WorkbenchConfig:
         return tuple(f"http://{host}" for host in self.hosts)
 
 
-def config_from_env(port: int = DEFAULT_PORT) -> WorkbenchConfig:
+def config_from_env() -> WorkbenchConfig:
     """Read the token and the data directory; say what to do if one is missing."""
     token = os.environ.get(TOKEN_ENV, "")
     if not token:
@@ -63,4 +65,4 @@ def config_from_env(port: int = DEFAULT_PORT) -> WorkbenchConfig:
     root = os.environ.get("AGL_DATA_ROOT")
     if not root:
         raise ConfigError("AGL_DATA_ROOT is not set; it names the data directory (ADR 0006)")
-    return WorkbenchConfig(token=token, data_root=Path(root), port=port)
+    return WorkbenchConfig(token=token, data_root=Path(root))

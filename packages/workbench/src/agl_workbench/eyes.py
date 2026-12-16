@@ -98,10 +98,7 @@ class Eyes:
         window = self.probe().window
         attached = self._attached
         if attached is not None and (
-            window is None
-            or window.hwnd != attached.hwnd
-            # Only WGC knows this: Windows ended the capture although the window still exists.
-            or bool(getattr(attached.source, "closed", False))
+            window is None or window.hwnd != attached.hwnd or _ended(attached.source)
         ):
             self._detach()
             attached = None
@@ -124,9 +121,14 @@ class Eyes:
             self._retry_at = self._now() + _RETRY_S
             return
         with self._lock:
-            self._attached = _Attached(hwnd, source, self._next_first_id)
-            self._samples.clear()
-            self._last_error = None
+            # A slow start can outlast close(); then nobody else would stop this capture.
+            abandoned = self._stop.is_set()
+            if not abandoned:
+                self._attached = _Attached(hwnd, source, self._next_first_id)
+                self._samples.clear()
+                self._last_error = None
+        if abandoned:
+            source.stop()
 
     def _detach(self) -> None:
         with self._lock:
@@ -171,9 +173,16 @@ class Eyes:
 
     # --- FrameLookup -------------------------------------------------------------------------
 
-    def latest(self) -> Frame | None:
+    def _live(self) -> _Attached | None:
+        """The capture, unless its window is gone and the watcher has not noticed yet."""
         with self._lock:
             attached = self._attached
+        if attached is None or _ended(attached.source) or not self._windows.exists(attached.hwnd):
+            return None
+        return attached
+
+    def latest(self) -> Frame | None:
+        attached = self._live()
         return None if attached is None else _shifted(attached.source.latest(), attached.first_id)
 
     def frame(self, ref: FrameRef) -> Frame | None:
@@ -181,13 +190,17 @@ class Eyes:
         return latest if latest is not None and latest.meta.ref == ref else None
 
     def wait_newer(self, after: int | None, timeout: float) -> Frame | None:
-        with self._lock:
-            attached = self._attached
+        attached = self._live()
         if attached is None:
             return None
         # An id from before this capture: any frame of it is newer.
         local = None if after is None or after < attached.first_id else after - attached.first_id
         return _shifted(attached.source.wait_newer(local, timeout), attached.first_id)
+
+
+def _ended(source: FrameSource) -> bool:
+    """Whether Windows ended the capture on its own. Only `WgcFrameSource` can tell."""
+    return bool(getattr(source, "closed", False))
 
 
 def _shifted(frame: Frame | None, first_id: int) -> Frame | None:
