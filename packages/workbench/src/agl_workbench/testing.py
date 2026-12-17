@@ -6,6 +6,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from agl_contracts import SessionClock
+from agl_io.capture import Pixels
 from agl_io.input import InputController, MemoryAudit
 from agl_io.testing import (
     CLIENT,
@@ -61,6 +62,7 @@ class WorkbenchRig:
             self.config.screenshot_dir,
             commit="abc1234",
             now_ns=self.clock.now_ns,
+            sleep=self.clock.advance,
             background=False,
         )
 
@@ -82,16 +84,31 @@ class WorkbenchRig:
         self.windows.windows = {}
         self.windows.foreground = None
 
-    def push(self, count: int = 1) -> None:
-        """Deliver frames to the current capture."""
+    def push(self, count: int = 1, pixels: Pixels | None = None) -> None:
+        """Deliver frames to the current capture (a gradient unless `pixels` are given)."""
         for _ in range(count):
-            self.sources[-1].push(gradient(GEOMETRY.height, GEOMETRY.width), GEOMETRY)
+            image = gradient(GEOMETRY.height, GEOMETRY.width) if pixels is None else pixels
+            self.sources[-1].push(image, GEOMETRY)
 
     def see_game(self) -> None:
         """Open the game and capture one frame of it."""
         self.open_game()
         self.eyes.tick()
         self.push()
+
+
+def ready_to_act(rig: WorkbenchRig) -> int:
+    """Game in front, stop cleared by the user's key, quiet for a while, a screenshot taken and
+    the lease held: the state in which Claude's input runs. Returns the screenshot's frame id."""
+    if rig.monitor.listener is None:
+        rig.workbench.start()
+    rig.see_game()
+    rig.monitor.press_hotkey()
+    rig.clock.advance(3)  # the stop key counts as human input; a lease needs 2 s of quiet
+    rig.push()
+    frame_id = rig.workbench.screenshot().info.frame_id
+    rig.workbench.acquire_input()
+    return frame_id
 
 
 def call_mcp(client: TestClient, method: str, params: dict[str, Any] | None = None) -> Any:

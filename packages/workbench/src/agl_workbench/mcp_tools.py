@@ -1,4 +1,7 @@
-"""The MCP tools Claude sees (Issue #7): look, take a screenshot, and stop. Nothing sends input.
+"""The MCP tools Claude sees: look, take a screenshot, stop (Issue #7), and act (Issue #27).
+
+The input tools only build requests for `Workbench.act`, which hands them to the input layer's
+`InputController`; nothing here sends input or calls Win32 (ADR 0004).
 
 Adding a tool here changes what Claude can do. `tests/test_stop_boundary.py` lists the tools by
 name and calls each one, so a new tool has to be added there on purpose.
@@ -9,9 +12,20 @@ from typing import Annotated, Final
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import CallToolResult, TextContent, ToolAnnotations
-from pydantic import Field
+from pydantic import Field, ValidationError
 
-from agl_contracts import Actor
+from agl_contracts import Action, Actor
+from agl_io.input import MAX_LEASE_S, LeaseDeniedError
+from agl_workbench.hands import (
+    DEFAULT_OBSERVE_MS,
+    MAX_OBSERVE_MS,
+    ActionArg,
+    ActResult,
+    StepsArg,
+    hint_for,
+    to_sequence,
+    to_step_action,
+)
 from agl_workbench.screenshot import ImageFormat, Region, ScreenshotError
 from agl_workbench.service import Workbench
 from agl_workbench.status import InputStatus, WorkbenchStatus
@@ -19,10 +33,33 @@ from agl_workbench.status import InputStatus, WorkbenchStatus
 SERVER_NAME: Final = "workbench"
 
 _INSTRUCTIONS: Final = (
-    "Development workbench for an Albion Online agent. These tools only observe the game, plus "
-    "an emergency stop. Coordinates are client-area pixels: (0, 0) is the top-left of the game "
-    "picture. Prefer a small region over the whole frame: it is sharper and cheaper."
+    "Development workbench for an Albion Online agent: observe the game, act in it, and stop. "
+    "Coordinates are client-area pixels: (0, 0) is the top-left of the game picture, the same "
+    "pixels as in screenshots. Prefer a small screenshot region over the whole frame: it is "
+    "sharper and cheaper. To act: take a screenshot, call acquire_input, then act or "
+    "act_sequence with based_on_frame set to the screenshot's frame_id; give the lease back with "
+    "release_input when done. Every safety check is enforced by the input layer; a refusal "
+    "comes back as outcome 'rejected' with a reason and a hint. If the user's own input or the "
+    "emergency stop took the lease away, stop and ask the user before acquiring it again."
 )
+
+type FrameId = Annotated[
+    int,
+    Field(
+        ge=0,
+        description="frame_id of the screenshot this decision is based on. Pixels around every "
+        "point where a button goes down must not have changed since.",
+    ),
+]
+type ObserveMs = Annotated[
+    int,
+    Field(
+        ge=0,
+        le=MAX_OBSERVE_MS,
+        description="Wait this long after the action before taking the 'after' frame and "
+        "comparing it, e.g. 1500 for something that appears after 1.5 s.",
+    ),
+]
 
 
 def build_mcp(workbench: Workbench) -> MCPServer:
@@ -71,6 +108,70 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         workbench.emergency_stop(Actor.CLAUDE, reason)
         return workbench.input_status()
 
+    def acquire_input(
+        duration_s: Annotated[
+            float | None,
+            Field(
+                gt=0,
+                le=MAX_LEASE_S,
+                description="Lease term; every action renews it. Default 30 s.",
+            ),
+        ] = None,
+    ) -> InputStatus:
+        """Take the input lease for Claude. Needed before act and act_sequence.
+
+        Refused while the emergency stop is on, while someone else holds the lease, or within 2 s
+        of the user's own input. Do not take it again after the user's input ended it: ask."""
+        try:
+            return workbench.acquire_input(duration_s)
+        except LeaseDeniedError as error:
+            hint = hint_for(error.reason)
+            raise ToolError(f"{error}" + (f". {hint}" if hint else "")) from error
+
+    def release_input() -> InputStatus:
+        """Give the input lease back and release anything still held. Call it when done."""
+        return workbench.release_input()
+
+    def act(
+        action: Annotated[
+            ActionArg,
+            Field(
+                description="One basic action, chosen by action_type: mouse_move, mouse_click, "
+                "mouse_down, mouse_up, mouse_hold, mouse_drag, mouse_wheel, key_tap, key_down, "
+                "key_up, key_hold, key_chord. Points are {x, y} in client-area pixels. Keys "
+                "are a name (key: 'w', 'space', 'f1', 'shift', ...) or a scan_code."
+            ),
+        ],
+        based_on_frame: FrameId,
+        observe_after_ms: ObserveMs = DEFAULT_OBSERVE_MS,
+    ) -> ActResult:
+        """Do one input action in the game, then report frames before and after and where the
+        picture changed.
+
+        Needs the input lease (acquire_input). The result's outcome says whether it ran; a
+        refusal has a reason and a hint, and nothing was sent."""
+        return workbench.act(to_step_action(action), based_on_frame, observe_after_ms)
+
+    def act_sequence(
+        steps: Annotated[
+            StepsArg,
+            Field(
+                description="Steps ordered by at_ms (milliseconds from the start, at most "
+                "30000); each action is as in act. Run locally on time; held keys and buttons "
+                "are released if it stops early.",
+            ),
+        ],
+        based_on_frame: FrameId,
+        observe_after_ms: ObserveMs = DEFAULT_OBSERVE_MS,
+    ) -> ActResult:
+        """Do a timed sequence of input actions, e.g. hold w from 0 ms and release it at 800 ms;
+        then report as act does. Every step is checked before the first one is sent."""
+        try:
+            sequence: Action = to_sequence(steps)
+        except ValidationError as error:
+            raise ToolError(f"invalid sequence: {error}") from error
+        return workbench.act(sequence, based_on_frame, observe_after_ms)
+
     server = MCPServer(name=SERVER_NAME, instructions=_INSTRUCTIONS, log_level="WARNING")
     server.add_tool(
         get_status, annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False)
@@ -93,4 +194,12 @@ def build_mcp(workbench: Workbench) -> MCPServer:
             open_world_hint=False,
         ),
     )
+    acting = ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    )
+    for tool in (acquire_input, release_input, act, act_sequence):
+        server.add_tool(tool, annotations=acting)
     return server
