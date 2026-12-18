@@ -1,0 +1,107 @@
+# 资产清单
+
+模型权重、数据集和录像只放在本机数据目录（环境变量 `AGL_DATA_ROOT`，例如 `F:\agl-data`），不进仓库（ADR 0006）。仓库里只有：
+
+- `assets/manifest.toml`：每项资产在哪里、多大、SHA-256 是多少、从哪里来；
+- `assets/datasets/<编号>.files.tsv`：数据集和录像的逐文件明细；
+- `docs/models/<编号>.md`：每个模型的模型卡。
+
+代码在 `packages/contracts/src/agl_contracts/assets/`（Issue #8 的决定：清单是 agent 和工作台共用的契约，校验只用标准库）。
+
+## 校验
+
+```powershell
+npm run assets:verify
+uv run python -m agl_contracts.assets verify --id tin_ore_v2   # only one asset
+uv run python -m agl_contracts.assets verify --data-root D:\other-data
+```
+
+在仓库根目录运行（`--manifest` 默认是 `assets/manifest.toml`，相对于当前目录）。命令只读，不改数据目录里的任何文件。输出示例：
+
+```text
+data root: F:\agl-data
+OK    tin_ore_v2  (models/tin_ore_v2/best.pt)
+FAIL  tin_ore_state_v2  (datasets/tin_ore_state_v2)
+      MISSING          datasets/tin_ore_state_v2/images/val/0e53….png
+      SHA256 MISMATCH  datasets/tin_ore_state_v2/data.yaml
+                         expected e8a6…
+                         actual   1f0c…
+2 asset(s) checked, 1 failed
+```
+
+| 退出码 | 含义                                                                         |
+| -----: | ---------------------------------------------------------------------------- |
+|      0 | 所有资产都在，大小和哈希一致                                                 |
+|      1 | 有文件缺失（`MISSING`）、大小或哈希不一致、多出文件（`UNEXPECTED`）等        |
+|      2 | 无法校验：没设 `AGL_DATA_ROOT`、数据目录不存在、清单或文件明细无效、编号未知 |
+
+问题类型：`MISSING`（整个资产或其中一个文件不在）、`SIZE MISMATCH`、`SHA256 MISMATCH`、`UNEXPECTED`（目录资产里多出清单没有的文件）、`WRONG TYPE`（该是文件的是目录，或反过来）。
+
+测试：`tests/test_asset_manifest.py` 的最后一个测试在设置了 `AGL_DATA_ROOT` 且资产存在时校验真实文件，否则跳过；CI 没有本地资产，只跑不依赖真实文件的测试。
+
+## 清单格式（`schema_version = 1`）
+
+TOML，每项资产一个 `[[assets]]` 表。未知的键、错误的类型（例如把数字写成字符串）都会被拒绝。
+
+### 路径规则
+
+- `path` 相对于 `AGL_DATA_ROOT`；`model_card`、`file_list` 相对于仓库根目录；`source.path` 相对于来源仓库的根目录。
+- 一律用 `/` 分隔，不允许绝对路径（`C:/…`、`C:…`、`/…`、`//server/…`、`~/…`）、反斜杠、`.`、`..` 和空段（ADR 0006、ADR 0008）。
+- 两项资产的 `path` 不能相同，也不能一个在另一个里面。
+- 数据目录布局：`models/<编号>/`、`datasets/<编号>/`、`recordings/<编号>/`。
+
+### 所有资产共有的字段
+
+| 字段          | 必填 | 说明                                                                 |
+| ------------- | ---- | -------------------------------------------------------------------- |
+| `id`          | 是   | 编号，小写字母、数字和 `_` `.` `-`，清单内唯一                       |
+| `kind`        | 是   | `model`、`dataset` 或 `recording`                                    |
+| `description` | 是   | 一句话说明                                                           |
+| `path`        | 是   | 在数据目录里的位置                                                   |
+| `size`        | 是   | 字节数；目录资产是所有文件大小之和                                   |
+| `sha256`      | 是   | 文件的 SHA-256；目录资产是树哈希（见下）                             |
+| `source`      | 否   | 来源表：`repository`（仓库名）、`path`、`commit`（40 位）、`tracked` |
+| `changes`     | 否   | 复制件和来源不同的地方，每条一句话（例如改了 `data.yaml`）           |
+
+`source.commit` 是复制时来源仓库的提交；`tracked = false` 表示那个文件当时被 Git 忽略，只在本机有，提交号只说明“当时的仓库状态”，不能用它从 Git 取回文件。
+
+### 模型（`kind = "model"`）
+
+单个权重文件。
+
+| 字段         | 必填 | 说明                                                                                      |
+| ------------ | ---- | ----------------------------------------------------------------------------------------- |
+| `model_card` | 是   | 模型卡，`docs/models/<编号>.md`；必须有训练数据、训练配置、评估结果、已知局限、许可证五节 |
+| `trained_on` | 否   | 训练（含选模型用的验证）用到的数据集编号，必须是本清单里的数据集                          |
+
+### 数据集（`kind = "dataset"`）和录像（`kind = "recording"`）
+
+一个目录，逐文件列在 `file_list` 里。
+
+| 字段        | 必填       | 说明                                                                                          |
+| ----------- | ---------- | --------------------------------------------------------------------------------------------- |
+| `files`     | 是         | 文件数                                                                                        |
+| `file_list` | 是         | 逐文件明细，`assets/datasets/<编号>.files.tsv`（录像用 `assets/recordings/<编号>.files.tsv`） |
+| `ignore`    | 否         | 工具会在目录里生成、不算资产的文件，fnmatch 模式（`*` 也匹配 `/`），例如 `labels/*.cache`     |
+| `purpose`   | 数据集必填 | `training`（训练或开发验证用过）或 `holdout_test`（从未用于训练或选模型的独立测试集）         |
+
+`holdout_test` 的数据集不能出现在任何模型的 `trained_on` 里，清单校验会拒绝。#35 收集的独立测试集登记为 `holdout_test`。
+
+### 文件明细和树哈希
+
+`.files.tsv` 每行一个文件：`相对路径<TAB>字节数<TAB>SHA-256`，相对路径以资产目录为根，按路径排序，LF 换行，最后一行也有换行，没有表头。不是这个规范形式就拒绝。
+
+目录资产的 `sha256`（树哈希）就是这份明细文本（UTF-8）的 SHA-256，所以增删或修改任何一个文件，树哈希都会变。`files`、`size`、`sha256` 必须和明细一致，这一点在 CI 里也会检查。思路和 DVC 的 `.dir` 文件相同，以后要换成 DVC 时可以直接转换。
+
+## 登记新资产
+
+1. 把文件放进数据目录（例如 `F:\agl-data\datasets\<编号>\`）。
+2. 生成大小、哈希和明细：
+
+   ```powershell
+   uv run python -m agl_contracts.assets describe F:\agl-data\models\<编号>\best.pt
+   uv run python -m agl_contracts.assets describe F:\agl-data\datasets\<编号> --ignore "labels/*.cache" --list assets\datasets\<编号>.files.tsv
+   ```
+
+3. 把输出的 `size`、`sha256`（目录还有 `files`）填进 `manifest.toml` 的新条目；模型再写一份模型卡。
+4. 运行 `npm run assets:verify` 和 `npm run verify`。

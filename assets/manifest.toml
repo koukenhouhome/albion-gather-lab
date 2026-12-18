@@ -1,0 +1,43 @@
+# Asset manifest (ADR 0006, Issue #8). The assets live in the directory named by AGL_DATA_ROOT;
+# this file only records where they are and what they should hash to. Format: assets/README.md.
+# Check: npm run assets:verify
+
+schema_version = 1
+
+[[assets]]
+id = "tin_ore_v2"
+kind = "model"
+description = "YOLO11n fine-tuned to detect T3 tin ore: ore_t3_tin_available, ore_t3_tin_after."
+path = "models/tin_ore_v2/best.pt"
+size = 5491418
+sha256 = "b6952cec960e044338d9cdd229b81b44870c6669f21cf32f9f7cefb6b4f5c37d"
+model_card = "docs/models/tin_ore_v2.md"
+trained_on = ["tin_ore_state_v2"]
+
+[assets.source]
+repository = "albion_visual_gathering_agent"
+path = "runs/detect/experiments/spike-013-tin-ore-v2/output/tin_ore_state_v2/weights/best.pt"
+commit = "8cde630a279abdbb87a793c8384ea703b891d04b"
+tracked = false
+
+[[assets]]
+id = "tin_ore_state_v2"
+kind = "dataset"
+description = "52 reviewed screenshots, 106 boxes, two tin ore classes; train 44, val 8 (YOLO layout)."
+purpose = "training"
+path = "datasets/tin_ore_state_v2"
+files = 108
+size = 138202267
+sha256 = "46c9bf632579b17d3e3e0162ea34fe0b43ab2592f7e93047338c92fe6863095b"
+file_list = "assets/datasets/tin_ore_state_v2.files.tsv"
+# Label caches Ultralytics writes next to the labels whenever it loads the dataset.
+ignore = ["labels/*.cache"]
+changes = [
+  "data.yaml: removed the old absolute `path:` line, so the dataset root is the directory of data.yaml.",
+]
+
+[assets.source]
+repository = "albion_visual_gathering_agent"
+path = "datasets/derived/tin_ore_state_v2"
+commit = "8cde630a279abdbb87a793c8384ea703b891d04b"
+tracked = true

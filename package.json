@@ -23,7 +23,8 @@
     "py:imports": "uv run --locked lint-imports",
     "py:test": "uv run --locked pytest",
     "check:py": "npm run py:format:check && npm run py:lint && npm run py:types && npm run py:imports && npm run py:test",
-    "verify": "npm run check:hooks && npm run format:check && npm run lint:workflows && npm test && npm run check:py"
+    "verify": "npm run check:hooks && npm run format:check && npm run lint:workflows && npm test && npm run check:py",
+    "assets:verify": "uv run --locked python -m agl_contracts.assets verify"
   },
   "devDependencies": {
     "prettier": "^3.10.2",
