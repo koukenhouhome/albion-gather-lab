@@ -9,7 +9,7 @@ fixed-threshold audit (TP, FP, FN at confidence 0.25 and 0.5).
 
 Exit codes: 0 when every metric is within 0.01 of the old report and the audit matches exactly;
 1 when something differs; 2 when it cannot run (no data, assets differ from the manifest,
-Ultralytics not installed).
+Ultralytics not installed, or the evaluation itself fails, e.g. no CUDA device).
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from agl_agent.baseline_eval.audit import audit, format_audit
 from agl_agent.baseline_eval.reference import (
@@ -117,18 +118,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     except DetectGroupMissingError as exc:
         return _error(str(exc))
 
-    fp16 = not args.fp32
+    try:
+        return _evaluate(ultralytics, weights, dataset, fp16=not args.fp32, device=args.device)
+    except Exception as exc:  # any failure inside Ultralytics or torch means "cannot run", not 1
+        return _error(f"evaluation failed: {type(exc).__name__}: {exc}")
+
+
+def _evaluate(ultralytics: Any, weights: Path, dataset: Path, *, fp16: bool, device: str) -> int:
     print(f"ultralytics {ultralytics_version(ultralytics)}, model {weights}")
     print(f"dataset {dataset} (val split), val precision {'FP16' if fp16 else 'FP32'}")
     model = load_model(ultralytics, weights)
     names = model_names(model)
 
-    val = run_val(model, dataset / "data.yaml", fp16=fp16, device=args.device)
+    val = run_val(model, dataset / "data.yaml", fp16=fp16, device=device)
     rows = compare_metrics(val.metrics)
     print()
     print(format_metrics(rows))
 
-    images = run_audit_predictions(model, val_images(dataset), device=args.device)
+    images = run_audit_predictions(model, val_images(dataset), device=device)
     result = audit(images, AUDIT_THRESHOLDS, names)
     print()
     print(format_audit(result, names))

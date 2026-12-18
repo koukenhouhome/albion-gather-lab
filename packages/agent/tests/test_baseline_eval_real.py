@@ -18,7 +18,9 @@ from agl_contracts.assets import DATA_ROOT_ENV, MANIFEST_PATH, load_manifest
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_v2_reproduces_the_old_validation_report(capsys: pytest.CaptureFixture[str]) -> None:
+def test_v2_reproduces_the_old_validation_report(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     value = os.environ.get(DATA_ROOT_ENV)
     if not value:
         pytest.skip(f"{DATA_ROOT_ENV} is not set (no local assets, e.g. in CI)")
@@ -30,6 +32,10 @@ def test_v2_reproduces_the_old_validation_report(capsys: pytest.CaptureFixture[s
     if importlib.util.find_spec("ultralytics") is None:
         pytest.skip("the detect dependency group is not installed (uv run --group detect)")
 
+    # main() sets these for Ultralytics. setenv records their old state (also "absent"), so
+    # monkeypatch restores it after the test; an empty YOLO_CONFIG_DIR means "use the default".
+    for name in ("YOLO_CONFIG_DIR", "YOLO_OFFLINE"):
+        monkeypatch.setenv(name, "")
     assert main(["--manifest", str(manifest)]) == EXIT_OK
     out = capsys.readouterr().out
     assert "ultralytics 8.4.163" in out
