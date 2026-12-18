@@ -13,19 +13,19 @@
 
 ## 索引
 
-| 编号                                                      | 决定                                                                                                                                               | 状态   | 日期       |
-| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ---------- |
-| [0001](0001-positioning-scope-and-research-boundary.md)   | 只靠画面感知的采集 agent 学习研究项目；第一阶段复现单区域锡矿采集；决策只用规则和状态机；研究边界                                                  | 已接受 | 2026-12-10 |
-| [0002](0002-public-repository-and-workspace-structure.md) | 公开仓库、暂不附许可证、uv workspace 单仓多包、公开仓库的内容规则、可以打包发布                                                                    | 已接受 | 2026-12-10 |
-| [0003](0003-development-workflow-from-wakarito.md)        | 沿用 Wakarito 流程，先复制再调整，两边稳定后抽成共享插件                                                                                           | 已接受 | 2026-12-10 |
-| [0004](0004-claude-hands-and-shared-input-layer.md)       | Claude 是开发伙伴；自建 MCP 输入工具；共用一个输入库；默认自动放行，安全由程序强制的限制保证                                                       | 已接受 | 2026-12-10 |
-| [0005](0005-claude-eyes-capture-and-rolling-recording.md) | 截屏后端用基准测试选定；10 分钟有损滚动录像加事件原始帧；观察工具返回小而准的结构化结果                                                            | 已接受 | 2026-12-10 |
-| [0006](0006-models-and-datasets-local-with-manifest.md)   | 模型、数据集和录像只放本机，仓库只放清单和模型卡，不用 Git LFS                                                                                     | 已接受 | 2026-12-10 |
-| [0007](0007-codex-as-claude-assistant.md)                 | Codex 作为 Claude Code 的助手；CLAUDE.md 是唯一的规则来源，AGENTS.md 只是一行指针；沙箱边界和验收规则                                              | 已接受 | 2026-12-10 |
-| [0008](0008-local-paths-in-text-not-in-code.md)           | 本机绝对路径可以写在文字里（文档、Issue、PR、日志、注释），程序代码、配置和数据清单里不写死                                                        | 已接受 | 2026-12-10 |
-| [0009](0009-python-version-and-gpu-runtime.md)            | Python 3.14；PyTorch 官方源的 CUDA 13 构建（cu132）加 PyPI 的 onnxruntime-gpu，共用 torch 带的 CUDA 库，不装 CUDA Toolkit；解释器放在 AppData 之外 | 已接受 | 2026-12-10 |
-| [0010](0010-capture-backend-wgc.md)                       | 截屏默认用 WGC 按窗口截取（`windows-capture`），DXcam 作为备用后端保留在帧来源接口后面                                                             | 已接受 | 2026-12-12 |
-| [0011](0011-workbench-web-fastapi-htmx.md)                | 工作台网页用 FastAPI 加 HTMX，服务端渲染；同一个进程直接提供 HTTP MCP 端点；校验 Host 和 Origin，MCP 端点要令牌；解除急停不经过网络                | 已接受 | 2026-12-17 |
+| 编号                                                      | 决定                                                                                                                                                  | 状态   | 日期       |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ---------- |
+| [0001](0001-positioning-scope-and-research-boundary.md)   | 只靠画面感知的采集 agent 学习研究项目；第一阶段单区域锡矿采集，从分层画面状态树开始；最终运行时的决策只用规则和状态机（开发期 Claude 在环）；研究边界 | 已接受 | 2026-12-10 |
+| [0002](0002-public-repository-and-workspace-structure.md) | 公开仓库、暂不附许可证、uv workspace 单仓多包、公开仓库的内容规则、可以打包发布                                                                       | 已接受 | 2026-12-10 |
+| [0003](0003-development-workflow-from-wakarito.md)        | 沿用 Wakarito 流程，先复制再调整，两边稳定后抽成共享插件                                                                                              | 已接受 | 2026-12-10 |
+| [0004](0004-claude-hands-and-shared-input-layer.md)       | Claude 是开发伙伴；自建 MCP 输入工具；共用一个输入库；默认自动放行，安全由程序强制的限制保证                                                          | 已接受 | 2026-12-10 |
+| [0005](0005-claude-eyes-capture-and-rolling-recording.md) | 截屏后端用基准测试选定；10 分钟有损滚动录像加事件原始帧；观察工具返回小而准的结构化结果                                                               | 已接受 | 2026-12-10 |
+| [0006](0006-models-and-datasets-local-with-manifest.md)   | 模型、数据集和录像只放本机，仓库只放清单和模型卡，不用 Git LFS                                                                                        | 已接受 | 2026-12-10 |
+| [0007](0007-codex-as-claude-assistant.md)                 | Codex 作为 Claude Code 的助手；CLAUDE.md 是唯一的规则来源，AGENTS.md 只是一行指针；沙箱边界和验收规则                                                 | 已接受 | 2026-12-10 |
+| [0008](0008-local-paths-in-text-not-in-code.md)           | 本机绝对路径可以写在文字里（文档、Issue、PR、日志、注释），程序代码、配置和数据清单里不写死                                                           | 已接受 | 2026-12-10 |
+| [0009](0009-python-version-and-gpu-runtime.md)            | Python 3.14；PyTorch 官方源的 CUDA 13 构建（cu132）加 PyPI 的 onnxruntime-gpu，共用 torch 带的 CUDA 库，不装 CUDA Toolkit；解释器放在 AppData 之外    | 已接受 | 2026-12-10 |
+| [0010](0010-capture-backend-wgc.md)                       | 截屏默认用 WGC 按窗口截取（`windows-capture`），DXcam 作为备用后端保留在帧来源接口后面                                                                | 已接受 | 2026-12-12 |
+| [0011](0011-workbench-web-fastapi-htmx.md)                | 工作台网页用 FastAPI 加 HTMX，服务端渲染；同一个进程直接提供 HTTP MCP 端点；校验 Host 和 Origin，MCP 端点要令牌；解除急停不经过网络                   | 已接受 | 2026-12-17 |
 
 ## 尚未决定
 

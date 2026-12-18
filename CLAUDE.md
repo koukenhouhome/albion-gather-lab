@@ -6,7 +6,7 @@
 
 ## 现状
 
-建仓阶段：已有 ADR、从 Wakarito 移植的流程工具（ADR 0003，#2）和 uv workspace 骨架（#3）：四个包 `packages/{contracts,io,agent,workbench}`，导入名 `agl_contracts`、`agl_io`、`agl_agent`、`agl_workbench`。`contracts` 已有 v0 最小契约（#4，Pydantic）：时间戳、带坐标系的点（`ScreenPoint`、`ClientPoint`）和换算、帧（像素属于客户区，`schema_version` 2）、事件、动作意图、JSONL 读写。`io` 已有游戏窗口探测和截屏（#5）：`agl_io.window`、`agl_io.capture`（帧来源接口，只留最新帧；默认 WGC，备用 DXcam，ADR 0010），基准测试命令 `uv run python -m agl_io`；测试用的假对象在 `agl_io.testing`。`io` 还有共用的安全输入库 `agl_io.input`（#6）：所有游戏输入只经过 `InputController`，它强制执行急停、人类输入时暂停、输入租约、前台和客户区检查、频率上限、带帧引用的检查，并写只追加的审计日志；`schema_version` 为 3。`workbench` 已有本机服务的只读部分（#7）：状态网页、MCP 工具 `get_status`、`screenshot`、`emergency_stop`，用 `uv run python -m agl_workbench` 启动，用法见 `docs/WORKBENCH.md`；它每次启动都处于急停，网页和 MCP 都不能解除；测试用的假对象在 `agl_workbench.testing`。MCP 输入工具在 #27。`agent` 还是空的。Python 3.14 和 GPU 推理环境见 ADR 0009。
+建仓阶段：已有 ADR、从 Wakarito 移植的流程工具（ADR 0003，#2）和 uv workspace 骨架（#3）：四个包 `packages/{contracts,io,agent,workbench}`，导入名 `agl_contracts`、`agl_io`、`agl_agent`、`agl_workbench`。`contracts` 已有 v0 最小契约（#4，Pydantic）：时间戳、带坐标系的点（`ScreenPoint`、`ClientPoint`）和换算、帧（像素属于客户区，`schema_version` 2）、事件、动作意图、JSONL 读写。`io` 已有游戏窗口探测和截屏（#5）：`agl_io.window`、`agl_io.capture`（帧来源接口，只留最新帧；默认 WGC，备用 DXcam，ADR 0010），基准测试命令 `uv run python -m agl_io`；测试用的假对象在 `agl_io.testing`。`io` 还有共用的安全输入库 `agl_io.input`（#6）：agent 和工作台的游戏输入只经过 `InputController`，它强制执行急停、人类输入时暂停、输入租约、前台和客户区检查、频率上限、带帧引用的检查，并写只追加的审计日志；`schema_version` 为 3。`workbench` 已有本机服务的只读部分（#7）：状态网页、MCP 工具 `get_status`、`screenshot`、`emergency_stop`，用 `uv run python -m agl_workbench` 启动，用法见 `docs/WORKBENCH.md`；它每次启动都处于急停，网页和 MCP 都不能解除；测试用的假对象在 `agl_workbench.testing`。MCP 输入工具在 #27。`agent` 还是空的。Python 3.14 和 GPU 推理环境见 ADR 0009。
 
 ## 开发流程
 
