@@ -42,11 +42,20 @@ def tool_error(client: TestClient, name: str, **arguments: Any) -> str:
     return result["content"][0]["text"]
 
 
-def click(frame_id: int, x: int = 960, y: int = 540) -> dict[str, Any]:
-    return {
-        "action": {"action_type": "mouse_click", "at": {"x": x, "y": y}},
-        "based_on_frame": frame_id,
-    }
+def decided(snapshot_id: int) -> dict[str, Any]:
+    """The snapshot, decision and reason every input call needs (Issue #44)."""
+    return {"snapshot_id": snapshot_id, "decision": "test input", "reason": "a test sends it"}
+
+
+def click(snapshot_id: int, x: int = 960, y: int = 540) -> dict[str, Any]:
+    return {"action": {"action_type": "mouse_click", "at": {"x": x, "y": y}}} | decided(snapshot_id)
+
+
+def latest_frame(rig: WorkbenchRig) -> int:
+    """The newest frame: right after `ready_to_act`, the frame of its snapshot."""
+    frame = rig.eyes.latest()
+    assert frame is not None
+    return frame.meta.frame_id
 
 
 def actions(rig: WorkbenchRig) -> list[InputAudit]:
@@ -66,10 +75,11 @@ def patched(x: int, y: int, size: int = 40) -> np.ndarray[Any, np.dtype[np.uint8
 def test_a_click_is_sent_and_reports_frames_and_where_the_picture_changed(
     rig: WorkbenchRig, client: TestClient
 ) -> None:
-    frame_id = ready_to_act(rig)
+    snapshot_id = ready_to_act(rig)
+    frame_id = latest_frame(rig)
     # The game reacts 100 ms after the click: a square appears near the target.
     rig.clock.call_at(0.1, lambda: rig.push(pixels=patched(1000, 500)))
-    result = tool(client, "act", **click(frame_id), observe_after_ms=300)
+    result = tool(client, "act", **click(snapshot_id), observe_after_ms=300)
 
     assert (result["outcome"], result["reason"], result["steps_done"]) == ("executed", None, 1)
     assert result["based_on_frame"] == result["before_frame"] == frame_id
@@ -90,7 +100,7 @@ def test_a_click_is_sent_and_reports_frames_and_where_the_picture_changed(
 
 
 def test_every_basic_action_reaches_the_controller(rig: WorkbenchRig, client: TestClient) -> None:
-    frame_id = ready_to_act(rig)
+    snapshot_id = ready_to_act(rig)
     at = {"x": 100, "y": 100}
     basic = [
         {"action_type": "mouse_move", "to": at},
@@ -108,7 +118,7 @@ def test_every_basic_action_reaches_the_controller(rig: WorkbenchRig, client: Te
     ]
     for action in basic:
         rig.push()  # keep the newest frame fresh (at most 0.5 s old)
-        result = tool(client, "act", action=action, based_on_frame=frame_id, observe_after_ms=0)
+        result = tool(client, "act", action=action, **decided(snapshot_id), observe_after_ms=0)
         assert result["outcome"] == "executed", (action, result)
     assert len(actions(rig)) == len(basic)
     assert RawKey(0x17, False, True) in rig.input.events  # key "i"
@@ -117,23 +127,23 @@ def test_every_basic_action_reaches_the_controller(rig: WorkbenchRig, client: Te
 def test_key_names_and_scan_codes_become_the_same_scan_codes(
     rig: WorkbenchRig, client: TestClient
 ) -> None:
-    frame_id = ready_to_act(rig)
+    snapshot_id = ready_to_act(rig)
     for action in (
         {"action_type": "key_tap", "key": "up"},
         {"action_type": "key_tap", "scan_code": 0x48, "extended": True},
     ):
-        tool(client, "act", action=action, based_on_frame=frame_id, observe_after_ms=0)
+        tool(client, "act", action=action, **decided(snapshot_id), observe_after_ms=0)
     assert rig.input.events == [RawKey(0x48, True, True), RawKey(0x48, True, False)] * 2
 
 
 def test_a_sequence_runs_on_millisecond_times(rig: WorkbenchRig, client: TestClient) -> None:
-    frame_id = ready_to_act(rig)
+    snapshot_id = ready_to_act(rig)
     steps = [
         {"at_ms": 0, "action": {"action_type": "key_down", "key": "w"}},
         {"at_ms": 800, "action": {"action_type": "key_up", "key": "w"}},
         {"at_ms": 850, "action": {"action_type": "mouse_click", "at": {"x": 10, "y": 10}}},
     ]
-    result = tool(client, "act_sequence", steps=steps, based_on_frame=frame_id)
+    result = tool(client, "act_sequence", steps=steps, **decided(snapshot_id))
     assert (result["outcome"], result["steps_done"]) == ("executed", 3)
     assert rig.input.batches[:2] == [(RawKey(0x11, False, True),), (RawKey(0x11, False, False),)]
     sent = rig.input.sent_ns
@@ -143,12 +153,12 @@ def test_a_sequence_runs_on_millisecond_times(rig: WorkbenchRig, client: TestCli
 def test_an_invalid_sequence_is_refused_before_the_controller(
     rig: WorkbenchRig, client: TestClient
 ) -> None:
-    frame_id = ready_to_act(rig)
+    snapshot_id = ready_to_act(rig)
     late_first = [
         {"at_ms": 100, "action": {"action_type": "key_tap", "key": "a"}},
         {"at_ms": 0, "action": {"action_type": "key_tap", "key": "b"}},
     ]
-    message = tool_error(client, "act_sequence", steps=late_first, based_on_frame=frame_id)
+    message = tool_error(client, "act_sequence", steps=late_first, **decided(snapshot_id))
     assert "ordered by at_ms" in message
     assert actions(rig) == []
 
@@ -165,8 +175,8 @@ def test_an_invalid_sequence_is_refused_before_the_controller(
 def test_a_key_needs_exactly_one_known_spelling(
     rig: WorkbenchRig, client: TestClient, key: dict[str, Any]
 ) -> None:
-    frame_id = ready_to_act(rig)
-    tool_error(client, "act", action={"action_type": "key_tap", **key}, based_on_frame=frame_id)
+    snapshot_id = ready_to_act(rig)
+    tool_error(client, "act", action={"action_type": "key_tap", **key}, **decided(snapshot_id))
     assert actions(rig) == []
 
 
@@ -185,19 +195,19 @@ def test_a_key_needs_exactly_one_known_spelling(
 def test_wrong_json_types_are_not_coerced(
     rig: WorkbenchRig, client: TestClient, name: str, arguments: dict[str, Any]
 ) -> None:
-    frame_id = ready_to_act(rig)
-    tool_error(client, name, **arguments, based_on_frame=frame_id)
+    snapshot_id = ready_to_act(rig)
+    tool_error(client, name, **arguments, **decided(snapshot_id))
     assert actions(rig) == []
 
 
 def test_an_action_sent_as_a_json_string_is_understood(
     rig: WorkbenchRig, client: TestClient
 ) -> None:
-    frame_id = ready_to_act(rig)
+    snapshot_id = ready_to_act(rig)
     action = json.dumps({"action_type": "key_tap", "key": "i"})
     steps = json.dumps([{"at_ms": 0, "action": {"action_type": "key_tap", "key": "i"}}])
-    tool(client, "act", action=action, based_on_frame=frame_id, observe_after_ms=0)
-    tool(client, "act_sequence", steps=steps, based_on_frame=frame_id, observe_after_ms=0)
+    tool(client, "act", action=action, **decided(snapshot_id), observe_after_ms=0)
+    tool(client, "act_sequence", steps=steps, **decided(snapshot_id), observe_after_ms=0)
     assert [r.outcome for r in actions(rig)] == [AuditOutcome.EXECUTED] * 2
 
 
@@ -209,8 +219,9 @@ def test_the_action_tools_are_marked_destructive(client: TestClient) -> None:
 
 
 def test_without_a_newer_frame_the_result_says_so(rig: WorkbenchRig, client: TestClient) -> None:
-    frame_id = ready_to_act(rig)
-    result = tool(client, "act", **click(frame_id), observe_after_ms=0)
+    snapshot_id = ready_to_act(rig)
+    frame_id = latest_frame(rig)
+    result = tool(client, "act", **click(snapshot_id), observe_after_ms=0)
     assert result["after_frame"] == frame_id
     assert result["change"]["regions"] == []
     assert "no newer frame" in result["change_note"]
@@ -222,9 +233,10 @@ def test_without_a_newer_frame_the_result_says_so(rig: WorkbenchRig, client: Tes
 def test_every_call_is_audited_as_claude_with_its_frame(
     rig: WorkbenchRig, client: TestClient
 ) -> None:
-    frame_id = ready_to_act(rig)
-    ok = tool(client, "act", **click(frame_id), observe_after_ms=0)
-    refused = tool(client, "act", **click(frame_id, x=5000))
+    snapshot_id = ready_to_act(rig)
+    frame_id = latest_frame(rig)
+    ok = tool(client, "act", **click(snapshot_id), observe_after_ms=0)
+    refused = tool(client, "act", **click(snapshot_id, x=5000))
     executed, rejected = actions(rig)
     for record, result in ((executed, ok), (rejected, refused)):
         assert record.actor is Actor.CLAUDE
@@ -294,49 +306,52 @@ def test_the_workbench_never_sends_input_itself() -> None:
 # --- criterion 6: refusals and why ------------------------------------------------------------
 
 
-def _no_lease(rig: WorkbenchRig, client: TestClient, frame_id: int) -> dict[str, Any]:
+def _no_lease(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
     tool(client, "release_input")
-    return click(frame_id)
+    return click(snapshot_id)
 
 
-def _stopped(rig: WorkbenchRig, client: TestClient, frame_id: int) -> dict[str, Any]:
+def _stopped(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
     tool(client, "emergency_stop", reason="test")
-    return click(frame_id)
+    return click(snapshot_id)
 
 
-def _not_in_front(rig: WorkbenchRig, client: TestClient, frame_id: int) -> dict[str, Any]:
+def _not_in_front(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
     rig.windows.foreground = None
-    return click(frame_id)
+    return click(snapshot_id)
 
 
-def _outside(rig: WorkbenchRig, client: TestClient, frame_id: int) -> dict[str, Any]:
-    return click(frame_id, x=GEOMETRY.width, y=10)
+def _outside(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
+    return click(snapshot_id, x=GEOMETRY.width, y=10)
 
 
-def _too_many(rig: WorkbenchRig, client: TestClient, frame_id: int) -> dict[str, Any]:
+def _too_many(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
     taps = [{"at_ms": 100 * i, "action": {"action_type": "key_tap", "key": "a"}} for i in range(21)]
-    return {"steps": taps, "based_on_frame": frame_id}
+    return {"steps": taps, **decided(snapshot_id)}
 
 
-def _too_fast(rig: WorkbenchRig, client: TestClient, frame_id: int) -> dict[str, Any]:
+def _too_fast(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
     taps = [{"at_ms": 0, "action": {"action_type": "key_tap", "key": "a"}} for _ in range(31)]
-    return {"steps": taps, "based_on_frame": frame_id}
+    return {"steps": taps, **decided(snapshot_id)}
 
 
-def _stale(rig: WorkbenchRig, client: TestClient, frame_id: int) -> dict[str, Any]:
+def _stale(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
     tool(client, "acquire_input", duration_s=120)
-    rig.clock.advance(31)  # the screenshot is now older than 30 s
+    rig.clock.advance(31)  # the snapshot's frame is now older than 30 s
     rig.push()
-    return click(frame_id)
+    return click(snapshot_id)
 
 
-def _unknown(rig: WorkbenchRig, client: TestClient, frame_id: int) -> dict[str, Any]:
-    return click(frame_id + 1000)
+def _unknown(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
+    for _ in range(PINNED_FRAMES):  # newer screenshots push the snapshot's frame out
+        rig.push()
+        rig.workbench.screenshot()
+    return click(snapshot_id)
 
 
-def _changed(rig: WorkbenchRig, client: TestClient, frame_id: int) -> dict[str, Any]:
+def _changed(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
     rig.push(pixels=patched(950, 530))
-    return click(frame_id)
+    return click(snapshot_id)
 
 
 @pytest.mark.parametrize(
@@ -356,8 +371,8 @@ def _changed(rig: WorkbenchRig, client: TestClient, frame_id: int) -> dict[str, 
 def test_a_refusal_says_why_and_sends_nothing(
     rig: WorkbenchRig, client: TestClient, setup: Any, name: str, reason: str
 ) -> None:
-    frame_id = ready_to_act(rig)
-    arguments = setup(rig, client, frame_id)
+    snapshot_id = ready_to_act(rig)
+    arguments = setup(rig, client, snapshot_id)
     result = tool(client, name, **arguments)
     assert (result["outcome"], result["reason"]) == ("rejected", reason)
     assert result["hint"]
@@ -375,16 +390,17 @@ def test_a_refusal_says_why_and_sends_nothing(
 def test_the_users_input_takes_the_lease_and_claude_is_told_to_ask(
     rig: WorkbenchRig, client: TestClient
 ) -> None:
-    frame_id = ready_to_act(rig)
+    snapshot_id = ready_to_act(rig)
     rig.monitor.human()
-    result = tool(client, "act", **click(frame_id))
+    result = tool(client, "act", **click(snapshot_id))
     assert result["reason"] == "no_lease"
     assert "ask the user" in result["hint"]
     assert result["input"]["lease_holder"] is None
 
 
-def test_a_screenshot_stays_usable_after_newer_frames(rig: WorkbenchRig) -> None:
-    frame_id = ready_to_act(rig)
+def test_the_snapshots_frame_stays_usable_after_newer_frames(rig: WorkbenchRig) -> None:
+    ready_to_act(rig)
+    frame_id = latest_frame(rig)
     rig.push(5)
     found = rig.eyes.frame(FrameRef(frame_id=frame_id))
     assert found is not None

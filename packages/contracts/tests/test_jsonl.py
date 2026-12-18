@@ -14,6 +14,9 @@ from agl_contracts import (
     AuditOutcome,
     ClientGeometry,
     ClientPoint,
+    DecisionKind,
+    DecisionRecord,
+    ElementResult,
     Event,
     FrameMeta,
     FrameRef,
@@ -25,6 +28,7 @@ from agl_contracts import (
     KeyHold,
     KeyTap,
     KeyUp,
+    LayerResult,
     MouseButton,
     MouseClick,
     MouseDown,
@@ -33,8 +37,11 @@ from agl_contracts import (
     MouseMove,
     MouseUp,
     MouseWheel,
+    Observation,
     Record,
     ScreenPoint,
+    Source,
+    StateSnapshot,
     TimedStep,
     Timestamp,
     dump_record,
@@ -45,6 +52,32 @@ from agl_contracts import (
 
 TS = Timestamp(monotonic_ns=123_456_789_012_345, session_ns=9_876_543_210)
 FRAME = FrameRef(frame_id=41)
+SNAPSHOT = StateSnapshot(
+    snapshot_id=3,
+    run_id="20261218-120000-ab12",
+    ts=TS,
+    tree_version=1,
+    frame=FRAME,
+    path=(LayerResult(layer="window", matched=("visible",), state="visible", confidence=1.0),),
+    elements=(
+        ElementResult(
+            state="visible",
+            name="window_shown",
+            value={"minimized": False, "size": [1920, 1080]},
+            confidence=1.0,
+            passed=True,
+            source=Source(detector="window_probe", version="1"),
+        ),
+    ),
+    observations=(
+        Observation(
+            name="tin_ore_node",
+            value={"box": [10, 20, 30, 40], "tier": 4},
+            confidence=0.875,
+            source=Source(detector="tin_ore_v2", version="2", frame=FRAME),
+        ),
+    ),
+)
 
 # One of every record type, and every action type inside an intent.
 RECORDS: list[Record] = [
@@ -117,6 +150,28 @@ RECORDS: list[Record] = [
         reason="rate_limited",
         detail="needs 3 tokens, 1 left",
     ),
+    SNAPSHOT,
+    DecisionRecord(
+        decision_id="d1",
+        ts=TS,
+        decider=Issuer.CLAUDE,
+        kind=DecisionKind.INPUT,
+        intent_id="i2",
+        snapshot=SNAPSHOT,
+        decision="click the tin ore node",
+        reason="One node in reach; 日本語 ok.",
+        expect="the gathering bar appears",
+    ),
+    DecisionRecord(
+        decision_id="d2",
+        ts=TS,
+        decider=Issuer.CLAUDE,
+        kind=DecisionKind.NODE_DONE,
+        snapshot=SNAPSHOT,
+        decision="node used up",
+        reason="The node sprite is gone in both frames.",
+        frames=(FrameRef(frame_id=40), FRAME),
+    ),
 ]
 
 
@@ -142,7 +197,14 @@ def test_mixed_file_round_trip(tmp_path: Path) -> None:
     for line in lines:
         obj = json.loads(line)
         assert obj["schema_version"] == SCHEMA_VERSION
-        assert obj["record_type"] in {"frame", "event", "action_intent", "input_audit"}
+        assert obj["record_type"] in {
+            "frame",
+            "event",
+            "action_intent",
+            "input_audit",
+            "state_snapshot",
+            "decision",
+        }
 
 
 def test_file_bytes_survive_a_second_round_trip(tmp_path: Path) -> None:
@@ -165,7 +227,7 @@ def test_blank_lines_are_skipped(tmp_path: Path) -> None:
     "line",
     [
         '{"record_type": "unknown"}',
-        dump_record(RECORDS[0]).replace('"schema_version":3', '"schema_version":4'),
+        dump_record(RECORDS[0]).replace('"schema_version":4', '"schema_version":5'),
         "not json",
     ],
     ids=["unknown-type", "future-version", "not-json"],
@@ -185,3 +247,19 @@ def test_undecodable_line_reports_file_and_line(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match=r"bad\.jsonl:2"):
         read_jsonl(path)
+
+
+@pytest.mark.parametrize("record", RECORDS[:-3], ids=lambda r: f"{r.record_type}")
+def test_unchanged_record_types_still_read_version_3(record: Record) -> None:
+    """Version 4 only added record types (Issue #44): older audit logs stay readable."""
+    line = dump_record(record).replace('"schema_version":4', '"schema_version":3')
+
+    assert load_record(line).schema_version == 3
+
+
+@pytest.mark.parametrize("record", RECORDS[-3:], ids=lambda r: f"{r.record_type}")
+def test_new_record_types_read_only_version_4(record: Record) -> None:
+    line = dump_record(record).replace('"schema_version":4', '"schema_version":3')
+
+    with pytest.raises(ValueError, match="schema_version"):
+        load_record(line)

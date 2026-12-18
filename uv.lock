@@ -71,6 +71,7 @@ name = "agl-workbench"
 version = "0.0.0"
 source = { editable = "packages/workbench" }
 dependencies = [
+    { name = "agl-agent" },
     { name = "agl-contracts" },
     { name = "agl-io" },
     { name = "fastapi" },
@@ -82,6 +83,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "agl-agent", editable = "packages/agent" },
     { name = "agl-contracts", editable = "packages/contracts" },
     { name = "agl-io", editable = "packages/io" },
     { name = "fastapi", specifier = ">=0.168.1" },

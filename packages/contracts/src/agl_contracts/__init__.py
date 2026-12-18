@@ -1,4 +1,5 @@
-"""Shared data contracts: frames, events, action intents, coordinates, timestamps (Issue #4).
+"""Shared data contracts: frames, events, action intents, coordinates, timestamps (Issue #4),
+state snapshots and decision records (Issue #44).
 
 Bottom layer (ADR 0002): depends only on basic libraries such as Pydantic, never on other agl
 packages.
@@ -15,7 +16,14 @@ from agl_contracts.coords import (
     client_to_screen,
     screen_to_client,
 )
-from agl_contracts.jsonl import dump_record, iter_jsonl, load_record, read_jsonl, write_jsonl
+from agl_contracts.jsonl import (
+    Record,
+    dump_record,
+    iter_jsonl,
+    load_record,
+    read_jsonl,
+    write_jsonl,
+)
 from agl_contracts.records import (
     MAX_DRAG_MS,
     MAX_HOLD_MS,
@@ -48,14 +56,27 @@ from agl_contracts.records import (
     MouseMove,
     MouseUp,
     MouseWheel,
-    Record,
     StepAction,
     TimedStep,
 )
+from agl_contracts.state import (
+    MAX_DECISION_CHARS,
+    MAX_REASON_CHARS,
+    Confidence,
+    DecisionKind,
+    DecisionRecord,
+    ElementResult,
+    LayerResult,
+    Observation,
+    Source,
+    StateSnapshot,
+)
 
 __all__ = [
+    "MAX_DECISION_CHARS",
     "MAX_DRAG_MS",
     "MAX_HOLD_MS",
+    "MAX_REASON_CHARS",
     "MAX_SEQUENCE_MS",
     "MAX_SEQUENCE_STEPS",
     "MAX_WHEEL_CLICKS",
@@ -68,8 +89,12 @@ __all__ = [
     "AuditOutcome",
     "ClientGeometry",
     "ClientPoint",
+    "Confidence",
     "CoordinateSpace",
     "CoordinateSpaceError",
+    "DecisionKind",
+    "DecisionRecord",
+    "ElementResult",
     "Event",
     "FrameMeta",
     "FrameRef",
@@ -81,6 +106,7 @@ __all__ = [
     "KeyHold",
     "KeyTap",
     "KeyUp",
+    "LayerResult",
     "MouseButton",
     "MouseClick",
     "MouseDown",
@@ -89,10 +115,13 @@ __all__ = [
     "MouseMove",
     "MouseUp",
     "MouseWheel",
+    "Observation",
     "OutsideClientAreaError",
     "Record",
     "ScreenPoint",
     "SessionClock",
+    "Source",
+    "StateSnapshot",
     "StepAction",
     "TimedStep",
     "Timestamp",

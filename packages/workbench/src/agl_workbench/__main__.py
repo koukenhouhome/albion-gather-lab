@@ -12,6 +12,7 @@ from agl_io.input import AuditLog
 from agl_io.input.win32 import open_input_controller
 from agl_io.window import default_system
 from agl_workbench.config import HOST, ConfigError, WorkbenchConfig, config_from_env
+from agl_workbench.decisions import DecisionLog
 from agl_workbench.eyes import Eyes
 from agl_workbench.service import Workbench, running_commit
 from agl_workbench.web import create_app
@@ -38,10 +39,16 @@ def bind(port: int) -> socket.socket:
 
 
 def open_workbench(config: WorkbenchConfig) -> Workbench:
-    """The real workbench: Win32 windows, WGC capture, input hooks, audit log."""
+    """The real workbench: Win32 windows, WGC capture, input hooks, audit and decision logs."""
     eyes = Eyes(default_system())
     controller = open_input_controller(eyes, audit=AuditLog(config.audit_dir))
-    return Workbench(eyes, controller, config.screenshot_dir, commit=running_commit())
+    return Workbench(
+        eyes,
+        controller,
+        config.screenshot_dir,
+        DecisionLog(config.decisions_dir),
+        commit=running_commit(),
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

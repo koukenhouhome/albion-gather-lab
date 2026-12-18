@@ -23,11 +23,13 @@ from agl_io.testing import (
 )
 from agl_io.window import ALBION_EXE
 from agl_workbench.config import WorkbenchConfig
+from agl_workbench.decisions import MemoryDecisions
 from agl_workbench.eyes import Eyes
 from agl_workbench.service import Workbench
 
 TOKEN = "test-token-" + "0" * 32
 BASE_URL = "http://127.0.0.1:18765"
+RUN_ID = "20261218-120000-test"
 
 
 class FakeWindowSource(FakeFrameSource):
@@ -45,6 +47,7 @@ class WorkbenchRig:
         self.input = FakeInput(monitor=self.monitor, clock=self.clock)
         self.windows = FakeSystem()
         self.audit = MemoryAudit()
+        self.decisions = MemoryDecisions()
         self.sources: list[FakeWindowSource] = []
         self.eyes = Eyes(self.windows, open_source=self._open, now=self._seconds)
         self.controller = InputController(
@@ -60,6 +63,8 @@ class WorkbenchRig:
             self.eyes,
             self.controller,
             self.config.screenshot_dir,
+            self.decisions,
+            run_id=RUN_ID,
             commit="abc1234",
             now_ns=self.clock.now_ns,
             sleep=self.clock.advance,
@@ -98,17 +103,17 @@ class WorkbenchRig:
 
 
 def ready_to_act(rig: WorkbenchRig) -> int:
-    """Game in front, stop cleared by the user's key, quiet for a while, a screenshot taken and
-    the lease held: the state in which Claude's input runs. Returns the screenshot's frame id."""
+    """Game in front, stop cleared by the user's key, quiet for a while, the state read and the
+    lease held: the state in which Claude's input runs. Returns the snapshot id."""
     if rig.monitor.listener is None:
         rig.workbench.start()
     rig.see_game()
     rig.monitor.press_hotkey()
     rig.clock.advance(3)  # the stop key counts as human input; a lease needs 2 s of quiet
     rig.push()
-    frame_id = rig.workbench.screenshot().info.frame_id
+    snapshot_id = rig.workbench.get_state().snapshot.snapshot_id
     rig.workbench.acquire_input()
-    return frame_id
+    return snapshot_id
 
 
 def call_mcp(client: TestClient, method: str, params: dict[str, Any] | None = None) -> Any:

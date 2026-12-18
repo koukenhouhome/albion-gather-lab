@@ -2,6 +2,8 @@
   "permissions": {
     "allow": [
       "mcp__workbench__get_status",
+      "mcp__workbench__get_state",
+      "mcp__workbench__record_decision",
       "mcp__workbench__screenshot",
       "mcp__workbench__emergency_stop",
       "mcp__workbench__acquire_input",

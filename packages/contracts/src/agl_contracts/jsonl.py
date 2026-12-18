@@ -2,10 +2,18 @@
 
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Annotated
 
-from pydantic import TypeAdapter
+from pydantic import Field, TypeAdapter
 
-from agl_contracts.records import Record
+from agl_contracts.records import ActionIntent, Event, FrameMeta, InputAudit
+from agl_contracts.state import DecisionRecord, StateSnapshot
+
+type Record = Annotated[
+    FrameMeta | Event | ActionIntent | InputAudit | StateSnapshot | DecisionRecord,
+    Field(discriminator="record_type"),
+]
+"""Any record that can appear in a JSONL file."""
 
 _RECORD: TypeAdapter[Record] = TypeAdapter(Record)
 

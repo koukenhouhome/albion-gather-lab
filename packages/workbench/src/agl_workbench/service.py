@@ -8,6 +8,12 @@ Input (Issue #27): Claude's actions become `ActionIntent`s issued by `claude` an
 `InputController.execute` with Claude's lease, which Claude takes and gives back explicitly
 (decision 2). Nothing here sends input itself; every call, refused ones included, is audited by
 the controller.
+
+State and decisions (Issue #44, ADR 0012 decisions 5 and 6): `get_state` runs the agent's state
+tree on the newest frame and pins that frame. Every input call names a snapshot, and the
+snapshot's frame is the frame the input is based on. Before the intent reaches the controller a
+decision record with the same `intent_id` is written, so refused calls have one too; when it
+cannot be written, nothing is sent. Decisions without input go through `record_decision`.
 """
 
 import os
@@ -15,23 +21,33 @@ import subprocess
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from pydantic import ValidationError
+
+from agl_agent.state import GAME_TREE, Scene, has_picture
 from agl_contracts import (
     Action,
     ActionIntent,
     Actor,
     AuditOutcome,
+    DecisionKind,
+    DecisionRecord,
     FrameRef,
     Issuer,
     SessionClock,
+    StateSnapshot,
 )
+from agl_io.capture import Frame
 from agl_io.input import InputController, Lease
 from agl_workbench.change import changed_regions
-from agl_workbench.eyes import BACKEND, Eyes
-from agl_workbench.hands import ActResult, hint_for
+from agl_workbench.decisions import DecisionSink, new_run_id
+from agl_workbench.eyes import BACKEND, PINNED_FRAMES, Eyes
+from agl_workbench.hands import ActResult, DecisionReceipt, hint_for
 from agl_workbench.screenshot import ImageFormat, Region, Screenshot, ScreenshotError, take
 from agl_workbench.status import (
     CaptureStatus,
@@ -44,6 +60,22 @@ from agl_workbench.status import (
 _MAX_DETAIL: Final = 200
 _NO_LEASE: Final = Lease(lease_id="none", holder=Issuer.CLAUDE)
 """Presented when Claude holds no lease, so the controller refuses and audits the call."""
+SNAPSHOTS_KEPT: Final = PINNED_FRAMES
+"""How many recent snapshots `act` and `record_decision` can name. As many as pinned frames: a
+snapshot whose frame has been pushed out can no longer be the basis of input."""
+
+
+class DecisionError(ValueError):
+    """An input or decision call that cannot go ahead: a bad snapshot, decision or reason, or a
+    decision log that cannot be written. Nothing was sent; the message says what to do."""
+
+
+@dataclass(frozen=True, slots=True)
+class StateView:
+    """A snapshot and, when it has one, the frame it was judged from."""
+
+    snapshot: StateSnapshot
+    frame: Frame | None
 
 
 class Workbench:
@@ -54,7 +86,9 @@ class Workbench:
         eyes: Eyes,
         controller: InputController,
         screenshot_dir: Path,
+        decisions: DecisionSink,
         *,
+        run_id: str | None = None,
         commit: str = "unknown",
         now_ns: Callable[[], int] = time.monotonic_ns,
         sleep: Callable[[float], None] = time.sleep,
@@ -75,6 +109,16 @@ class Workbench:
         self._now_ns = now_ns
         self._started_ns = now_ns()
         self._background = background
+        self._decisions = decisions
+        self._run_id = run_id or new_run_id()
+        self._snapshots: OrderedDict[int, StateSnapshot] = OrderedDict()
+        self._next_snapshot = 0
+        self._snapshot_lock = threading.Lock()
+
+    @property
+    def run_id(self) -> str:
+        """This run of the workbench; frame and snapshot ids are unique only within it."""
+        return self._run_id
 
     def start(self) -> None:
         """Start watching. The emergency stop is tripped before anyone can call anything."""
@@ -149,6 +193,110 @@ class Workbench:
         self._eyes.pin(frame)  # Claude may base an action on what it was shown
         return shot
 
+    # --- state (Issue #44) ----------------------------------------------------------------------
+
+    def get_state(self) -> StateView:
+        """Run the state tree on the newest frame and keep the snapshot for input and decisions.
+
+        The frame is pinned like a screenshot's. Only a visible window gives the snapshot a frame;
+        otherwise it holds the probe results alone and cannot be the basis of input."""
+        frame = self._eyes.latest()
+        probe = self._eyes.probe()
+        ref = None if frame is None else frame.meta.ref
+        result = GAME_TREE.classify(Scene(probe=probe, frame=frame), ref)
+        used = frame if frame is not None and has_picture(result.states) else None
+        if used is not None:
+            self._eyes.pin(used)
+        with self._snapshot_lock:
+            snapshot = StateSnapshot(
+                snapshot_id=self._next_snapshot,
+                run_id=self._run_id,
+                ts=self._session.stamp(),
+                tree_version=GAME_TREE.version,
+                frame=None if used is None else used.meta.ref,
+                path=result.path,
+                elements=result.elements,
+            )
+            self._next_snapshot += 1
+            self._snapshots[snapshot.snapshot_id] = snapshot
+            while len(self._snapshots) > SNAPSHOTS_KEPT:
+                self._snapshots.popitem(last=False)
+        return StateView(snapshot=snapshot, frame=used)
+
+    def record_decision(
+        self,
+        kind: DecisionKind,
+        snapshot_id: int,
+        decision: str,
+        reason: str,
+        *,
+        frames: tuple[int, ...] = (),
+        expect: str | None = None,
+    ) -> DecisionReceipt:
+        """Record a decision that sends no input (wait, node done, hand back, give up)."""
+        if kind is DecisionKind.INPUT:
+            raise DecisionError("input decisions are recorded by act and act_sequence")
+        record = self._record(
+            kind,
+            self._snapshot(snapshot_id),
+            decision,
+            reason,
+            intent_id=None,
+            frames=frames,
+            expect=expect,
+        )
+        return DecisionReceipt(
+            decision_id=record.decision_id,
+            kind=kind,
+            snapshot_id=snapshot_id,
+            run_id=self._run_id,
+        )
+
+    def _snapshot(self, snapshot_id: int) -> StateSnapshot:
+        with self._snapshot_lock:
+            snapshot = self._snapshots.get(snapshot_id)
+        if snapshot is None:
+            raise DecisionError(
+                f"snapshot {snapshot_id} is unknown or expired (the last {SNAPSHOTS_KEPT} are "
+                "kept); call get_state and decide again"
+            )
+        return snapshot
+
+    def _record(
+        self,
+        kind: DecisionKind,
+        snapshot: StateSnapshot,
+        decision: str,
+        reason: str,
+        *,
+        intent_id: str | None,
+        frames: tuple[int, ...] = (),
+        expect: str | None = None,
+    ) -> DecisionRecord:
+        """Build and write one decision record; raise `DecisionError` if either fails."""
+        try:
+            record = DecisionRecord(
+                decision_id=f"decision-{uuid.uuid4().hex[:12]}",
+                ts=self._session.stamp(),
+                decider=Issuer.CLAUDE,
+                kind=kind,
+                intent_id=intent_id,
+                snapshot=snapshot,
+                decision=decision,
+                reason=reason,
+                expect=expect,
+                frames=tuple(FrameRef(frame_id=frame_id) for frame_id in frames),
+            )
+        except ValidationError as error:
+            raise DecisionError(f"invalid decision: {error}") from error
+        try:
+            self._decisions.append(record)
+        except OSError as error:
+            raise DecisionError(
+                f"the decision log cannot be written ({error}); nothing was sent. Tell the user."
+            ) from error
+        return record
+
     def emergency_stop(self, actor: Actor, detail: str = "") -> None:
         """Trip the stop. Clearing it takes the user's physical key; nothing here can."""
         self._controller.emergency_stop(actor, detail[:_MAX_DETAIL])
@@ -169,22 +317,51 @@ class Workbench:
                 self._lease = None
         return self.input_status()
 
-    def act(self, action: Action, based_on_frame: int, observe_after_ms: int) -> ActResult:
-        """Run one action or timed sequence for Claude, then look at what changed.
+    def act(
+        self,
+        action: Action,
+        snapshot_id: int,
+        decision: str,
+        reason: str,
+        observe_after_ms: int,
+        expect: str | None = None,
+    ) -> ActResult:
+        """Record the decision, then run one action or timed sequence for Claude, then look at
+        what changed. The snapshot's frame is the frame the input is based on.
 
-        Calls run one after another: a second call waits until the first has finished observing.
+        Raises `DecisionError`, sending nothing, when the snapshot is unknown or has no frame, or
+        the decision record cannot be written. Calls run one after another: a second call waits
+        until the first has finished observing.
         """
         with self._act_lock:
-            return self._act(action, based_on_frame, observe_after_ms)
+            snapshot = self._snapshot(snapshot_id)
+            if snapshot.frame is None:
+                states = " > ".join(snapshot.states) or "unknown"
+                raise DecisionError(
+                    f"snapshot {snapshot_id} has no frame (window: {states}), so no input can "
+                    "be based on it; ask the user to bring the game window back, then get_state"
+                )
+            intent_id = f"claude-{uuid.uuid4().hex[:12]}"
+            record = self._record(
+                DecisionKind.INPUT, snapshot, decision, reason, intent_id=intent_id, expect=expect
+            )
+            return self._act(action, intent_id, snapshot.frame, record, observe_after_ms)
 
-    def _act(self, action: Action, based_on_frame: int, observe_after_ms: int) -> ActResult:
+    def _act(
+        self,
+        action: Action,
+        intent_id: str,
+        based_on: FrameRef,
+        record: DecisionRecord,
+        observe_after_ms: int,
+    ) -> ActResult:
         with self._lease_lock:
             lease = self._lease or _NO_LEASE
         intent = ActionIntent(
-            intent_id=f"claude-{uuid.uuid4().hex[:12]}",
+            intent_id=intent_id,
             ts=self._session.stamp(),
             issuer=Issuer.CLAUDE,
-            based_on=FrameRef(frame_id=based_on_frame),
+            based_on=based_on,
             action=action,
         )
         before = self._eyes.latest()
@@ -224,7 +401,9 @@ class Workbench:
             detail=result.detail,
             hint=hint_for(reason),
             intent_id=result.intent_id,
-            based_on_frame=based_on_frame,
+            decision_id=record.decision_id,
+            snapshot_id=record.snapshot.snapshot_id,
+            based_on_frame=based_on.frame_id,
             steps_done=result.steps_done,
             before_frame=None if before is None else before.meta.frame_id,
             after_frame=None if after is None else after.meta.frame_id,

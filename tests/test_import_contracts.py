@@ -1,4 +1,4 @@
-"""The import-linter contracts really reject imports that break ADR 0002.
+"""The import-linter contracts really reject imports that break ADR 0002 (and ADR 0012, decision 9).
 
 `lint-imports` passing on the real packages only shows that nothing breaks the rules today. These
 tests copy the packages into a temporary directory, add one import, and check that the contracts
@@ -58,7 +58,7 @@ def test_every_root_package_exists() -> None:
         ("agl_io", "agl_agent"),
         ("agl_io", "agl_workbench"),
         ("agl_agent", "agl_workbench"),
-        ("agl_workbench", "agl_agent"),
+        ("agl_workbench", "agl_agent.baseline_eval"),
         ("agl_contracts", "cv2"),
         ("agl_contracts", "torch"),
     ],
@@ -77,6 +77,7 @@ def test_forbidden_import_is_rejected(tmp_path: Path, importer: str, imported: s
         ("agl_agent", "agl_contracts"),
         ("agl_workbench", "agl_io"),
         ("agl_workbench", "agl_contracts"),
+        ("agl_workbench", "agl_agent.state"),
         ("agl_io", "cv2"),
         ("agl_agent", "torch"),
     ],
