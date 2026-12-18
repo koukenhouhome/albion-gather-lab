@@ -3,8 +3,8 @@
 - 清单编号：`tin_ore_v2`（`assets/manifest.toml`），文件 `$AGL_DATA_ROOT/models/tin_ore_v2/best.pt`
 - 大小 5,491,418 字节，SHA-256 `b6952cec960e044338d9cdd229b81b44870c6669f21cf32f9f7cefb6b4f5c37d`
 - 来源：旧仓库 `albion_visual_gathering_agent` 的 spike-013，`runs/detect/experiments/spike-013-tin-ore-v2/output/tin_ore_state_v2/weights/best.pt`（被 Git 忽略，只在本机有一份；登记时旧仓库的提交是 `8cde630a`）。2026-09-27 训练。
-- 用途：v0.1 复现采集基线的检测模型（#9 分拣，`docs/migration-map.md` 第 3 节）；#33 会在本仓库重新评估它。
-- 登记：Issue #8。本卡的数字都来自旧仓库的 `experiments/spike-013-tin-ore-v2/RESULT.md`、`PRETRAIN.md` 和训练输出的 `args.yaml`、`results.csv`，本仓库还没有复现过。
+- 用途：v0.1 复现采集基线的检测模型（#9 分拣，`docs/migration-map.md` 第 3 节）；#33 在本仓库重新评估了它（见“评估结果”）。
+- 登记：Issue #8。本卡的数字都来自旧仓库的 `experiments/spike-013-tin-ore-v2/RESULT.md`、`PRETRAIN.md` 和训练输出的 `args.yaml`、`results.csv`；评估结果和固定阈值审计已在本仓库复现（#33）。
 
 ## 输出
 
@@ -48,7 +48,7 @@ Ultralytics 对 `best.pt` 在 8 张验证图上的最终评估（开发验证，
 | after     |    7 |  0.975 |  0.714 | 0.715 |    0.466 |
 | 合计      |   16 |  0.953 |  0.857 | 0.855 |    0.648 |
 
-固定阈值的逐框核对（IoU ≥ 0.5，按类别匹配，NMS IoU 0.7）：
+固定阈值的逐框核对（IoU ≥ 0.5，按类别匹配，NMS IoU 0.7；先在置信度 0.01 下预测，再按各阈值筛选）：
 
 | 置信度阈值 | 类别      |  TP |  FP |  FN |
 | ---------: | --------- | --: | --: | --: |
@@ -56,6 +56,19 @@ Ultralytics 对 `best.pt` 在 8 张验证图上的最终评估（开发验证，
 |       0.25 | after     |   4 |   0 |   3 |
 |       0.50 | available |   9 |   0 |   0 |
 |       0.50 | after     |   2 |   0 |   5 |
+
+### 在本仓库复现（#33）
+
+```powershell
+uv run --group detect python -m agl_agent.baseline_eval          # in the repository root
+uv run --group detect pytest packages/agent/tests/test_baseline_eval_real.py
+```
+
+- 环境：Python 3.14.10、torch 2.15.0+cu132、Ultralytics 8.4.163（和训练时同一版本，可选依赖组 `detect`），RTX 5060 Ti。命令先按资产清单校验权重和数据集，再运行 Ultralytics 的 `val`（imgsz 960、batch 8、NMS IoU 0.7）和本仓库自己实现的固定阈值审计（`agl_agent.baseline_eval.audit`），旁边列出上面两张表的数值和差值。
+- 结果（2026-12-18）：默认的半精度评估，每类和整体的 P、R、mAP50、mAP50-95 和上表**完全一致**，固定阈值审计的 TP、FP、FN 也完全一致，退出码 0。
+- 精度的影响：上表来自训练结束时对 `best.pt` 的最终评估，那一步开着 AMP，用半精度（FP16）推理，所以命令默认也用半精度。加 `--fp32` 用全精度时，P、R、mAP50 不变，mAP50-95 高约 0.02（available 0.851、after 0.486、整体 0.669），超出 0.01 的容差，命令返回 1。原因是半精度下框的坐标略粗，只影响高 IoU 阈值的 mAP50-95。审计和旧审计脚本一样用全精度预测。
+- 版本的影响：用最新的 Ultralytics 8.4.245 试过一次（临时环境），半精度下整体 mAP50 0.856、mAP50-95 0.649，available 的 mAP50 为 1.000，都在 0.01 以内；指标计算在版本之间有细小变化，所以 `detect` 组固定为 8.4.163。
+- 副作用：Ultralytics 会在数据集的 `labels/` 下写 `val.cache`（清单已用 `ignore` 排除），第一次运行会从 ultralytics.com 下载 `Arial.ttf` 到配置目录（默认 `$AGL_DATA_ROOT/cache/ultralytics`，可用 `YOLO_CONFIG_DIR` 或 `--config-dir` 改）。命令在导入 Ultralytics 之前设 `YOLO_OFFLINE=1` 并关掉它默认开启的使用统计（`sync=False`）。
 
 ## 已知局限
 
@@ -71,6 +84,7 @@ Ultralytics 对 `best.pt` 在 8 张验证图上的最终评估（开发验证，
 - **训练框架和预训练权重**：Ultralytics 的代码和官方预训练模型（包括 `yolo11n.pt`）以 AGPL-3.0 发布，另有商业的企业许可证。Ultralytics 的立场是：用它的框架训练、从它的预训练权重微调得到的模型同样受 AGPL-3.0 约束。本卡按这个立场处理 `tin_ore_v2`：把它当作 AGPL-3.0 的衍生物。这不是法律意见。
 - **对本项目的影响**：
   - 权重只放在本机数据目录，不进仓库、不分发（ADR 0006），目前不触发 AGPL 的分发义务。
-  - 本仓库暂不附开源许可证（ADR 0002）。以后要分发这个权重，或在本仓库的代码里通过 Ultralytics 加载它，先做许可证审查并写进对应的 Issue；#33 引入 Ultralytics 依赖之前要做这一步。本 Issue（#8）只登记，不引入 Ultralytics。
+  - 本仓库暂不附开源许可证（ADR 0002）。以后要分发这个权重，先做许可证审查并写进对应的 Issue。
+  - #33 引入 Ultralytics 之前做了许可证审查（结论在 #33 的评论里）：只在本机运行、不分发，目前不触发 AGPL 的义务；Ultralytics 只放在可选依赖组 `detect`，只有 `agl_agent.baseline_eval.runner` 在运行时导入它。按保守解释，导入它的代码将来要附许可证时只能选和 AGPL-3.0 兼容的许可证，决定仓库许可证时要考虑这一点。
   - 想避开 AGPL 的话，可以把权重导出成 ONNX 再用 onnxruntime 推理；导出物是否仍算衍生物，同样按上面的立场处理，届时一起审查。
 - **训练数据**：截图是 Albion Online 的游戏画面，版权属于游戏开发商。数据集只放在本机，不分发；仓库里只有文件清单（文件名、大小、哈希），不含图像和标签内容。
