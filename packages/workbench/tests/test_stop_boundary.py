@@ -12,11 +12,11 @@ from fastapi.testclient import TestClient
 from starlette.routing import Mount, Route
 
 from agl_contracts import Actor, AuditKind, AuditOutcome
-from agl_workbench.testing import WorkbenchRig, call_mcp
+from agl_workbench.testing import RUN_ID, WorkbenchRig, call_mcp
 from agl_workbench.web import create_routes
 
 _PAUSE_TAP = {"action_type": "key_tap", "scan_code": 0x45}  # the stop key itself
-_DECIDED = {"snapshot_id": 0, "decision": "clear the stop", "reason": "try every way"}
+_DECIDED = {"snapshot_id": f"{RUN_ID}/0", "decision": "clear the stop", "reason": "try every way"}
 TOOL_CALLS: dict[str, dict[str, Any]] = {
     "get_status": {},
     "get_state": {"include_image": True},  # first: the calls below name its snapshot 0

@@ -52,7 +52,7 @@ uv run python -m agl_workbench
 
 状态树放在 `agl_agent.state`（ADR 0012 第 1、9 条）。工作台用自己的最新帧跑状态树，返回的快照包括：
 
-- `snapshot_id`、`run_id`、`ts`、`tree_version`（状态树定义的版本号，定义改变时加一）。
+- `snapshot_id`、`run_id`、`ts`、`tree_version`（状态树定义的版本号，定义改变时加一）。快照编号是字符串 `<run_id>/<n>`（例如 `20261218-153012-a3f9/3`），所以工作台重启以后，上一次运行的快照编号不会指到新运行里的快照。
 - `frame`：判定用的帧（`frame_id`）。这一帧被固定下来，和 `screenshot` 共用 8 帧的名额。窗口层判成 `no_window`（没有客户端窗口，可能在启动器，也可能什么都没开）或 `minimized` 时没有画面，`frame` 为空，快照只有探测结果。
 - `path`：从窗口层往下每层的结果。`state` 是这一层判定的状态，`confidence` 是它的置信度；`matched` 是这一层成立的状态，一个都没有或不止一个时 `state` 为空，表示这一层“未知”，树停在这里。第一版只有窗口层（`no_window`、`minimized`、`visible`）；客户端层以下的检测要素随 #45 的实地观察追加。
 - `elements`：每个检测要素的值、置信度、是否达到门槛、来源（检测器、版本、帧）。
@@ -72,7 +72,7 @@ uv run python -m agl_workbench
    ```json
    {
      "action": { "action_type": "mouse_click", "at": { "x": 960, "y": 540 } },
-     "snapshot_id": 3,
+     "snapshot_id": "20261218-153012-a3f9/3",
      "decision": "点击锡矿节点",
      "reason": "画面中央有一个锡矿节点，周围没有其他玩家。",
      "expect": "1.5 秒内出现采集条",
@@ -101,7 +101,9 @@ uv run python -m agl_workbench
 
 - 被输入库拒绝的调用也有记录，因为记录先写。
 - 下面这些情况作为参数错误，返回工具错误，什么都不发送，审计日志和决策记录都没有这次调用：快照编号不存在或已经过期；快照没有帧（`no_window`、`minimized`）；`decision` 或 `reason` 为空或太长；**决策记录写不进去**（例如磁盘满）。最后一种要告诉用户。
-- 不发输入的决定用 `record_decision` 记录，也要带 `snapshot_id`、`decision` 和 `reason`，没有 `intent_id`。`node_done` 必须用 `frames` 写明依据的帧编号（例如节点消失前后的两帧），以便回查录像。
+- 不发输入的决定用 `record_decision` 记录，也要带 `snapshot_id`、`decision` 和 `reason`，没有 `intent_id`。`node_done` 必须用 `frames` 写明依据的帧编号（例如节点消失前后的两帧），以便回查录像；这次运行还没截到的帧编号会被拒绝。
+- 输入租约在写记录之前取定：写记录期间租约被收回或换成新的，这次输入按 `no_lease` 拒绝，不会借用新租约。
+- 决策记录文件的最后一行不完整时（例如上次写到一半磁盘满了），工作台拒绝再写，输入也随之被拒绝，要先手工修好文件。
 
 ### 对账
 
@@ -113,7 +115,7 @@ uv run python -m agl_workbench.reconcile --from 2026-12-18 --to 2026-12-19
 
 - 按 `intent_id` 把审计日志里发起方为 `claude` 的输入请求（类型 `action`）和决策记录一一对上，列出只在审计日志里有的、只在决策记录里有的，以及出现不止一次的 `intent_id`。不发输入的决定只计数，不参与匹配。
 - `--to` 省略时只看 `--from` 那一天；数据目录默认取 `AGL_DATA_ROOT`，也可以用 `--data-root` 指定。
-- 退出码：0 两边一致，1 有对不上的条目，2 文件读不了或参数错误。
+- 退出码：0 两边一致，1 有对不上的条目，2 数据目录不存在、文件读不了或参数错误。
 - 两份日志都按本地日期分文件。午夜前后的一次调用可能把决策记录写在前一天、审计记录写在后一天，范围的边界落在那里时把相邻的一天也包括进来。
 - 能读 `schema_version` 为 3 的旧审计日志（Issue #44 决定第 4 条）。
 

@@ -53,9 +53,12 @@ def days(first: datetime.date, last: datetime.date) -> Iterator[datetime.date]:
 def reconcile(data_root: Path, first: datetime.date, last: datetime.date) -> Reconciliation:
     """Match the two logs over the days from `first` to `last`, both included.
 
-    Raises `ValueError` naming the file and line when a log line cannot be read."""
+    Raises `ValueError` when the directory is missing or a log line cannot be read (naming the
+    file and line), and `OSError` when a log file cannot be opened. A missing day file is empty."""
     if last < first:
         raise ValueError(f"the range ends ({last}) before it starts ({first})")
+    if not data_root.is_dir():
+        raise ValueError(f"the data directory {data_root} does not exist")
     audit_log = AuditLog(data_root / "audit")
     requests: list[InputAudit] = []
     inputs: list[DecisionRecord] = []
@@ -155,7 +158,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     last: datetime.date = args.last or first
     try:
         result = reconcile(root, first, last)
-    except ValueError as error:
+    except (ValueError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     print(f"{first} .. {last} in {root}")

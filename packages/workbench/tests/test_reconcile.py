@@ -24,7 +24,7 @@ from agl_workbench.testing import WorkbenchRig, ready_to_act
 TODAY = datetime.date.today()
 
 
-def click(rig: WorkbenchRig, snapshot_id: int, x: int = 960) -> None:
+def click(rig: WorkbenchRig, snapshot_id: str, x: int = 960) -> None:
     rig.workbench.act(MouseClick(at=ClientPoint(x=x, y=540)), snapshot_id, "click", "test", 0)
 
 
@@ -147,6 +147,9 @@ def test_unreadable_logs_and_a_missing_root_exit_2(
 ) -> None:
     monkeypatch.delenv("AGL_DATA_ROOT", raising=False)
     assert main(["--from", TODAY.isoformat()]) == 2
+    missing = str(tmp_path / "typo")
+    assert main(["--from", TODAY.isoformat(), "--data-root", missing]) == 2
+    assert "does not exist" in capsys.readouterr().err
     path = AuditLog(tmp_path / "audit").path_for(TODAY)
     path.parent.mkdir(parents=True)
     path.write_text("not json\n")

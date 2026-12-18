@@ -24,7 +24,7 @@ UNKNOWN = LayerResult(layer="client", matched=(), state=None, confidence=None)
 
 def snapshot(**overrides: Any) -> StateSnapshot:
     fields: dict[str, Any] = {
-        "snapshot_id": 0,
+        "snapshot_id": "run/0",
         "run_id": "run",
         "ts": TS,
         "tree_version": 1,
@@ -83,6 +83,13 @@ def test_only_the_last_layer_may_be_unknown() -> None:
         snapshot(path=(UNKNOWN, VISIBLE))
     with pytest.raises(ValidationError):
         snapshot(path=())
+
+
+def test_a_snapshot_id_belongs_to_its_run() -> None:
+    with pytest.raises(ValidationError, match="run_id"):
+        snapshot(snapshot_id="other/0")
+    with pytest.raises(ValidationError, match="run_id"):
+        snapshot(snapshot_id="run0")
 
 
 def test_a_probe_only_snapshot_has_no_frame() -> None:

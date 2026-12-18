@@ -28,7 +28,7 @@ from agl_workbench.hands import (
     to_sequence,
     to_step_action,
 )
-from agl_workbench.screenshot import ImageFormat, Region, ScreenshotError, encode
+from agl_workbench.screenshot import MAX_IMAGE_BYTES, ImageFormat, Region, ScreenshotError, encode
 from agl_workbench.service import DecisionError, Workbench
 from agl_workbench.status import InputStatus, WorkbenchStatus
 
@@ -50,10 +50,12 @@ _INSTRUCTIONS: Final = (
 )
 
 type SnapshotId = Annotated[
-    int,
+    str,
     Field(
-        ge=0,
-        description="snapshot_id from get_state that this decision is based on. Its frame is "
+        min_length=1,
+        strict=True,
+        description="snapshot_id from get_state (e.g. '20261218-153012-a3f9/3') that this "
+        "decision is based on. Its frame is "
         "the frame the input is based on: pixels around every point where a button goes down "
         "must not have changed since.",
     ),
@@ -146,9 +148,17 @@ def build_mcp(workbench: Workbench) -> MCPServer:
             TextContent(type="text", text=view.snapshot.model_dump_json())
         ]
         if include_image and view.frame is not None:
-            content.insert(
-                0, Image(data=encode(view.frame.pixels, "jpeg"), format="jpeg").to_image_content()
-            )
+            data = encode(view.frame.pixels, "jpeg")
+            if len(data) > MAX_IMAGE_BYTES:
+                content.append(
+                    TextContent(
+                        type="text",
+                        text=f"image left out: the jpeg is too large ({len(data) / 1e6:.1f} MB); "
+                        "use screenshot with a region",
+                    )
+                )
+            else:
+                content.insert(0, Image(data=data, format="jpeg").to_image_content())
         return CallToolResult(
             content=content, structured_content=view.snapshot.model_dump(mode="json")
         )
@@ -165,7 +175,7 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         decision: DecisionText,
         reason: ReasonText,
         frames: Annotated[
-            list[Annotated[int, Field(ge=0)]],
+            list[Annotated[int, Field(ge=0, strict=True)]],
             Field(
                 description="frame_ids the decision was judged from; node_done needs at least "
                 "one (e.g. the frames before and after the node disappeared)."
@@ -275,7 +285,7 @@ def build_mcp(workbench: Workbench) -> MCPServer:
 
     def _act(
         action: Action,
-        snapshot_id: int,
+        snapshot_id: str,
         decision: str,
         reason: str,
         expect: str | None,

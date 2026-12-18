@@ -12,7 +12,7 @@ from typing import Annotated, Final, Literal, Self
 
 from pydantic import Field, JsonValue, model_validator
 
-from agl_contracts._model import ContractModel, Identifier, NonNegativeInt, PositiveInt
+from agl_contracts._model import ContractModel, Identifier, PositiveInt
 from agl_contracts.clock import Timestamp
 from agl_contracts.records import SCHEMA_VERSION, FrameRef, Issuer
 
@@ -92,10 +92,11 @@ class StateSnapshot(ContractModel):
 
     record_type: Literal["state_snapshot"] = "state_snapshot"
     schema_version: Literal[4] = SCHEMA_VERSION
-    snapshot_id: NonNegativeInt
-    """Counts up from 0 within one workbench run."""
+    snapshot_id: Identifier
+    """`<run_id>/<n>`, n counting up from 0 within the run, so an id from an earlier run of the
+    workbench never names a snapshot of a later one (Codex review of #44)."""
     run_id: Identifier
-    """Which workbench run took it: frame ids and snapshot ids are unique only within a run."""
+    """Which workbench run took it: frame ids are unique only within a run."""
     ts: Timestamp
     tree_version: PositiveInt
     """The state tree's definition version; it goes up whenever the definition changes."""
@@ -108,6 +109,8 @@ class StateSnapshot(ContractModel):
 
     @model_validator(mode="after")
     def _unknown_ends_the_path(self) -> Self:
+        if not self.snapshot_id.startswith(f"{self.run_id}/"):
+            raise ValueError("snapshot_id must start with its run_id and a slash")
         if any(layer.unknown for layer in self.path[:-1]):
             raise ValueError("the tree stops at an unknown layer: only the last may be unknown")
         return self

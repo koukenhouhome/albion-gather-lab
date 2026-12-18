@@ -111,8 +111,10 @@ class Workbench:
         self._background = background
         self._decisions = decisions
         self._run_id = run_id or new_run_id()
-        self._snapshots: OrderedDict[int, StateSnapshot] = OrderedDict()
+        self._snapshots: OrderedDict[str, StateSnapshot] = OrderedDict()
         self._next_snapshot = 0
+        self._newest_frame: int | None = None
+        """The newest frame id this run has seen; decisions may cite only frames up to it."""
         self._snapshot_lock = threading.Lock()
 
     @property
@@ -189,6 +191,7 @@ class Workbench:
         frame = self._eyes.latest()
         if frame is None:
             raise ScreenshotError(self._why_no_frame())
+        self._note_frame(frame)
         shot = take(frame, self._now_ns(), self._screenshot_dir, region, image_format, save_as)
         self._eyes.pin(frame)  # Claude may base an action on what it was shown
         return shot
@@ -209,9 +212,10 @@ class Workbench:
         used = frame if frame is not None and has_picture(result.states) else None
         if used is not None:
             self._eyes.pin(used)
+        self._note_frame(frame)
         with self._snapshot_lock:
             snapshot = StateSnapshot(
-                snapshot_id=self._next_snapshot,
+                snapshot_id=f"{self._run_id}/{self._next_snapshot}",
                 run_id=self._run_id,
                 ts=self._session.stamp(),
                 tree_version=GAME_TREE.version,
@@ -228,7 +232,7 @@ class Workbench:
     def record_decision(
         self,
         kind: DecisionKind,
-        snapshot_id: int,
+        snapshot_id: str,
         decision: str,
         reason: str,
         *,
@@ -238,6 +242,16 @@ class Workbench:
         """Record a decision that sends no input (wait, node done, hand back, give up)."""
         if kind is DecisionKind.INPUT:
             raise DecisionError("input decisions are recorded by act and act_sequence")
+        latest = self._eyes.latest()
+        self._note_frame(latest)
+        with self._snapshot_lock:
+            newest = self._newest_frame
+        unseen = [f for f in frames if newest is None or f > newest]
+        if unseen:
+            raise DecisionError(
+                f"frames {unseen} have not been captured in this run (newest: {newest}); cite "
+                "frame ids from get_state, screenshot or act results"
+            )
         record = self._record(
             kind,
             self._snapshot(snapshot_id),
@@ -254,7 +268,14 @@ class Workbench:
             run_id=self._run_id,
         )
 
-    def _snapshot(self, snapshot_id: int) -> StateSnapshot:
+    def _note_frame(self, frame: Frame | None) -> None:
+        if frame is None:
+            return
+        with self._snapshot_lock:
+            if self._newest_frame is None or frame.meta.frame_id > self._newest_frame:
+                self._newest_frame = frame.meta.frame_id
+
+    def _snapshot(self, snapshot_id: str) -> StateSnapshot:
         with self._snapshot_lock:
             snapshot = self._snapshots.get(snapshot_id)
         if snapshot is None:
@@ -322,7 +343,7 @@ class Workbench:
     def act(
         self,
         action: Action,
-        snapshot_id: int,
+        snapshot_id: str,
         decision: str,
         reason: str,
         observe_after_ms: int,
@@ -343,22 +364,25 @@ class Workbench:
                     f"snapshot {snapshot_id} has no frame (window: {states}), so no input can "
                     "be based on it; ask the user to bring the game window back, then get_state"
                 )
+            # The lease is taken before the record is written: if it is released or replaced
+            # meanwhile, the controller refuses this one instead of running on the new lease.
+            with self._lease_lock:
+                lease = self._lease or _NO_LEASE
             intent_id = f"claude-{uuid.uuid4().hex[:12]}"
             record = self._record(
                 DecisionKind.INPUT, snapshot, decision, reason, intent_id=intent_id, expect=expect
             )
-            return self._act(action, intent_id, snapshot.frame, record, observe_after_ms)
+            return self._act(action, lease, intent_id, snapshot.frame, record, observe_after_ms)
 
     def _act(
         self,
         action: Action,
+        lease: Lease,
         intent_id: str,
         based_on: FrameRef,
         record: DecisionRecord,
         observe_after_ms: int,
     ) -> ActResult:
-        with self._lease_lock:
-            lease = self._lease or _NO_LEASE
         intent = ActionIntent(
             intent_id=intent_id,
             ts=self._session.stamp(),
@@ -377,6 +401,7 @@ class Workbench:
             if observe_after_ms > 0:
                 self._sleep(observe_after_ms / 1000)
             after = self._eyes.latest()
+            self._note_frame(after)
             if before is None or after is None:
                 note = "no frame to compare: capture has no picture"
             else:

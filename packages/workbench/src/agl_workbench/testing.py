@@ -102,7 +102,7 @@ class WorkbenchRig:
         self.push()
 
 
-def ready_to_act(rig: WorkbenchRig) -> int:
+def ready_to_act(rig: WorkbenchRig) -> str:
     """Game in front, stop cleared by the user's key, quiet for a while, the state read and the
     lease held: the state in which Claude's input runs. Returns the snapshot id."""
     if rig.monitor.listener is None:

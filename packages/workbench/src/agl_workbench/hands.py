@@ -243,7 +243,7 @@ class ActResult(_Model):
     intent_id: str
     """The id of this request in the audit log, and of its decision record."""
     decision_id: str
-    snapshot_id: int
+    snapshot_id: str
     based_on_frame: int
     """The snapshot's frame, which the input layer compared the picture against."""
     steps_done: int
@@ -263,5 +263,5 @@ class DecisionReceipt(_Model):
 
     decision_id: str
     kind: DecisionKind
-    snapshot_id: int
+    snapshot_id: str
     run_id: str

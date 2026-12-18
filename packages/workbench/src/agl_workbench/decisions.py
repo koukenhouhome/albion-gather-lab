@@ -36,10 +36,27 @@ class DecisionLog:
         line = (dump_record(record) + "\n").encode("utf-8")
         with self._lock:
             self._directory.mkdir(parents=True, exist_ok=True)
-            with self.path_for(datetime.date.today()).open("ab") as file:
+            path = self.path_for(datetime.date.today())
+            _check_tail(path)
+            with path.open("ab") as file:
                 file.write(line)
                 file.flush()
                 os.fsync(file.fileno())
+
+
+def _check_tail(path: Path) -> None:
+    """Refuse to append after a cut-off last line (e.g. a write that failed on a full disk): the
+    new record would be glued onto it and neither could be read. A person repairs the file."""
+    try:
+        with path.open("rb") as file:
+            if file.seek(0, os.SEEK_END) == 0:
+                return
+            file.seek(-1, os.SEEK_END)
+            last = file.read(1)
+    except FileNotFoundError:
+        return
+    if last != b"\n":
+        raise OSError(f"{path} ends with an incomplete line; repair it before recording more")
 
 
 def path_for(directory: Path, day: datetime.date) -> Path:

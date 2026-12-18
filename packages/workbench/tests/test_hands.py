@@ -42,12 +42,12 @@ def tool_error(client: TestClient, name: str, **arguments: Any) -> str:
     return result["content"][0]["text"]
 
 
-def decided(snapshot_id: int) -> dict[str, Any]:
+def decided(snapshot_id: str) -> dict[str, Any]:
     """The snapshot, decision and reason every input call needs (Issue #44)."""
     return {"snapshot_id": snapshot_id, "decision": "test input", "reason": "a test sends it"}
 
 
-def click(snapshot_id: int, x: int = 960, y: int = 540) -> dict[str, Any]:
+def click(snapshot_id: str, x: int = 960, y: int = 540) -> dict[str, Any]:
     return {"action": {"action_type": "mouse_click", "at": {"x": x, "y": y}}} | decided(snapshot_id)
 
 
@@ -306,50 +306,50 @@ def test_the_workbench_never_sends_input_itself() -> None:
 # --- criterion 6: refusals and why ------------------------------------------------------------
 
 
-def _no_lease(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
+def _no_lease(rig: WorkbenchRig, client: TestClient, snapshot_id: str) -> dict[str, Any]:
     tool(client, "release_input")
     return click(snapshot_id)
 
 
-def _stopped(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
+def _stopped(rig: WorkbenchRig, client: TestClient, snapshot_id: str) -> dict[str, Any]:
     tool(client, "emergency_stop", reason="test")
     return click(snapshot_id)
 
 
-def _not_in_front(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
+def _not_in_front(rig: WorkbenchRig, client: TestClient, snapshot_id: str) -> dict[str, Any]:
     rig.windows.foreground = None
     return click(snapshot_id)
 
 
-def _outside(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
+def _outside(rig: WorkbenchRig, client: TestClient, snapshot_id: str) -> dict[str, Any]:
     return click(snapshot_id, x=GEOMETRY.width, y=10)
 
 
-def _too_many(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
+def _too_many(rig: WorkbenchRig, client: TestClient, snapshot_id: str) -> dict[str, Any]:
     taps = [{"at_ms": 100 * i, "action": {"action_type": "key_tap", "key": "a"}} for i in range(21)]
     return {"steps": taps, **decided(snapshot_id)}
 
 
-def _too_fast(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
+def _too_fast(rig: WorkbenchRig, client: TestClient, snapshot_id: str) -> dict[str, Any]:
     taps = [{"at_ms": 0, "action": {"action_type": "key_tap", "key": "a"}} for _ in range(31)]
     return {"steps": taps, **decided(snapshot_id)}
 
 
-def _stale(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
+def _stale(rig: WorkbenchRig, client: TestClient, snapshot_id: str) -> dict[str, Any]:
     tool(client, "acquire_input", duration_s=120)
     rig.clock.advance(31)  # the snapshot's frame is now older than 30 s
     rig.push()
     return click(snapshot_id)
 
 
-def _unknown(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
+def _unknown(rig: WorkbenchRig, client: TestClient, snapshot_id: str) -> dict[str, Any]:
     for _ in range(PINNED_FRAMES):  # newer screenshots push the snapshot's frame out
         rig.push()
         rig.workbench.screenshot()
     return click(snapshot_id)
 
 
-def _changed(rig: WorkbenchRig, client: TestClient, snapshot_id: int) -> dict[str, Any]:
+def _changed(rig: WorkbenchRig, client: TestClient, snapshot_id: str) -> dict[str, Any]:
     rig.push(pixels=patched(950, 530))
     return click(snapshot_id)
 

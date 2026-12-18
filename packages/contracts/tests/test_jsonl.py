@@ -53,7 +53,7 @@ from agl_contracts import (
 TS = Timestamp(monotonic_ns=123_456_789_012_345, session_ns=9_876_543_210)
 FRAME = FrameRef(frame_id=41)
 SNAPSHOT = StateSnapshot(
-    snapshot_id=3,
+    snapshot_id="20261218-120000-ab12/3",
     run_id="20261218-120000-ab12",
     ts=TS,
     tree_version=1,

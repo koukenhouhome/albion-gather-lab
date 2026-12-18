@@ -47,7 +47,7 @@ def snapshot_of(data: dict[str, Any]) -> StateSnapshot:
 CLICK = {"action_type": "mouse_click", "at": {"x": 960, "y": 540}}
 
 
-def act(snapshot_id: int, **extra: Any) -> dict[str, Any]:
+def act(snapshot_id: str, **extra: Any) -> dict[str, Any]:
     return {
         "action": CLICK,
         "snapshot_id": snapshot_id,
@@ -78,7 +78,11 @@ def test_get_state_returns_the_snapshot_and_pins_its_frame(
     assert snapshot_of(result["structuredContent"]) == snapshot
     assert [c["type"] for c in result["content"]] == ["text"]
     assert snapshot.states == ("visible",)
-    assert (snapshot.run_id, snapshot.tree_version, snapshot.snapshot_id) == (RUN_ID, 1, 0)
+    assert (snapshot.run_id, snapshot.tree_version, snapshot.snapshot_id) == (
+        RUN_ID,
+        1,
+        f"{RUN_ID}/0",
+    )
     assert snapshot.frame is not None
     rig.push(3)
     assert rig.eyes.frame(snapshot.frame) is not None, "the judged frame stays findable"
@@ -124,12 +128,12 @@ def test_only_the_last_snapshots_are_kept(rig: WorkbenchRig, client: TestClient)
     ready_to_act(rig)  # snapshot 0
     for _ in range(SNAPSHOTS_KEPT):
         rig.workbench.get_state()
-    message = tool_error(client, "act", **act(0))
+    message = tool_error(client, "act", **act(f"{RUN_ID}/0"))
     assert "unknown or expired" in message
     assert "get_state" in message
     assert actions(rig) == []
     assert rig.decisions.records == []
-    assert tool(client, "act", **act(SNAPSHOTS_KEPT))["outcome"] == "executed"
+    assert tool(client, "act", **act(f"{RUN_ID}/{SNAPSHOTS_KEPT}"))["outcome"] == "executed"
 
 
 def test_based_on_frame_is_gone_from_the_input_tools(client: TestClient) -> None:
@@ -263,6 +267,7 @@ def test_a_probe_only_snapshot_can_back_a_hand_back(rig: WorkbenchRig, client: T
 
 def test_node_done_must_name_its_frames(rig: WorkbenchRig, client: TestClient) -> None:
     rig.see_game()
+    rig.push()  # frames 0 and 1
     snapshot_id = tool(client, "get_state")["snapshot_id"]
     done = {
         "kind": "node_done",
@@ -272,8 +277,90 @@ def test_node_done_must_name_its_frames(rig: WorkbenchRig, client: TestClient) -
     }
     assert "node_done" in tool_error(client, "record_decision", **done)
     assert rig.decisions.records == []
+    assert "not been captured" in tool_error(client, "record_decision", **done, frames=[1, 2])
     tool(client, "record_decision", **done, frames=[0, 1])
     assert rig.decisions.records[0].frames == (FrameRef(frame_id=0), FrameRef(frame_id=1))
+
+
+def test_frames_cannot_be_cited_before_any_capture(rig: WorkbenchRig, client: TestClient) -> None:
+    snapshot_id = tool(client, "get_state")["snapshot_id"]  # no game: no frame yet
+    message = tool_error(
+        client,
+        "record_decision",
+        kind="give_up",
+        snapshot_id=snapshot_id,
+        decision="give up",
+        reason="nothing to see",
+        frames=[0],
+    )
+    assert "not been captured" in message
+    assert rig.decisions.records == []
+
+
+# --- Codex review of #44 ------------------------------------------------------------------------
+
+
+def test_a_snapshot_id_from_an_earlier_run_names_nothing(
+    rig: WorkbenchRig, client: TestClient
+) -> None:
+    ready_to_act(rig)
+    message = tool_error(client, "act", **act("20261217-090000-old0/0"))
+    assert "unknown or expired" in message
+    assert actions(rig) == []
+    assert rig.decisions.records == []
+
+
+@pytest.mark.parametrize("value", [False, True, 0])
+def test_ids_are_not_coerced_from_other_json_types(
+    rig: WorkbenchRig, client: TestClient, value: object
+) -> None:
+    ready_to_act(rig)
+    tool_error(client, "act", **act(value))  # type: ignore[arg-type]
+    rig.workbench.get_state()
+    base = {"kind": "wait", "snapshot_id": f"{RUN_ID}/1", "decision": "d", "reason": "r"}
+    tool_error(client, "record_decision", **base, frames=[True])
+    assert actions(rig) == []
+    assert rig.decisions.records == []
+
+
+def test_a_lease_replaced_while_the_record_is_written_does_not_carry_the_input(
+    rig: WorkbenchRig, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot_id = ready_to_act(rig)
+    append = rig.decisions.append
+
+    def slow_write(record: DecisionRecord) -> None:
+        rig.workbench.release_input()  # another tool call, while the record is being written
+        rig.workbench.acquire_input()
+        append(record)
+
+    monkeypatch.setattr(rig.decisions, "append", slow_write)
+    result = tool(client, "act", **act(snapshot_id))
+    assert (result["outcome"], result["reason"]) == ("rejected", "no_lease")
+    assert rig.input.batches == []
+
+
+def test_a_cut_off_last_line_stops_further_records(rig: WorkbenchRig, tmp_path: Path) -> None:
+    rig.see_game()
+    snapshot = rig.workbench.get_state().snapshot
+    rig.workbench.record_decision(DecisionKind.WAIT, snapshot.snapshot_id, "wait", "testing")
+    (record,) = rig.decisions.records
+    log = DecisionLog(tmp_path)
+    path = log.path_for(datetime.date.today())
+    path.write_bytes(b'{"record_type": "decis')  # a write that stopped half-way
+    with pytest.raises(OSError, match="incomplete line"):
+        log.append(record)
+    assert path.read_bytes() == b'{"record_type": "decis'
+
+
+def test_an_oversized_image_is_left_out_with_a_note(
+    rig: WorkbenchRig, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("agl_workbench.mcp_tools.MAX_IMAGE_BYTES", 10)
+    rig.see_game()
+    result = call(client, "get_state", include_image=True)
+    assert [c["type"] for c in result["content"]] == ["text", "text"]
+    assert "too large" in result["content"][1]["text"]
 
 
 def test_record_decision_takes_no_input_kind_and_no_unknown_snapshot(
@@ -284,7 +371,7 @@ def test_record_decision_takes_no_input_kind_and_no_unknown_snapshot(
     base = {"snapshot_id": snapshot_id, "decision": "d", "reason": "r"}
     tool_error(client, "record_decision", kind="input", **base)
     assert "unknown or expired" in tool_error(
-        client, "record_decision", kind="wait", **(base | {"snapshot_id": 99})
+        client, "record_decision", kind="wait", **(base | {"snapshot_id": f"{RUN_ID}/99"})
     )
     rig.decisions.fail = True
     assert "cannot be written" in tool_error(client, "record_decision", kind="wait", **base)
