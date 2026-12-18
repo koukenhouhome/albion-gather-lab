@@ -54,7 +54,7 @@ uv run python -m agl_workbench
 
 - `snapshot_id`、`run_id`、`ts`、`tree_version`（状态树定义的版本号，定义改变时加一）。快照编号是字符串 `<run_id>/<n>`（例如 `20261218-153012-a3f9/3`），所以工作台重启以后，上一次运行的快照编号不会指到新运行里的快照。
 - `frame`：判定用的帧（`frame_id`）。这一帧被固定下来，和 `screenshot` 共用 8 帧的名额。窗口层判成 `no_window`（没有客户端窗口，可能在启动器，也可能什么都没开）或 `minimized` 时没有画面，`frame` 为空，快照只有探测结果。
-- `path`：从窗口层往下每层的结果。`state` 是这一层判定的状态，`confidence` 是它的置信度；`matched` 是这一层成立的状态，一个都没有或不止一个时 `state` 为空，表示这一层“未知”，树停在这里。第一版只有窗口层（`no_window`、`minimized`、`visible`）；客户端层以下的检测要素随 #45 的实地观察追加。
+- `path`：从窗口层往下每层的结果。`state` 是这一层判定的状态，`confidence` 是它的置信度；`matched` 是这一层成立的状态，一个都没有或不止一个时 `state` 为空，表示这一层“未知”，树停在这里。层次和状态：窗口层 `window`（`no_window`、`minimized`、`visible`），客户端层 `client`（`login`、`character_select`、`loading`、`in_game`），游戏内层 `game`（`operable`、`gathering`、`occluded`、`engaged`）；含义和检测要素见 ADR 0012 第 1 条和 `agl_agent.state.screen`（Issue #45）。
 - `elements`：每个检测要素的值、置信度、是否达到门槛、来源（检测器、版本、帧）。
 - `observations`：画面里可以同时有多个的东西（例如锡矿节点），第一版为空。
 

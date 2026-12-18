@@ -3,18 +3,16 @@
 The window layer answers "is the game client there, and can it be seen?" from the process and
 window probe alone, with no picture: the launcher and the desktop cannot be captured (the workbench
 only knows `Albion-Online.exe`), so these states are judged by probing and covered by unit tests.
-The layers below `visible` (client, in game) judge the picture; their elements come with the field
-observations of Issue #45.
+The layers below `visible` (client, game) judge the picture: `agl_agent.state.screen`.
 """
 
-from dataclasses import dataclass
 from typing import Final
 
 from pydantic import JsonValue
 
+from agl_agent.state.scene import Scene
+from agl_agent.state.screen import client_layer
 from agl_agent.state.tree import Element, Layer, Measurement, State, StateTree
-from agl_io.capture import Frame
-from agl_io.window import GameProbe
 
 WINDOW_LAYER: Final = "window"
 NO_WINDOW: Final = "no_window"
@@ -24,15 +22,6 @@ VISIBLE: Final = "visible"
 
 _PROBE: Final = "window_probe"
 _PROBE_VERSION: Final = "1"
-
-
-@dataclass(frozen=True, slots=True)
-class Scene:
-    """Everything the game's tree looks at in one go: the window probe and the newest frame."""
-
-    probe: GameProbe
-    frame: Frame | None
-    """None when capture has no picture, e.g. while the window is minimized."""
 
 
 def _no_window(scene: Scene) -> Measurement:
@@ -104,12 +93,14 @@ WINDOW: Final = Layer[Scene](
                     uses_frame=False,
                 ),
             ),
+            below=client_layer(),
         ),
     ),
 )
 
-GAME_TREE: Final = StateTree[Scene](version=1, root=WINDOW)
-"""Version history: 1 (Issue #44) the window layer only."""
+GAME_TREE: Final = StateTree[Scene](version=2, root=WINDOW)
+"""Version history: 1 (Issue #44) the window layer only; 2 (Issue #45) the client and game
+layers below `visible` (`agl_agent.state.screen`)."""
 
 
 def has_picture(path_states: tuple[str, ...]) -> bool:

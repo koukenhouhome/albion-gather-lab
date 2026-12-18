@@ -4,6 +4,19 @@ The workbench imports this package (and only this one) from `agl_agent` to run t
 own frames (ADR 0002, decision 3, revised 2026-12-18).
 """
 
+from agl_agent.state.scene import Scene
+from agl_agent.state.screen import (
+    CHARACTER_SELECT,
+    CLIENT_LAYER,
+    ENGAGED,
+    GAME_LAYER,
+    GATHERING,
+    IN_GAME,
+    LOADING,
+    LOGIN,
+    OCCLUDED,
+    OPERABLE,
+)
 from agl_agent.state.tree import (
     Classification,
     ConfidenceRule,
@@ -19,14 +32,23 @@ from agl_agent.state.window import (
     NO_WINDOW,
     VISIBLE,
     WINDOW_LAYER,
-    Scene,
     has_picture,
 )
 
 __all__ = [
+    "CHARACTER_SELECT",
+    "CLIENT_LAYER",
+    "ENGAGED",
+    "GAME_LAYER",
     "GAME_TREE",
+    "GATHERING",
+    "IN_GAME",
+    "LOADING",
+    "LOGIN",
     "MINIMIZED",
     "NO_WINDOW",
+    "OCCLUDED",
+    "OPERABLE",
     "VISIBLE",
     "WINDOW_LAYER",
     "Classification",

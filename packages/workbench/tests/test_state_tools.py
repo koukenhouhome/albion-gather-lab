@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from agl_agent.state import GAME_TREE
 from agl_contracts import (
     AuditKind,
     DecisionKind,
@@ -80,7 +81,7 @@ def test_get_state_returns_the_snapshot_and_pins_its_frame(
     assert snapshot.states == ("visible",)
     assert (snapshot.run_id, snapshot.tree_version, snapshot.snapshot_id) == (
         RUN_ID,
-        1,
+        GAME_TREE.version,
         f"{RUN_ID}/0",
     )
     assert snapshot.frame is not None
