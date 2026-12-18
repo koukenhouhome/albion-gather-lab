@@ -3,6 +3,7 @@
 - 状态：已接受
 - 日期：2026-12-10
 - 修订：2026-12-18，Issue #9，第 4 条的路径规则直接改成 ADR 0008 的写法
+- 修订：2026-12-18，Issue #34，第 3 条的依赖方向改为允许 `workbench` 导入 `agent` 公开的感知接口（ADR 0012 第 9 条）
 - 关联：Issue #1
 
 ## 背景
@@ -25,7 +26,7 @@
    - `packages/io`：截屏和输入执行层，agent 和工作台共用；
    - `packages/agent`：感知、跟踪、状态估计、策略；
    - `packages/workbench`：开发用的手眼平台，包括本机服务、MCP 工具、网页、滚动录像。
-   - 依赖方向：`agent` 和 `workbench` 都依赖 `io` 和 `contracts`。`agent` 不依赖 `workbench`。`workbench` 通过进程和文件与 agent 交互，不导入 agent 的内部模块。
+   - 依赖方向：从上到下是 `workbench` → `agent` → `io` → `contracts`，只能上层导入下层。`agent` 不依赖 `workbench`。`workbench` 只导入 `agent` 公开的感知接口（状态树），用来给 Claude 提供 `get_state`，不导入 agent 的内部模块（ADR 0012 第 9 条）。理由：开发工具依赖产品代码、反过来不行是业界常规做法；工作台用自己的帧跑状态树，帧编号和输入工具的依据帧天然一致。
 4. **公开仓库的内容规则**：
    - 不提交模型权重、数据集和录像（ADR 0006）。
    - 游戏截图可以直接贴进 Issue 和 PR，不需要遮挡或其他隐私处理（用户 2026-12-10 决定）。

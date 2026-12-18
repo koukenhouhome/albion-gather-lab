@@ -1,6 +1,6 @@
 # albion-gather-lab：给 Claude Code 的项目说明
 
-只通过屏幕画面感知的 Albion Online 采集 agent，个人学习研究项目。Claude 是开发伙伴：用工作台提供的手和眼（截屏、输入、录像）帮助开发和调试 agent；开发期还会读画面状态树、替 agent 做决策，agent 最终运行时不依赖 Claude（ADR 0001、0004）。
+只通过屏幕画面感知的 Albion Online 采集 agent，个人学习研究项目。Claude 是开发伙伴：用工作台提供的手和眼（截屏、输入、录像）帮助开发和调试 agent；开发期还会读画面状态树、替 agent 做决策，agent 最终运行时不依赖 Claude（ADR 0001、0004、0012）。
 
 项目和架构决定以 `docs/adr/` 为准（索引和“尚未决定”清单见 `docs/adr/README.md`）。做相关改动前先读对应的 ADR。重建初期（`v0.1` 之前）决定变了就直接改原来的 ADR，并在状态行下加一行“修订”（`docs/adr/README.md`）。
 
