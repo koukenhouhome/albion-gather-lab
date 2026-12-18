@@ -200,8 +200,10 @@ class Workbench:
 
         The frame is pinned like a screenshot's. Only a visible window gives the snapshot a frame;
         otherwise it holds the probe results alone and cannot be the basis of input."""
-        frame = self._eyes.latest()
+        # Probe first: a window minimized after the probe still yields no picture for the tree,
+        # and one restored after it is judged on the next call.
         probe = self._eyes.probe()
+        frame = self._eyes.latest()
         ref = None if frame is None else frame.meta.ref
         result = GAME_TREE.classify(Scene(probe=probe, frame=frame), ref)
         used = frame if frame is not None and has_picture(result.states) else None

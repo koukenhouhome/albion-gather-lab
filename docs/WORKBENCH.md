@@ -58,7 +58,7 @@ uv run python -m agl_workbench
 - `elements`：每个检测要素的值、置信度、是否达到门槛、来源（检测器、版本、帧）。
 - `observations`：画面里可以同时有多个的东西（例如锡矿节点），第一版为空。
 
-工作台保留最近 8 个快照，`act`、`act_sequence` 和 `record_decision` 只能引用这 8 个。
+工作台保留最近 8 个快照，`act`、`act_sequence` 和 `record_decision` 只能引用这 8 个。快照的帧和 `screenshot` 共用 8 帧的固定名额（ADR 0012 第 5 条）：`get_state` 之后连续截了 8 张以上的图，快照的帧会被挤出去，这时 `act` 会被以 `frame_unknown` 拒绝，重新 `get_state` 即可。
 
 ### 输入工具怎么用
 
