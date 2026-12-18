@@ -13,10 +13,18 @@ dependencies = ["agl-contracts", "agl-io", "agl-agent", "agl-workbench"]
 
 [dependency-groups]
 dev = ["import-linter>=2.17", "pytest>=9.2", "ruff>=0.17.6"]
+# Detection model evaluation (Issue #33): Ultralytics is AGPL-3.0 (license review in the Issue), so
+# it stays in this optional group, which CI and `uv sync` do not install. Pinned to the version
+# that trained V2 so its validation metrics can be compared one to one.
+# Run with: uv run --group detect python -m agl_agent.baseline_eval
+detect = ["torch==2.15.0", "torchvision==0.29.2", "ultralytics==8.4.163"]
 
 [tool.uv]
 package = false
 required-version = ">=0.13.7"
+# The lock is resolved only for the platforms we run on: Windows (the game) and Linux (CI). The
+# CUDA builds of torch (ADR 0009) have no macOS wheels.
+environments = ["sys_platform == 'win32'", "sys_platform == 'linux'"]
 
 [tool.uv.workspace]
 members = ["packages/*"]
@@ -27,6 +35,15 @@ agl-contracts = { workspace = true }
 agl-io = { workspace = true }
 agl-agent = { workspace = true }
 agl-workbench = { workspace = true }
+# ADR 0009, decision 2: the torch family comes only from the PyTorch CUDA 13 index; everything
+# else from PyPI.
+torch = { index = "pytorch-cu132" }
+torchvision = { index = "pytorch-cu132" }
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
 
 [tool.ruff]
 line-length = 100
