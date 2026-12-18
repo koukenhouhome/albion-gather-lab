@@ -1,4 +1,5 @@
-"""The MCP tools Claude sees: look, take a screenshot, stop (Issue #7), and act (Issue #27).
+"""The MCP tools Claude sees: look, take a screenshot, stop (Issue #7), act (Issue #27), read the
+state and record decisions (Issue #44).
 
 The input tools only build requests for `Workbench.act`, which hands them to the input layer's
 `InputController`; nothing here sends input or calls Win32 (ADR 0004).
@@ -7,27 +8,28 @@ Adding a tool here changes what Claude can do. `tests/test_stop_boundary.py` lis
 name and calls each one, so a new tool has to be added there on purpose.
 """
 
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp_types import CallToolResult, TextContent, ToolAnnotations
+from mcp_types import CallToolResult, ContentBlock, TextContent, ToolAnnotations
 from pydantic import Field, ValidationError
 
-from agl_contracts import Action, Actor
+from agl_contracts import MAX_DECISION_CHARS, MAX_REASON_CHARS, Action, Actor, DecisionKind
 from agl_io.input import MAX_LEASE_S, LeaseDeniedError
 from agl_workbench.hands import (
     DEFAULT_OBSERVE_MS,
     MAX_OBSERVE_MS,
     ActionArg,
     ActResult,
+    DecisionReceipt,
     StepsArg,
     hint_for,
     to_sequence,
     to_step_action,
 )
-from agl_workbench.screenshot import ImageFormat, Region, ScreenshotError
-from agl_workbench.service import Workbench
+from agl_workbench.screenshot import MAX_IMAGE_BYTES, ImageFormat, Region, ScreenshotError, encode
+from agl_workbench.service import DecisionError, Workbench
 from agl_workbench.status import InputStatus, WorkbenchStatus
 
 SERVER_NAME: Final = "workbench"
@@ -37,19 +39,48 @@ _INSTRUCTIONS: Final = (
     "Coordinates are client-area pixels: (0, 0) is the top-left of the game picture. A whole "
     "screenshot's pixels are client pixels; for a screenshot of a region, add region.x and "
     "region.y to the image's pixel coordinates. Prefer a small screenshot region over the whole "
-    "frame: it is sharper and cheaper. To act: take a screenshot, call acquire_input, then act or"
-    " act_sequence with based_on_frame set to the screenshot's frame_id; give the lease back with"
-    " release_input when done. Every safety check is enforced by the input layer; a refusal comes"
-    " back as outcome 'rejected' with a reason and a hint. If the user's own input or the "
-    "emergency stop took the lease away, stop and ask the user before acquiring it again."
+    "frame: it is sharper and cheaper. To act: call get_state (it pins the frame it judged), call "
+    "acquire_input, then act or act_sequence with snapshot_id set to the snapshot's id and a "
+    "decision and reason; the snapshot's frame is the frame the input is based on. Record "
+    "decisions that send no input (wait, node_done, hand_back, give_up) with record_decision. "
+    "Give the lease back with release_input when done. Every safety check is enforced by the "
+    "input layer; a refusal comes back as outcome 'rejected' with a reason and a hint. If the "
+    "user's own input or the emergency stop took the lease away, stop and ask the user before "
+    "acquiring it again."
 )
 
-type FrameId = Annotated[
-    int,
+type SnapshotId = Annotated[
+    str,
     Field(
-        ge=0,
-        description="frame_id of the screenshot this decision is based on. Pixels around every "
-        "point where a button goes down must not have changed since.",
+        min_length=1,
+        strict=True,
+        description="snapshot_id from get_state (e.g. '20261218-153012-a3f9/3') that this "
+        "decision is based on. Its frame is "
+        "the frame the input is based on: pixels around every point where a button goes down "
+        "must not have changed since.",
+    ),
+]
+type DecisionText = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_DECISION_CHARS,
+        description="The decision as a short label, e.g. 'click the tin ore node'.",
+    ),
+]
+type ReasonText = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_REASON_CHARS,
+        description="Why, in one to three sentences, from what the snapshot (and picture) shows.",
+    ),
+]
+type ExpectText = Annotated[
+    str | None,
+    Field(
+        max_length=MAX_REASON_CHARS,
+        description="Optional: what should be seen afterwards, e.g. 'the gathering bar appears'.",
     ),
 ]
 type ObserveMs = Annotated[
@@ -100,6 +131,73 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         details = TextContent(type="text", text=shot.info.model_dump_json())
         return CallToolResult(content=[image, details])
 
+    def get_state(
+        include_image: Annotated[
+            bool,
+            Field(description="Also return the snapshot's frame as a JPEG (the same frame)."),
+        ] = False,
+    ) -> CallToolResult:
+        """Where the game is, from the screen-state tree: the path of states from the window
+        layer down (a layer is unknown when none or several of its states hold), each detection
+        element's value, confidence and source, and the frame it judged, which is pinned.
+
+        Base act and act_sequence on its snapshot_id. A snapshot without a frame (no window,
+        minimized) holds probe results only and cannot be the basis of input."""
+        view = workbench.get_state()
+        content: list[ContentBlock] = [
+            TextContent(type="text", text=view.snapshot.model_dump_json())
+        ]
+        if include_image and view.frame is not None:
+            data = encode(view.frame.pixels, "jpeg")
+            if len(data) > MAX_IMAGE_BYTES:
+                content.append(
+                    TextContent(
+                        type="text",
+                        text=f"image left out: the jpeg is too large ({len(data) / 1e6:.1f} MB); "
+                        "use screenshot with a region",
+                    )
+                )
+            else:
+                content.insert(0, Image(data=data, format="jpeg").to_image_content())
+        return CallToolResult(
+            content=content, structured_content=view.snapshot.model_dump(mode="json")
+        )
+
+    def record_decision(
+        kind: Annotated[
+            Literal["wait", "node_done", "hand_back", "give_up"],
+            Field(
+                description="wait: nothing to do yet; node_done: the resource node is used up; "
+                "hand_back: give control back to the user; give_up: abandon this target."
+            ),
+        ],
+        snapshot_id: SnapshotId,
+        decision: DecisionText,
+        reason: ReasonText,
+        frames: Annotated[
+            list[Annotated[int, Field(ge=0, strict=True)]],
+            Field(
+                description="frame_ids the decision was judged from; node_done needs at least "
+                "one (e.g. the frames before and after the node disappeared)."
+            ),
+        ] = [],  # noqa: B006 - the server copies arguments; never mutated
+        expect: ExpectText = None,
+    ) -> DecisionReceipt:
+        """Record a decision that sends no input, with its snapshot and reason (ADR 0012).
+
+        Input decisions are recorded by act and act_sequence themselves."""
+        try:
+            return workbench.record_decision(
+                DecisionKind(kind),
+                snapshot_id,
+                decision,
+                reason,
+                frames=tuple(frames),
+                expect=expect,
+            )
+        except DecisionError as error:
+            raise ToolError(str(error)) from error
+
     def emergency_stop(
         reason: Annotated[str, Field(description="Why, in a few words; goes to the audit log.")],
     ) -> InputStatus:
@@ -143,15 +241,18 @@ def build_mcp(workbench: Workbench) -> MCPServer:
                 "are a name (key: 'w', 'space', 'f1', 'shift', ...) or a scan_code."
             ),
         ],
-        based_on_frame: FrameId,
+        snapshot_id: SnapshotId,
+        decision: DecisionText,
+        reason: ReasonText,
+        expect: ExpectText = None,
         observe_after_ms: ObserveMs = DEFAULT_OBSERVE_MS,
     ) -> ActResult:
         """Do one input action in the game, then report frames before and after and where the
-        picture changed.
+        picture changed. The decision and reason are recorded first, with the snapshot.
 
         Needs the input lease (acquire_input). The result's outcome says whether it ran; a
         refusal has a reason and a hint, and nothing was sent."""
-        return workbench.act(to_step_action(action), based_on_frame, observe_after_ms)
+        return _act(to_step_action(action), snapshot_id, decision, reason, expect, observe_after_ms)
 
     def act_sequence(
         steps: Annotated[
@@ -163,26 +264,51 @@ def build_mcp(workbench: Workbench) -> MCPServer:
                 "it stops early.",
             ),
         ],
-        based_on_frame: FrameId,
+        snapshot_id: SnapshotId,
+        decision: DecisionText,
+        reason: ReasonText,
+        expect: ExpectText = None,
         observe_after_ms: ObserveMs = DEFAULT_OBSERVE_MS,
     ) -> ActResult:
         """Do a timed sequence of input actions, e.g. hold w from 0 ms and release it at 800 ms;
         then report as act does.
 
-        The picture around every click is checked against based_on_frame once, before the first
-        step; a later step is not checked again, while stop, lease, user input, foreground and
+        The picture around every click is checked against the snapshot's frame once, before the
+        first step; a later step is not checked again, while stop, lease, user input, foreground and
         client area are checked before every step. When an earlier step may change what a later
-        click hits, use separate act calls with a new screenshot in between."""
+        click hits, use separate act calls with get_state in between."""
         try:
             sequence: Action = to_sequence(steps)
         except ValidationError as error:
             raise ToolError(f"invalid sequence: {error}") from error
-        return workbench.act(sequence, based_on_frame, observe_after_ms)
+        return _act(sequence, snapshot_id, decision, reason, expect, observe_after_ms)
+
+    def _act(
+        action: Action,
+        snapshot_id: str,
+        decision: str,
+        reason: str,
+        expect: str | None,
+        observe_after_ms: int,
+    ) -> ActResult:
+        try:
+            return workbench.act(action, snapshot_id, decision, reason, observe_after_ms, expect)
+        except DecisionError as error:
+            raise ToolError(str(error)) from error
 
     server = MCPServer(name=SERVER_NAME, instructions=_INSTRUCTIONS, log_level="WARNING")
     server.add_tool(
         get_status, annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False)
     )
+    # Not read-only: get_state pins a frame and keeps a snapshot; record_decision writes a file.
+    recording = ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    )
+    for tool in (get_state, record_decision):
+        server.add_tool(tool, annotations=recording)
     server.add_tool(
         screenshot,  # not read-only: it can save a file
         annotations=ToolAnnotations(

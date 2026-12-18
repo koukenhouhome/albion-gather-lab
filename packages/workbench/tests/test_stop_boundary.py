@@ -12,18 +12,21 @@ from fastapi.testclient import TestClient
 from starlette.routing import Mount, Route
 
 from agl_contracts import Actor, AuditKind, AuditOutcome
-from agl_workbench.testing import WorkbenchRig, call_mcp
+from agl_workbench.testing import RUN_ID, WorkbenchRig, call_mcp
 from agl_workbench.web import create_routes
 
 _PAUSE_TAP = {"action_type": "key_tap", "scan_code": 0x45}  # the stop key itself
+_DECIDED = {"snapshot_id": f"{RUN_ID}/0", "decision": "clear the stop", "reason": "try every way"}
 TOOL_CALLS: dict[str, dict[str, Any]] = {
     "get_status": {},
+    "get_state": {"include_image": True},  # first: the calls below name its snapshot 0
     "screenshot": {"save_as": "boundary"},
     "emergency_stop": {"reason": "clear"},
     "acquire_input": {"duration_s": 300},
     "release_input": {},
-    "act": {"action": _PAUSE_TAP, "based_on_frame": 0},
-    "act_sequence": {"steps": [{"at_ms": 0, "action": _PAUSE_TAP}], "based_on_frame": 0},
+    "act": {"action": _PAUSE_TAP, **_DECIDED},
+    "act_sequence": {"steps": [{"at_ms": 0, "action": _PAUSE_TAP}], **_DECIDED},
+    "record_decision": {"kind": "hand_back", **_DECIDED},
 }
 REFUSED_WHILE_STOPPED = {"acquire_input"}
 """Tools that answer with an error while the stop is on; the others answer normally."""

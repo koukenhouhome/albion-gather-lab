@@ -85,9 +85,9 @@ testpaths = ["packages", "tests"]
 addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
 xfail_strict = true
 
-# Dependency direction (ADR 0002): a package may import the layers below it, never above it, and
-# agent and workbench (same layer, `|`) never import each other. workbench talks to the agent
-# through processes and files, not imports.
+# Dependency direction (ADR 0002, decision 3, revised 2026-12-18; Issue #44): a package may import
+# the layers below it, never above it. The workbench is a development tool on top of the product
+# code: it runs the agent's state tree on its own frames, and the agent never imports it.
 [tool.importlinter]
 root_packages = ["agl_contracts", "agl_io", "agl_agent", "agl_workbench"]
 include_external_packages = true
@@ -95,7 +95,15 @@ include_external_packages = true
 [[tool.importlinter.contracts]]
 name = "ADR 0002 dependency direction"
 type = "layers"
-layers = ["agl_workbench | agl_agent", "agl_io", "agl_contracts"]
+layers = ["agl_workbench", "agl_agent", "agl_io", "agl_contracts"]
+
+# ADR 0012, decision 9: the workbench imports only the agent's public perception interface
+# (`agl_agent.state`), not its evaluation tools or, later, its policy.
+[[tool.importlinter.contracts]]
+name = "ADR 0012 workbench uses only the agent's perception interface"
+type = "forbidden"
+source_modules = ["agl_workbench"]
+forbidden_modules = ["agl_agent.baseline_eval"]
 
 # ADR 0002: contracts depends only on basic libraries such as Pydantic. Heavy runtime libraries
 # (capture, vision, inference) belong in io or agent.

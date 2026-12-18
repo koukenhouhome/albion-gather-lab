@@ -4,6 +4,7 @@ version = "0.0.0"
 description = "Development hands-and-eyes platform: local service, MCP tools, web UI, rolling recording."
 requires-python = ">=3.14,<3.15"
 dependencies = [
+    "agl-agent",
     "agl-contracts",
     "agl-io",
     "fastapi>=0.168.1",

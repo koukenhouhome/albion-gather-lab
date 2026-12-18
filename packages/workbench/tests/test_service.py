@@ -231,6 +231,8 @@ def test_each_workbench_tool_is_allowed_by_name() -> None:
     allowed = {rule for rule in settings["permissions"]["allow"] if "workbench" in rule}
     assert allowed == {
         "mcp__workbench__get_status",
+        "mcp__workbench__get_state",
+        "mcp__workbench__record_decision",
         "mcp__workbench__screenshot",
         "mcp__workbench__emergency_stop",
         "mcp__workbench__acquire_input",

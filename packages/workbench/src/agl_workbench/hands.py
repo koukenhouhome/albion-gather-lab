@@ -28,6 +28,7 @@ from agl_contracts import (
     MAX_SEQUENCE_STEPS,
     ActionSequence,
     AuditOutcome,
+    DecisionKind,
     Key,
     KeyChord,
     KeyDown,
@@ -207,13 +208,13 @@ _HINTS: Final[dict[str, str]] = {
     Reason.GAME_MINIMIZED: "Ask the user to restore the game window.",
     Reason.OUTSIDE_CLIENT_AREA: "Points are client-area pixels: (0, 0) is the top-left of the "
     "game picture; check get_status for its size.",
-    Reason.FRAME_UNKNOWN: "based_on_frame must be the frame_id of a recent screenshot; take a "
-    "new one and decide again.",
-    Reason.FRAME_STALE: "Take a new screenshot and decide again.",
+    Reason.FRAME_UNKNOWN: "The snapshot's frame is no longer kept (newer screenshots or snapshots"
+    " pushed it out, or the game window changed); call get_state and decide again.",
+    Reason.FRAME_STALE: "Call get_state and decide again.",
     Reason.NO_FRESH_FRAME: "Capture has no fresh frame; check get_status.",
-    Reason.FRAME_SIZE_CHANGED: "The game window changed size; take a new screenshot.",
-    Reason.TARGET_CHANGED: "The picture at the target changed since that frame; take a new "
-    "screenshot and decide again.",
+    Reason.FRAME_SIZE_CHANGED: "The game window changed size; call get_state again.",
+    Reason.TARGET_CHANGED: "The picture at the target changed since that frame; call get_state "
+    "and decide again.",
     Reason.RATE_LIMITED: "Too many actions: wait a second or two. A sequence costs one token per "
     "step and at most 20 are available, so split a longer one into several calls.",
     Reason.HARD_RATE_LIMIT: "More than 30 actions in one second; spread the steps out.",
@@ -240,8 +241,11 @@ class ActResult(_Model):
     hint: str | None
     """What to do about the refusal."""
     intent_id: str
-    """The id of this request in the audit log."""
+    """The id of this request in the audit log, and of its decision record."""
+    decision_id: str
+    snapshot_id: str
     based_on_frame: int
+    """The snapshot's frame, which the input layer compared the picture against."""
     steps_done: int
     before_frame: int | None
     """The newest frame when the call arrived; changes are counted from it."""
@@ -252,3 +256,12 @@ class ActResult(_Model):
     change_note: str | None
     """Why there is no change summary."""
     input: InputStatus
+
+
+class DecisionReceipt(_Model):
+    """A decision without input, as recorded."""
+
+    decision_id: str
+    kind: DecisionKind
+    snapshot_id: str
+    run_id: str

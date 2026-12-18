@@ -13,12 +13,20 @@ from agl_contracts._model import ContractModel, Identifier, NonNegativeInt
 from agl_contracts.clock import Timestamp
 from agl_contracts.coords import ClientGeometry, ClientPoint, CoordinateSpace
 
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 """Bump when a record changes incompatibly; readers reject versions they do not know.
+
+Writers always write the newest version. A record type whose shape did not change in a bump still
+reads the earlier versions it is identical to (`CompatibleVersion`), so older files stay readable.
 
 History: 1 (Issue #4) first version; 2 (Issue #5) `FrameMeta` declares its coordinate space and
 carries the client-area geometry instead of a bare width and height; 3 (Issue #6) the full set of
-input actions, timed sequences and the input audit record."""
+input actions, timed sequences and the input audit record; 4 (Issue #44) the state snapshot and
+the decision record (`agl_contracts.state`); frames, events, intents and audit records are
+unchanged and still read version 3."""
+
+type CompatibleVersion = Literal[3, 4]
+"""The versions a record type unchanged since version 3 reads."""
 
 
 class FrameRef(ContractModel):
@@ -37,7 +45,7 @@ class FrameMeta(ContractModel):
     """
 
     record_type: Literal["frame"] = "frame"
-    schema_version: Literal[3] = SCHEMA_VERSION
+    schema_version: CompatibleVersion = SCHEMA_VERSION
     frame_id: NonNegativeInt
     """Increases by at least one per captured frame within a session; gaps mean dropped frames."""
     ts: Timestamp
@@ -69,7 +77,7 @@ class Event(ContractModel):
     """Something that happened, for the event stream and the recordings (ADR 0005)."""
 
     record_type: Literal["event"] = "event"
-    schema_version: Literal[3] = SCHEMA_VERSION
+    schema_version: CompatibleVersion = SCHEMA_VERSION
     event_id: Identifier
     ts: Timestamp
     kind: Identifier
@@ -285,7 +293,7 @@ class ActionIntent(ContractModel):
     """A typed request to act. Policies and Claude emit intents; only agl_io executes them."""
 
     record_type: Literal["action_intent"] = "action_intent"
-    schema_version: Literal[3] = SCHEMA_VERSION
+    schema_version: CompatibleVersion = SCHEMA_VERSION
     intent_id: Identifier
     ts: Timestamp
     """When the intent was issued."""
@@ -337,7 +345,7 @@ class InputAudit(ContractModel):
     """One line of the append-only input audit log (ADR 0004, Issue #6 criterion 6)."""
 
     record_type: Literal["input_audit"] = "input_audit"
-    schema_version: Literal[3] = SCHEMA_VERSION
+    schema_version: CompatibleVersion = SCHEMA_VERSION
     audit_id: Identifier
     ts: Timestamp
     kind: AuditKind
@@ -355,9 +363,3 @@ class InputAudit(ContractModel):
     """Machine-readable cause of a rejection, abort, denial or release, e.g. "rate_limited"."""
     detail: str = ""
     """Human-readable explanation."""
-
-
-type Record = Annotated[
-    FrameMeta | Event | ActionIntent | InputAudit, Field(discriminator="record_type")
-]
-"""Any record that can appear in a JSONL file."""

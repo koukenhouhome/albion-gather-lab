@@ -44,6 +44,10 @@ class WorkbenchConfig:
         return self.data_root / "audit"
 
     @property
+    def decisions_dir(self) -> Path:
+        return self.data_root / "decisions"
+
+    @property
     def hosts(self) -> tuple[str, ...]:
         """The `Host` values a local client sends; anything else is DNS rebinding."""
         return (f"{HOST}:{self.port}", f"localhost:{self.port}")
