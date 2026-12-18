@@ -60,18 +60,26 @@ def hash_file(path: Path) -> TreeEntry:
     return TreeEntry(path.name, size, digest.hexdigest())
 
 
+def _raise(error: OSError) -> None:
+    raise error
+
+
 def scan_tree(directory: Path, ignore: Iterable[str] = ()) -> list[TreeEntry]:
-    """Every file under `directory` (relative paths, forward slashes), minus ignored ones."""
+    """Every file under `directory` (relative paths, forward slashes), minus ignored ones.
+
+    Raises `OSError` when part of the tree cannot be read: `Path.rglob` would silently skip an
+    unreadable directory and make an incomplete scan look complete.
+    """
     patterns = tuple(ignore)
     entries: list[TreeEntry] = []
-    for path in directory.rglob("*"):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(directory).as_posix()
-        if any(fnmatch.fnmatchcase(relative, pattern) for pattern in patterns):
-            continue
-        entry = hash_file(path)
-        entries.append(TreeEntry(relative, entry.size, entry.sha256))
+    for folder, _, names in directory.walk(on_error=_raise):
+        for name in names:
+            path = folder / name
+            relative = path.relative_to(directory).as_posix()
+            if any(fnmatch.fnmatchcase(relative, pattern) for pattern in patterns):
+                continue
+            entry = hash_file(path)
+            entries.append(TreeEntry(relative, entry.size, entry.sha256))
     return sorted(entries)
 
 

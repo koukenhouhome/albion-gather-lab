@@ -22,6 +22,7 @@ from agl_contracts.assets.manifest import (
     ManifestError,
     format_listing,
     load_manifest,
+    parse_listing,
     repository_root,
     tree_hash,
 )
@@ -120,13 +121,24 @@ def _describe(args: argparse.Namespace) -> int:
     if not path.is_dir():
         print(f"error: {path} does not exist", file=sys.stderr)
         return EXIT_UNUSABLE
-    entries = scan_tree(path, args.ignore)
+    try:
+        entries = scan_tree(path, args.ignore)
+    except OSError as exc:
+        print(f"error: cannot read {exc.filename}: {exc.strerror}", file=sys.stderr)
+        return EXIT_UNUSABLE
+    listing = format_listing(entries)
+    try:
+        # The listing must survive the reader's rules, or verify could never use it.
+        parse_listing(listing, source=str(path))
+    except ManifestError as exc:
+        print(f"error: a file name cannot be registered: {exc}", file=sys.stderr)
+        return EXIT_UNUSABLE
     print(f"files = {len(entries)}")
     print(f"size = {sum(e.size for e in entries)}")
     print(f'sha256 = "{tree_hash(entries)}"')
     if args.list is not None:
         out: Path = args.list
-        out.write_bytes(format_listing(entries).encode("utf-8"))
+        out.write_bytes(listing.encode("utf-8"))
         print(f"file list written to {out}")
     return EXIT_OK
 

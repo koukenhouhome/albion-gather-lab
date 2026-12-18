@@ -3,6 +3,7 @@
 Builds a small data directory and repository in a temporary directory, so it needs no real assets.
 """
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -202,3 +203,29 @@ def test_unreadable_data_file_is_reported_as_such(
     monkeypatch.setattr(verify_module, "hash_file", locked)
     assert layout.cli("--id", "m") == EXIT_UNUSABLE
     assert "cannot read a file in the data directory" in capsys.readouterr().err
+
+
+def test_unreadable_directory_fails_the_scan(
+    layout: Layout, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    real_walk = Path.walk
+
+    def walk(
+        self: Path, top_down: bool = True, on_error: object = None, follow_symlinks: bool = False
+    ) -> Iterator[tuple[Path, list[str], list[str]]]:
+        assert callable(on_error)
+        on_error(PermissionError(13, "Access is denied", str(self / "images")))
+        return real_walk(self, top_down=top_down, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "walk", walk)
+    assert layout.cli("--id", "d") == EXIT_UNUSABLE
+    assert main(["describe", str(layout.dataset)]) == EXIT_UNUSABLE
+    assert "Access is denied" in capsys.readouterr().err
+
+
+def test_describe_refuses_names_the_listing_cannot_hold(
+    layout: Layout, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (layout.dataset / "~lock.txt").write_bytes(b"x")
+    assert main(["describe", str(layout.dataset)]) == EXIT_UNUSABLE
+    assert "cannot be registered" in capsys.readouterr().err

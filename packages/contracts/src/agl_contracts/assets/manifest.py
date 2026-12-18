@@ -23,7 +23,7 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, Field, ValidationError, model_validator
+from pydantic import AfterValidator, Field, ValidationError, field_validator, model_validator
 
 from agl_contracts._model import ContractModel, Identifier, NonNegativeInt
 
@@ -31,7 +31,8 @@ MANIFEST_SCHEMA_VERSION = 1
 # Where the manifest lives in the repository; the repository root is two levels above it.
 MANIFEST_PATH = PurePosixPath("assets/manifest.toml")
 DATA_ROOT_ENV = "AGL_DATA_ROOT"
-_SIZE = re.compile(r"[0-9]+")
+# Bounded so int() never meets Python's limit on digits; 20 digits exceed any real file size.
+_SIZE = re.compile(r"[0-9]{1,20}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -140,6 +141,14 @@ def _overlaps(a: str, b: str) -> bool:
 class Manifest(ContractModel):
     schema_version: Literal[1]
     assets: tuple[Asset, ...]
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def _schema_version_is_an_integer(cls, value: object) -> object:
+        # Literal validation alone accepts values equal to 1, such as true and 1.0.
+        if type(value) is not int:
+            raise ValueError("schema_version must be an integer")
+        return value
 
     @model_validator(mode="after")
     def _check_consistency(self) -> Self:

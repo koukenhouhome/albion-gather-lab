@@ -198,3 +198,14 @@ def test_paths_differing_only_in_case_overlap() -> None:
 def test_non_ascii_digits_are_rejected_in_listings() -> None:
     with pytest.raises(ManifestError):
         parse_listing(f"a\t²\t{SHA}\n")
+
+
+@pytest.mark.parametrize("value", ["true", "1.0"])
+def test_schema_version_must_be_an_integer(value: str) -> None:
+    with pytest.raises(ManifestError, match="integer"):
+        parse_manifest(f"schema_version = {value}\nassets = []\n")
+
+
+def test_huge_sizes_are_rejected_in_listings() -> None:
+    with pytest.raises(ManifestError):
+        parse_listing(f"a\t{'1' * 5000}\t{SHA}\n")
