@@ -72,8 +72,14 @@ def model_names(model: Any) -> dict[int, str]:
 
 
 def run_val(model: Any, data_yaml: Path, *, fp16: bool, device: str) -> ValResult:
-    """Ultralytics `val` on the dataset's val split; run files go to a temporary directory."""
+    """Ultralytics `val` on the dataset's val split; run files go to a temporary directory.
+
+    Ultralytics keeps parsed labels in `labels/val.cache` and trusts it when file sizes and
+    times match; the manifest does not cover that file (`ignore`), and a truncated one makes
+    `val` fail. It is deleted first, so the labels are always read from the verified files.
+    """
     names = model_names(model)
+    (data_yaml.parent / "labels" / "val.cache").unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="agl-val-") as runs:
         result: Any = model.val(
             data=str(data_yaml),

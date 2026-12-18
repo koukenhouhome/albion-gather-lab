@@ -117,6 +117,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         ultralytics = configure_ultralytics(config_dir)
     except DetectGroupMissingError as exc:
         return _error(str(exc))
+    except Exception as exc:  # e.g. the config dir is a file, or torch fails to load
+        return _error(f"cannot set up Ultralytics: {type(exc).__name__}: {exc}")
 
     try:
         return _evaluate(ultralytics, weights, dataset, fp16=not args.fp32, device=args.device)
@@ -141,7 +143,7 @@ def _evaluate(ultralytics: Any, weights: Path, dataset: Path, *, fp16: bool, dev
     print(format_audit(result, names))
     mismatches = audit_mismatches(result, names)
 
-    over = [r.name for r in rows if r.max_abs_delta > TOLERANCE]
+    over = [r.name for r in rows if not r.within(TOLERANCE)]
     print()
     if over:
         print(f"DIFFERS  metrics beyond {TOLERANCE} of the old report: {', '.join(over)}")

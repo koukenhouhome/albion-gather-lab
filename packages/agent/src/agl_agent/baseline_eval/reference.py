@@ -6,12 +6,15 @@ model card `docs/models/tin_ore_v2.md`.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 from agl_agent.baseline_eval.audit import AuditResult
 
 TOLERANCE = 0.01
+# Absorbs float error at the inclusive boundary: 0.658 - 0.648 is 0.010000000000000009.
+_EPSILON = 1e-9
 ALL = "all"
 
 
@@ -63,7 +66,17 @@ class MetricRow:
 
     @property
     def max_abs_delta(self) -> float:
+        """Largest absolute difference; infinite when any metric is NaN or infinite.
+
+        `max` would skip a NaN that is not first, so a broken metric could otherwise pass.
+        """
+        if not all(math.isfinite(d) for d in self.deltas):
+            return math.inf
         return max(abs(d) for d in self.deltas)
+
+    def within(self, tolerance: float = TOLERANCE) -> bool:
+        """Every metric is finite and at most `tolerance` from the old report (inclusive)."""
+        return self.max_abs_delta <= tolerance + _EPSILON
 
 
 def compare_metrics(
@@ -106,6 +119,6 @@ def format_metrics(rows: list[MetricRow], tolerance: float = TOLERANCE) -> str:
                 row.actual.as_tuple(), row.expected.as_tuple(), row.deltas, strict=True
             )
         )
-        flag = "" if row.max_abs_delta <= tolerance else "  > tolerance"
+        flag = "" if row.within(tolerance) else "  > tolerance"
         lines.append(f"{row.name:<24}{cells}{flag}")
     return "\n".join(lines)

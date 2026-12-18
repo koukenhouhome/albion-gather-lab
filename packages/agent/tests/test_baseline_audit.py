@@ -3,6 +3,7 @@
 These run in CI. The run against the real model is in test_baseline_eval_real.py.
 """
 
+import math
 from pathlib import Path
 
 import pytest
@@ -131,6 +132,23 @@ def test_metrics_beyond_tolerance_are_flagged() -> None:
     assert "> tolerance" in format_metrics(rows)
 
 
+def test_the_tolerance_is_inclusive_despite_float_error() -> None:
+    actual = dict(V2_VAL_METRICS)
+    actual[ALL] = BoxMetrics(0.953, 0.857, 0.855, 0.658)  # 0.658 - 0.648 = 0.010000000000000009
+    assert compare_metrics(actual)[-1].within()
+    actual[ALL] = BoxMetrics(0.953, 0.857, 0.855, 0.659)
+    assert not compare_metrics(actual)[-1].within()
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf])
+def test_a_non_finite_metric_never_passes(bad: float) -> None:
+    actual = dict(V2_VAL_METRICS)
+    actual[ALL] = BoxMetrics(0.953, 0.857, 0.855, bad)  # NaN last: plain max() would skip it
+    row = compare_metrics(actual)[-1]
+    assert not row.within()
+    assert "> tolerance" in format_metrics([row])
+
+
 def test_a_missing_class_is_an_error() -> None:
     with pytest.raises(KeyError, match="ore_t3_tin_after"):
         compare_metrics({k: v for k, v in V2_VAL_METRICS.items() if k != "ore_t3_tin_after"})
@@ -164,3 +182,32 @@ def test_command_without_a_data_root_exits_2(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_command_with_a_missing_data_root_exits_2(tmp_path: Path) -> None:
     assert main(["--data-root", str(tmp_path / "absent")]) == EXIT_UNUSABLE
+
+
+def test_ultralytics_setup_failure_exits_2(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import agl_agent.baseline_eval.__main__ as cli
+
+    class FakeReport:
+        ok = True
+        asset_id = "x"
+
+    class FakeAsset:
+        path = "x"
+
+    class FakeManifest:
+        def get(self, asset_id: str) -> FakeAsset:
+            return FakeAsset()
+
+    def broken_setup(config_dir: Path) -> object:
+        raise OSError("torch DLL failed to load")
+
+    def fake_load(path: Path) -> FakeManifest:
+        return FakeManifest()
+
+    def fake_verify(*args: object, **kwargs: object) -> list[FakeReport]:
+        return [FakeReport()]
+
+    monkeypatch.setattr(cli, "load_manifest", fake_load)
+    monkeypatch.setattr(cli, "verify_manifest", fake_verify)
+    monkeypatch.setattr(cli, "configure_ultralytics", broken_setup)
+    assert main(["--data-root", str(tmp_path)]) == EXIT_UNUSABLE
