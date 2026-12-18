@@ -259,6 +259,46 @@ def test_one_holder_at_a_time(rig: InputRig) -> None:
     rig.lease(Issuer.CLAUDE)
 
 
+def test_no_lease_while_the_audit_log_cannot_take_records(rig: InputRig) -> None:
+    """Issue #50: a refusal that could not be recorded is raised, and no lease is held."""
+    rig.audit.fail = True
+
+    with pytest.raises(LeaseDeniedError) as denied:
+        rig.lease()
+
+    assert denied.value.reason is Reason.AUDIT_UNAVAILABLE
+    assert rig.controller.status().lease_holder is None
+    assert rig.audit.records == []
+
+
+def test_no_input_while_the_audit_log_cannot_take_records(rig: InputRig) -> None:
+    """Issue #50: checked before anything is sent, since the action's record is written after."""
+    lease = rig.lease()
+    rig.audit.fail = True
+
+    result = rig.controller.execute(rig.intent(MouseClick(at=P)), lease)
+
+    assert result.outcome is AuditOutcome.REJECTED
+    assert_rejected(rig, result.reason, Reason.AUDIT_UNAVAILABLE)
+    assert rig.audits(AuditKind.ACTION) == []  # the refusal itself cannot be recorded
+
+    rig.audit.fail = False  # repaired: input works again with the same lease
+    assert rig.controller.execute(rig.intent(MouseClick(at=P)), lease).ok
+
+
+def test_a_grant_that_cannot_be_recorded_leaves_no_lease(
+    rig: InputRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #50: the check passes but the write fails (the disk fills up in between)."""
+    monkeypatch.setattr(rig.audit, "check", lambda: None)
+    rig.audit.fail = True
+
+    with pytest.raises(OSError, match="No space left"):
+        rig.lease()
+
+    assert rig.controller.status().lease_holder is None
+
+
 def test_lease_of_another_issuer_does_not_work(rig: InputRig) -> None:
     lease = rig.lease(Issuer.AGENT)
 

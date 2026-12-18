@@ -5,6 +5,9 @@ the verification step (waiting for the expected change); the result names the fr
 after so it can.
 
 Preflight, all before anything is sent:
+- the audit log can take records (its last line is complete): an action whose record could not be
+  written is not sent, and neither is a lease granted (Issue #50). Such a refusal is returned or
+  raised but cannot itself be recorded;
 - the controller is open, the emergency stop is not tripped, the input monitor is running;
 - the intent's issuer holds the lease it presents;
 - no key the action presses is the emergency stop key;
@@ -130,6 +133,7 @@ class Reason(StrEnum):
     HOTKEY = "hotkey"
     INJECTED_HOTKEY = "injected_hotkey"
     INTERRUPTED = "interrupted"
+    AUDIT_UNAVAILABLE = "audit_unavailable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,6 +355,10 @@ class InputController:
             now = self._clock.now_ns()
             self._tick(now)
             try:
+                self._audit_sink.check()
+            except OSError as error:  # cannot be recorded: the record would not be readable
+                raise LeaseDeniedError(Reason.AUDIT_UNAVAILABLE, str(error)) from error
+            try:
                 self._check_grant(issuer, term_s, now)
             except _Refusal as refusal:
                 self._audit(
@@ -365,10 +373,12 @@ class InputController:
                 self._end_lease(AuditOutcome.RELEASED, actor, Reason.REQUESTED, "replaced")
             lease = Lease(lease_id=uuid.uuid4().hex, holder=issuer)
             term_ns = round(term_s * _S)
-            self._lease = _LeaseState(lease, term_ns, now + term_ns)
+            # Record first: if the record cannot be written the caller gets the error and no
+            # lease, so the controller must not hold one either (Issue #50).
             self._audit(
                 AuditKind.LEASE, AuditOutcome.GRANTED, actor, detail=f"{term_s:g} s to {issuer}"
             )
+            self._lease = _LeaseState(lease, term_ns, now + term_ns)
             return lease
 
     def renew_lease(self, lease: Lease) -> None:
@@ -401,8 +411,24 @@ class InputController:
     # --- actions -----------------------------------------------------------------------------
 
     def execute(self, intent: ActionIntent, lease: Lease) -> ExecutionResult:
-        """Check and run one intent. Never raises for a refusal: the result says why."""
+        """Check and run one intent. Never raises for a refusal: the result says why.
+
+        It raises `OSError` only if the audit log fails part-way (e.g. the disk fills up after the
+        check), and re-raises whatever interrupted a running action after releasing everything.
+        """
         actor = Actor(intent.issuer.value)
+        try:
+            self._audit_sink.check()
+        except OSError as error:  # refuse without a record: it could not be read back
+            return ExecutionResult(
+                intent.intent_id,
+                AuditOutcome.REJECTED,
+                Reason.AUDIT_UNAVAILABLE,
+                str(error),
+                None,
+                None,
+                0,
+            )
         if not self._exec_lock.acquire(blocking=False):
             return self._finish(
                 intent, AuditOutcome.REJECTED, Reason.BUSY, "another action is running"

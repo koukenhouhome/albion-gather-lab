@@ -142,4 +142,8 @@ class FrameLookup(Protocol):
 
 
 class AuditSink(Protocol):
+    def check(self) -> None:
+        """Raise `OSError` if records cannot be appended now (the controller then sends nothing)."""
+        ...
+
     def append(self, record: InputAudit) -> None: ...
