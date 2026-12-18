@@ -48,6 +48,22 @@ def test_frame_ids_continue_after_the_game_restarts(rig: WorkbenchRig) -> None:
     assert found.pixels is new.pixels
 
 
+def test_a_screenshot_of_an_old_window_is_forgotten(rig: WorkbenchRig) -> None:
+    """Issue #27: a pinned frame must not authorize input in a new game window."""
+    rig.see_game()
+    old = rig.eyes.latest()
+    assert old is not None
+    rig.eyes.pin(old)
+    assert rig.eyes.frame(old.meta.ref) is not None
+    rig.open_game(hwnd=0x200)  # the game restarted
+    assert rig.eyes.frame(old.meta.ref) is None, "before the watcher noticed"
+    rig.eyes.tick()
+    rig.push()
+    assert rig.eyes.frame(old.meta.ref) is None, "after it reattached"
+    rig.eyes.pin(old)  # a late pin from the old capture is not kept either
+    assert rig.eyes.frame(old.meta.ref) is None
+
+
 def test_wait_newer_understands_ids_from_before_a_restart(rig: WorkbenchRig) -> None:
     assert rig.eyes.wait_newer(None, 0) is None
     rig.open_game()

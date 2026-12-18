@@ -40,7 +40,7 @@ uv run python -m agl_workbench
 | `acquire_input`  | 为 Claude 申请输入租约（默认 30 秒，每次输入自动续期，最长 300 秒）                                                                                  |
 | `release_input`  | 交还租约，并松开所有按住的键和鼠标键                                                                                                                 |
 | `act`            | 一个基本动作：移动、左右中键点击、按下和松开、按住指定时长、拖拽、滚轮、点按、按下和松开键、按住键、组合键                                           |
-| `act_sequence`   | 定时序列：最多 100 步，每步带开始时间（毫秒，最多 30000），在本机按时执行                                                                            |
+| `act_sequence`   | 定时序列：每步带开始时间（毫秒，最多 30000），在本机按时执行；每步消耗一个频率令牌，默认最多 20 个，所以一次最多 20 步                               |
 
 - 截图存在 `AGL_DATA_ROOT\screenshots\`，文件名是“时间-帧编号-名字.png”。
 - 帧编号只在工作台的一次运行里唯一，重启后重新计数。
@@ -49,9 +49,9 @@ uv run python -m agl_workbench
 ### 输入工具怎么用
 
 1. 用户：启动工作台，按一次 `Pause` 解除急停，点一下游戏窗口让它到前台，然后手离开鼠标和键盘。
-2. Claude：`screenshot` 看画面，记下返回的 `frame_id`。截图会把这一帧固定下来（最多 8 帧），输入工具才能拿它比较。
+2. Claude：`screenshot` 看画面，记下返回的 `frame_id`。截图会把这一帧固定下来（最多 8 帧），输入工具才能拿它比较；游戏窗口换了（例如重启游戏），固定的帧全部作废。
 3. Claude：`acquire_input`。急停没有解除、2 秒内有人类输入、别人持有租约时会被拒绝，错误信息写明原因。
-4. Claude：`act` 或 `act_sequence`，`based_on_frame` 填第 2 步的 `frame_id`。坐标是客户区像素，和截图里的像素相同。键可以写名字（`w`、`space`、`f1`、`shift`、`up` 等，见 `agl_workbench/keys.py`），也可以写扫描码（`scan_code`，方向键等加 `extended`）。
+4. Claude：`act` 或 `act_sequence`，`based_on_frame` 填第 2 步的 `frame_id`。坐标是客户区像素：整张截图的像素就是客户区像素；只截了一个区域（`region`）时，要在图片里的坐标上加上 `region.x`、`region.y`。键可以写名字（`w`、`space`、`f1`、`shift`、`up` 等，见 `agl_workbench/keys.py`），也可以写扫描码（`scan_code`，方向键等加 `extended`）。
 5. 返回值：
    - `outcome`：`executed`（已执行）、`rejected`（被拒绝，什么都没发送）或 `aborted`（中途停止，按住的都已松开）。
    - `reason`、`detail`、`hint`：拒绝或中止的原因、说明和建议，`reason` 和审计日志里的词相同。
@@ -60,6 +60,8 @@ uv run python -m agl_workbench
 6. 用完 `release_input`。
 
 - 这些工具的所有输入都经过输入库的 `InputController`，安全检查（急停、租约、前台、客户区、频率上限、依据帧）都在那里执行；工具层不发送输入。Claude 操作游戏优先用这些工具；computer use 只是短时、用户在场时的例外，不经过这些安全检查（ADR 0004 第 8 条）。每次调用都写进审计日志（`AGL_DATA_ROOT\audit\input-YYYYMMDD.jsonl`），发起方是 `claude`，依据的帧在 `intent.based_on` 里。
+- `act_sequence` 只在第一步之前，用 `based_on_frame` 检查一次每个点击位置的画面；后面的步骤不再比较画面（急停、租约、人类输入、前台、客户区每步都检查）。前面的步骤可能改变后面点击的位置时，分成几次 `act`，中间重新截图。
+- 同一时间只执行一个输入调用：第二个调用等第一个观察完再开始，变化区域不会混在一起。
 - 审计日志里的 `before` 是输入库开始执行时的最新帧，可能比返回值里的 `before_frame` 晚一两帧。
 - 用户动了鼠标或键盘、或者急停被触发时，租约会被收回。这时 Claude 应该停下来问用户，不要自己马上再申请。
 - 让游戏窗口自动获得焦点不在这里做（#27 决定第 4 条），由用户点一下。

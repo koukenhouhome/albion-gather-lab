@@ -8,13 +8,14 @@ This only describes what happened after an action. It is not the check before a 
 target is still there (that one lives in `agl_io.input` and is tuned in Issue #25).
 """
 
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 
 import cv2
 import numpy as np
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, Field
 
+from agl_contracts import CoordinateSpace
 from agl_io.capture import Pixels
 
 BLOCK_PX: Final = 16
@@ -47,6 +48,8 @@ class ChangeSummary(BaseModel):
 
     from_frame: int
     to_frame: int
+    space: Literal[CoordinateSpace.CLIENT_PX] = CoordinateSpace.CLIENT_PX
+    """The coordinate space of the regions: client-area pixels, as in screenshots."""
     changed_share: float
     """Changed blocks over all blocks, 0-1."""
     regions: tuple[ChangedRegion, ...]

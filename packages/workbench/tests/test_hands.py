@@ -4,6 +4,8 @@ All on fakes: `FakeInput` records what would be sent; nothing reaches the operat
 """
 
 import ast
+import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +75,7 @@ def test_a_click_is_sent_and_reports_frames_and_where_the_picture_changed(
     assert result["based_on_frame"] == result["before_frame"] == frame_id
     assert result["after_frame"] > frame_id
     change = result["change"]
+    assert change["space"] == "client_px"
     assert (change["from_frame"], change["to_frame"]) == (frame_id, result["after_frame"])
     (region,) = change["regions"]
     assert (region["x"], region["y"]) == (992, 496)  # the square, widened to 16 px blocks
@@ -167,6 +170,44 @@ def test_a_key_needs_exactly_one_known_spelling(
     assert actions(rig) == []
 
 
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("act", {"action": {"action_type": "key_tap", "scan_code": True}}),
+        ("act", {"action": {"action_type": "key_tap", "scan_code": "17"}}),
+        ("act", {"action": {"action_type": "key_hold", "key": "w", "duration_ms": 1.5}}),
+        (
+            "act_sequence",
+            {"steps": [{"at_ms": False, "action": {"action_type": "key_tap", "key": "a"}}]},
+        ),
+    ],
+)
+def test_wrong_json_types_are_not_coerced(
+    rig: WorkbenchRig, client: TestClient, name: str, arguments: dict[str, Any]
+) -> None:
+    frame_id = ready_to_act(rig)
+    tool_error(client, name, **arguments, based_on_frame=frame_id)
+    assert actions(rig) == []
+
+
+def test_an_action_sent_as_a_json_string_is_understood(
+    rig: WorkbenchRig, client: TestClient
+) -> None:
+    frame_id = ready_to_act(rig)
+    action = json.dumps({"action_type": "key_tap", "key": "i"})
+    steps = json.dumps([{"at_ms": 0, "action": {"action_type": "key_tap", "key": "i"}}])
+    tool(client, "act", action=action, based_on_frame=frame_id, observe_after_ms=0)
+    tool(client, "act_sequence", steps=steps, based_on_frame=frame_id, observe_after_ms=0)
+    assert [r.outcome for r in actions(rig)] == [AuditOutcome.EXECUTED] * 2
+
+
+def test_the_action_tools_are_marked_destructive(client: TestClient) -> None:
+    tools = {t["name"]: t["annotations"] for t in call_mcp(client, "tools/list")["tools"]}
+    assert tools["act"]["destructiveHint"] is True
+    assert tools["act_sequence"]["destructiveHint"] is True
+    assert tools["acquire_input"]["destructiveHint"] is False
+
+
 def test_without_a_newer_frame_the_result_says_so(rig: WorkbenchRig, client: TestClient) -> None:
     frame_id = ready_to_act(rig)
     result = tool(client, "act", **click(frame_id), observe_after_ms=0)
@@ -210,6 +251,18 @@ def test_the_lease_is_taken_and_given_back_explicitly(
         (AuditOutcome.RELEASED, Actor.CLAUDE),
         (AuditOutcome.GRANTED, Actor.CLAUDE),
     ]
+
+
+def test_overlapping_lease_calls_leave_the_cache_matching_the_controller(
+    rig: WorkbenchRig,
+) -> None:
+    ready_to_act(rig)
+    threads = [threading.Thread(target=rig.workbench.acquire_input) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert rig.workbench.release_input().lease_holder is None
 
 
 def test_a_refused_lease_tells_why(rig: WorkbenchRig, client: TestClient) -> None:

@@ -7,6 +7,9 @@ Frame ids: every frame source counts from 0. `Eyes` shifts the ids of each new c
 of the previous one, so within one workbench run a frame id names exactly one frame. Only the
 newest frame is kept (ADR 0005), plus the few frames shown to Claude: a screenshot pins its
 frame so an input tool can later name it as the frame its decision was based on (Issue #27).
+Pins belong to the capture that made them: they are dropped when it detaches, and a pin from an
+earlier capture is never returned, so a screenshot of an old window cannot authorize input in a
+new one.
 """
 
 import threading
@@ -139,6 +142,7 @@ class Eyes:
             attached = self._attached
             self._attached = None
             self._samples.clear()
+            self._pinned.clear()
         if attached is None:
             return
         try:
@@ -190,16 +194,23 @@ class Eyes:
         return None if attached is None else _shifted(attached.source.latest(), attached.first_id)
 
     def frame(self, ref: FrameRef) -> Frame | None:
+        attached = self._live()
+        if attached is None:
+            return None
         with self._lock:
             pinned = self._pinned.get(ref.frame_id)
         if pinned is not None:
-            return pinned
-        latest = self.latest()
+            return pinned if pinned.meta.frame_id >= attached.first_id else None
+        latest = _shifted(attached.source.latest(), attached.first_id)
         return latest if latest is not None and latest.meta.ref == ref else None
 
     def pin(self, frame: Frame) -> FrameRef:
-        """Keep `frame` findable by `frame()` until `PINNED_FRAMES` newer pins push it out."""
+        """Keep `frame` findable by `frame()` until `PINNED_FRAMES` newer pins push it out, or
+        until its capture detaches."""
         with self._lock:
+            attached = self._attached
+            if attached is None or frame.meta.frame_id < attached.first_id:
+                return frame.meta.ref  # from a capture that is gone: nothing to keep
             self._pinned[frame.meta.frame_id] = frame
             self._pinned.move_to_end(frame.meta.frame_id)
             while len(self._pinned) > PINNED_FRAMES:

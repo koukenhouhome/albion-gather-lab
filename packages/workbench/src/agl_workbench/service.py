@@ -66,6 +66,9 @@ class Workbench:
         self._session = SessionClock(now_ns)
         self._lease: Lease | None = None
         self._lease_lock = threading.Lock()
+        """Held while the lease is taken or given back, so the cached lease is the controller's."""
+        self._act_lock = threading.Lock()
+        """One input call at a time, observation included, so changes are not mixed up."""
         self._controller = controller
         self._screenshot_dir = screenshot_dir
         self._commit = commit
@@ -154,21 +157,27 @@ class Workbench:
 
     def acquire_input(self, duration_s: float | None = None) -> InputStatus:
         """Take the input lease for Claude; raises `LeaseDeniedError` saying why not."""
-        lease = self._controller.acquire_lease(Issuer.CLAUDE, duration_s)
         with self._lease_lock:
-            self._lease = lease
+            self._lease = self._controller.acquire_lease(Issuer.CLAUDE, duration_s)
         return self.input_status()
 
     def release_input(self) -> InputStatus:
         """Give Claude's lease back, releasing anything still held. Harmless without one."""
         with self._lease_lock:
-            lease, self._lease = self._lease, None
-        if lease is not None:
-            self._controller.release_lease(lease)
+            if self._lease is not None:
+                self._controller.release_lease(self._lease)
+                self._lease = None
         return self.input_status()
 
     def act(self, action: Action, based_on_frame: int, observe_after_ms: int) -> ActResult:
-        """Run one action or timed sequence for Claude, then look at what changed."""
+        """Run one action or timed sequence for Claude, then look at what changed.
+
+        Calls run one after another: a second call waits until the first has finished observing.
+        """
+        with self._act_lock:
+            return self._act(action, based_on_frame, observe_after_ms)
+
+    def _act(self, action: Action, based_on_frame: int, observe_after_ms: int) -> ActResult:
         with self._lease_lock:
             lease = self._lease or _NO_LEASE
         intent = ActionIntent(

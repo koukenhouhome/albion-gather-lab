@@ -54,7 +54,9 @@ DEFAULT_OBSERVE_MS: Final = 300
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    """Strict like the contracts: `true` is not scan code 1, `false` is not 0 ms."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
 
 class KeyRef(_Model):
@@ -143,8 +145,11 @@ _STEPS: Final = TypeAdapter[_Steps](_Steps)
 
 
 def _as_json[T](adapter: TypeAdapter[T], value: Any) -> T:
-    """Validate parsed JSON (dicts, lists, strings, numbers) as the JSON it came from."""
-    return adapter.validate_json(json.dumps(value))
+    """Validate parsed JSON (dicts, lists, strings, numbers) as the JSON it came from.
+
+    A string is taken as the JSON text itself: clients sometimes send an object argument
+    encoded as a string."""
+    return adapter.validate_json(value if isinstance(value, str) else json.dumps(value))
 
 
 type ActionArg = Annotated[
@@ -209,7 +214,8 @@ _HINTS: Final[dict[str, str]] = {
     Reason.FRAME_SIZE_CHANGED: "The game window changed size; take a new screenshot.",
     Reason.TARGET_CHANGED: "The picture at the target changed since that frame; take a new "
     "screenshot and decide again.",
-    Reason.RATE_LIMITED: "Too many actions; wait a second or two.",
+    Reason.RATE_LIMITED: "Too many actions: wait a second or two. A sequence costs one token per "
+    "step and at most 20 are available, so split a longer one into several calls.",
     Reason.HARD_RATE_LIMIT: "More than 30 actions in one second; spread the steps out.",
     Reason.HOTKEY_RESERVED: "Pause is the emergency stop key and cannot be sent.",
     Reason.NOT_HELD: "Release only what is held: press it first, in this or an earlier call.",

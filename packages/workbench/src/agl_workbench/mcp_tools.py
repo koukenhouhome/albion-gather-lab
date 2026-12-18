@@ -34,12 +34,13 @@ SERVER_NAME: Final = "workbench"
 
 _INSTRUCTIONS: Final = (
     "Development workbench for an Albion Online agent: observe the game, act in it, and stop. "
-    "Coordinates are client-area pixels: (0, 0) is the top-left of the game picture, the same "
-    "pixels as in screenshots. Prefer a small screenshot region over the whole frame: it is "
-    "sharper and cheaper. To act: take a screenshot, call acquire_input, then act or "
-    "act_sequence with based_on_frame set to the screenshot's frame_id; give the lease back with "
-    "release_input when done. Every safety check is enforced by the input layer; a refusal "
-    "comes back as outcome 'rejected' with a reason and a hint. If the user's own input or the "
+    "Coordinates are client-area pixels: (0, 0) is the top-left of the game picture. A whole "
+    "screenshot's pixels are client pixels; for a screenshot of a region, add region.x and "
+    "region.y to the image's pixel coordinates. Prefer a small screenshot region over the whole "
+    "frame: it is sharper and cheaper. To act: take a screenshot, call acquire_input, then act or"
+    " act_sequence with based_on_frame set to the screenshot's frame_id; give the lease back with"
+    " release_input when done. Every safety check is enforced by the input layer; a refusal comes"
+    " back as outcome 'rejected' with a reason and a hint. If the user's own input or the "
     "emergency stop took the lease away, stop and ask the user before acquiring it again."
 )
 
@@ -157,15 +158,21 @@ def build_mcp(workbench: Workbench) -> MCPServer:
             StepsArg,
             Field(
                 description="Steps ordered by at_ms (milliseconds from the start, at most "
-                "30000); each action is as in act. Run locally on time; held keys and buttons "
-                "are released if it stops early.",
+                "30000); each action is as in act. Each step costs one rate token and at most "
+                "20 are available. Run locally on time; held keys and buttons are released if "
+                "it stops early.",
             ),
         ],
         based_on_frame: FrameId,
         observe_after_ms: ObserveMs = DEFAULT_OBSERVE_MS,
     ) -> ActResult:
         """Do a timed sequence of input actions, e.g. hold w from 0 ms and release it at 800 ms;
-        then report as act does. Every step is checked before the first one is sent."""
+        then report as act does.
+
+        The picture around every click is checked against based_on_frame once, before the first
+        step; a later step is not checked again, while stop, lease, user input, foreground and
+        client area are checked before every step. When an earlier step may change what a later
+        click hits, use separate act calls with a new screenshot in between."""
         try:
             sequence: Action = to_sequence(steps)
         except ValidationError as error:
@@ -194,12 +201,21 @@ def build_mcp(workbench: Workbench) -> MCPServer:
             open_world_hint=False,
         ),
     )
-    acting = ToolAnnotations(
+    leasing = ToolAnnotations(
         read_only_hint=False,
         destructive_hint=False,
         idempotent_hint=False,
         open_world_hint=False,
     )
-    for tool in (acquire_input, release_input, act, act_sequence):
+    for tool in (acquire_input, release_input):
+        server.add_tool(tool, annotations=leasing)
+    # A click or a key can discard an item or close a window in the game: not additive.
+    acting = ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=False,
+    )
+    for tool in (act, act_sequence):
         server.add_tool(tool, annotations=acting)
     return server
