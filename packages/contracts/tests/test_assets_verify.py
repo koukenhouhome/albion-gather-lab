@@ -16,6 +16,7 @@ from agl_contracts.assets import (
     tree_hash,
     verify_manifest,
 )
+from agl_contracts.assets import verify as verify_module
 from agl_contracts.assets.__main__ import EXIT_MISMATCH, EXIT_OK, EXIT_UNUSABLE, main
 
 
@@ -176,3 +177,28 @@ def test_describe_writes_the_file_list(
     assert out.read_bytes() == listing.read_bytes()
     assert main(["describe", str(layout.weights)]) == EXIT_OK
     assert f'sha256 = "{hash_file(layout.weights).sha256}"' in capsys.readouterr().out
+
+
+def test_file_list_that_is_not_utf8_is_unusable(layout: Layout) -> None:
+    listing = layout.repo / "assets" / "datasets" / "d.files.tsv"
+    listing.write_bytes(listing.read_text(encoding="utf-8").encode("utf-16"))
+    assert layout.cli() == EXIT_UNUSABLE
+
+
+def test_file_list_must_not_contain_ignored_files(layout: Layout) -> None:
+    layout.manifest.write_text(
+        layout.manifest.read_text(encoding="utf-8").replace("labels/*.cache", "labels/*.txt"),
+        encoding="utf-8",
+    )
+    assert layout.cli() == EXIT_UNUSABLE
+
+
+def test_unreadable_data_file_is_reported_as_such(
+    layout: Layout, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def locked(path: Path) -> object:
+        raise PermissionError(13, "locked", str(path))
+
+    monkeypatch.setattr(verify_module, "hash_file", locked)
+    assert layout.cli("--id", "m") == EXIT_UNUSABLE
+    assert "cannot read a file in the data directory" in capsys.readouterr().err

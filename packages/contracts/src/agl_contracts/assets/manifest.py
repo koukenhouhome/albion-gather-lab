@@ -12,8 +12,10 @@ Two kinds of relative path appear in a manifest, and neither may be absolute (AD
 Paths always use forward slashes, so the same manifest works on Windows, macOS and CI.
 """
 
+import fnmatch
 import hashlib
 import json
+import re
 import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -29,6 +31,8 @@ MANIFEST_SCHEMA_VERSION = 1
 # Where the manifest lives in the repository; the repository root is two levels above it.
 MANIFEST_PATH = PurePosixPath("assets/manifest.toml")
 DATA_ROOT_ENV = "AGL_DATA_ROOT"
+_SIZE = re.compile(r"[0-9]+")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class ManifestError(ValueError):
@@ -128,6 +132,8 @@ type Asset = Annotated[ModelAsset | DatasetAsset | RecordingAsset, Field(discrim
 
 
 def _overlaps(a: str, b: str) -> bool:
+    # Case-insensitive: the data directory may be on a Windows or macOS file system.
+    a, b = a.casefold(), b.casefold()
     return a == b or a.startswith(b + "/") or b.startswith(a + "/")
 
 
@@ -221,11 +227,7 @@ def parse_listing(text: str, *, source: str = "listing") -> list[TreeEntry]:
             _check_relative_path(path)
         except ValueError as exc:
             raise ManifestError(f"{source}:{line_no}: {exc}") from exc
-        if (
-            not size.isdigit()
-            or len(sha256) != 64
-            or not all(c in "0123456789abcdef" for c in sha256)
-        ):
+        if not _SIZE.fullmatch(size) or not _SHA256.fullmatch(sha256):
             raise ManifestError(f"{source}:{line_no}: bad size or sha256")
         entries.append(TreeEntry(path, int(size), sha256))
     if format_listing(entries) != text:
@@ -240,9 +242,12 @@ def load_listing(asset: TreeAsset, repo_root: Path) -> list[TreeEntry]:
     path = repo_root / asset.file_list
     try:
         text = path.read_bytes().decode("utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise ManifestError(f"{asset.id}: cannot read file list {asset.file_list}: {exc}") from exc
     entries = parse_listing(text, source=asset.file_list)
+    for entry in entries:
+        if any(fnmatch.fnmatchcase(entry.path, pattern) for pattern in asset.ignore):
+            raise ManifestError(f"{asset.id}: file list contains ignored file {entry.path}")
     if len(entries) != asset.files:
         raise ManifestError(
             f"{asset.id}: file list has {len(entries)} files, manifest {asset.files}"

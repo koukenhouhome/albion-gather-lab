@@ -79,9 +79,16 @@ def _verify(args: argparse.Namespace) -> int:
         return EXIT_UNUSABLE
     try:
         manifest = load_manifest(manifest_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"error: cannot read the manifest {manifest_path}: {exc}", file=sys.stderr)
+        return EXIT_UNUSABLE
+    except ManifestError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_UNUSABLE
+    try:
         reports = verify_manifest(manifest, data_root, repository_root(manifest_path), args.ids)
     except OSError as exc:
-        print(f"error: cannot read the manifest: {exc}", file=sys.stderr)
+        print(f"error: cannot read a file in the data directory: {exc}", file=sys.stderr)
         return EXIT_UNUSABLE
     except ManifestError as exc:
         print(f"error: {exc}", file=sys.stderr)

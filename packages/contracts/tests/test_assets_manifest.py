@@ -185,3 +185,16 @@ def test_listing_is_canonical_and_hash_tracks_content() -> None:
 def test_non_canonical_listings_are_rejected(text: str) -> None:
     with pytest.raises(ManifestError):
         parse_listing(text)
+
+
+def test_paths_differing_only_in_case_overlap() -> None:
+    text = manifest(
+        dataset_toml("a", path="datasets/Tin"), dataset_toml("b", path="datasets/tin/x")
+    )
+    with pytest.raises(ManifestError, match="overlap"):
+        parse_manifest(text)
+
+
+def test_non_ascii_digits_are_rejected_in_listings() -> None:
+    with pytest.raises(ManifestError):
+        parse_listing(f"a\t²\t{SHA}\n")
