@@ -36,9 +36,14 @@ class AuditLog:
         return self._directory / f"input-{day:%Y%m%d}.jsonl"
 
     def check(self) -> None:
-        """Raise `OSError` if today's file ends with an incomplete line (see `append`)."""
+        """Raise `OSError` if today's file cannot be opened for appending (e.g. it is read-only)
+        or ends with an incomplete line (see `append`). Free disk space is not checked."""
         with self._lock:
-            check_tail(self.path_for(datetime.date.today()))
+            self._directory.mkdir(parents=True, exist_ok=True)
+            path = self.path_for(datetime.date.today())
+            with path.open("ab"):  # creates the day's file, writes nothing
+                pass
+            check_tail(path)
 
     def append(self, record: InputAudit) -> None:
         """Append one whole line; raise `OSError` instead if the file ends mid-line."""

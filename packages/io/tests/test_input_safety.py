@@ -297,6 +297,55 @@ def test_a_grant_that_cannot_be_recorded_leaves_no_lease(
         rig.lease()
 
     assert rig.controller.status().lease_holder is None
+    rig.audit.fail = False  # the sink works again, but a record is missing: still no lease
+    with pytest.raises(LeaseDeniedError) as denied:
+        rig.lease()
+    assert denied.value.reason is Reason.AUDIT_UNAVAILABLE
+
+
+def test_after_an_action_record_fails_no_more_input(
+    rig: InputRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #50: a write that fails without leaving a cut-off line (e.g. nothing written)."""
+    lease = rig.lease()
+    monkeypatch.setattr(rig.audit, "check", lambda: None)
+    rig.audit.fail = True
+    with pytest.raises(OSError, match="No space left"):
+        rig.controller.execute(rig.intent(MouseClick(at=P)), lease)  # sent, then not recorded
+    sent = len(rig.input.batches)
+
+    rig.audit.fail = False
+    result = rig.controller.execute(rig.intent(MouseClick(at=P)), lease)
+
+    assert result.reason is Reason.AUDIT_UNAVAILABLE
+    assert "restarted" in result.detail
+    assert len(rig.input.batches) == sent
+
+
+def test_human_input_revokes_the_lease_even_if_the_audit_fails(rig: InputRig) -> None:
+    """Review of #50: safety changes happen even when their records cannot be written."""
+    lease = rig.lease()
+    rig.controller.execute(rig.intent(KeyDown(scan_code=0x11)), lease)
+    rig.audit.fail = True
+
+    rig.monitor.human(keyboard=True, injected=False)
+    rig.controller.poll()  # does not raise
+
+    assert rig.input.events[-1] == RawKey(0x11, False, False)
+    assert rig.controller.status().lease_holder is None
+
+
+def test_watchdog_checks_survive_a_failing_audit(rig: InputRig) -> None:
+    """Review of #50: lease expiry and the stop key still work, and `poll`/`status` never raise."""
+    rig.lease()
+    rig.audit.fail = True
+
+    rig.clock.advance(31)
+    rig.controller.poll()
+    assert rig.controller.status().lease_holder is None
+
+    rig.controller.emergency_stop(Actor.CLAUDE, "test")
+    assert rig.controller.status().emergency_stopped
 
 
 def test_lease_of_another_issuer_does_not_work(rig: InputRig) -> None:
