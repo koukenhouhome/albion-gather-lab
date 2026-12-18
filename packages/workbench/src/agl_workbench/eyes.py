@@ -5,12 +5,16 @@ stops it when the window is gone, and starts over when Windows ended the capture
 
 Frame ids: every frame source counts from 0. `Eyes` shifts the ids of each new capture past those
 of the previous one, so within one workbench run a frame id names exactly one frame. Only the
-newest frame is kept (ADR 0005).
+newest frame is kept (ADR 0005), plus the few frames shown to Claude: a screenshot pins its
+frame so an input tool can later name it as the frame its decision was based on (Issue #27).
+Pins belong to the capture that made them: they are dropped when it detaches, and a pin from an
+earlier capture is never returned, so a screenshot of an old window cannot authorize input in a
+new one.
 """
 
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Final
@@ -24,6 +28,8 @@ BACKEND: Final = "wgc"
 _PERIOD_S: Final = 0.5
 _RETRY_S: Final = 5.0
 _FPS_WINDOW_S: Final = 2.0
+PINNED_FRAMES: Final = 8
+"""How many frames shown to Claude stay findable; the oldest drop out."""
 
 type OpenSource = Callable[[int], FrameSource]
 
@@ -65,6 +71,7 @@ class Eyes:
         self._attached: _Attached | None = None
         self._next_first_id = 0
         self._samples: deque[tuple[float, int]] = deque()
+        self._pinned: OrderedDict[int, Frame] = OrderedDict()
         self._retry_at = 0.0
         self._last_error: str | None = None
         self._stop = threading.Event()
@@ -135,6 +142,7 @@ class Eyes:
             attached = self._attached
             self._attached = None
             self._samples.clear()
+            self._pinned.clear()
         if attached is None:
             return
         try:
@@ -186,8 +194,28 @@ class Eyes:
         return None if attached is None else _shifted(attached.source.latest(), attached.first_id)
 
     def frame(self, ref: FrameRef) -> Frame | None:
-        latest = self.latest()
+        attached = self._live()
+        if attached is None:
+            return None
+        with self._lock:
+            pinned = self._pinned.get(ref.frame_id)
+        if pinned is not None:
+            return pinned if pinned.meta.frame_id >= attached.first_id else None
+        latest = _shifted(attached.source.latest(), attached.first_id)
         return latest if latest is not None and latest.meta.ref == ref else None
+
+    def pin(self, frame: Frame) -> FrameRef:
+        """Keep `frame` findable by `frame()` until `PINNED_FRAMES` newer pins push it out, or
+        until its capture detaches."""
+        with self._lock:
+            attached = self._attached
+            if attached is None or frame.meta.frame_id < attached.first_id:
+                return frame.meta.ref  # from a capture that is gone: nothing to keep
+            self._pinned[frame.meta.frame_id] = frame
+            self._pinned.move_to_end(frame.meta.frame_id)
+            while len(self._pinned) > PINNED_FRAMES:
+                self._pinned.popitem(last=False)
+        return frame.meta.ref
 
     def wait_newer(self, after: int | None, timeout: float) -> Frame | None:
         attached = self._live()

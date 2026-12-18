@@ -3,7 +3,11 @@
     "allow": [
       "mcp__workbench__get_status",
       "mcp__workbench__screenshot",
-      "mcp__workbench__emergency_stop"
+      "mcp__workbench__emergency_stop",
+      "mcp__workbench__acquire_input",
+      "mcp__workbench__release_input",
+      "mcp__workbench__act",
+      "mcp__workbench__act_sequence"
     ],
     "deny": [
       "Bash(gh pr merge:*)",

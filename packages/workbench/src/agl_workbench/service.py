@@ -3,18 +3,35 @@
 `Workbench` is the boundary `agl_io.input.controller` relies on (Issue #7): the MCP tools and the
 web page get this object and nothing else. It can trip the emergency stop and has no way to clear
 it. It also starts stopped, so restarting the workbench does not clear a stop either (decision 6).
+
+Input (Issue #27): Claude's actions become `ActionIntent`s issued by `claude` and go through
+`InputController.execute` with Claude's lease, which Claude takes and gives back explicitly
+(decision 2). Nothing here sends input itself; every call, refused ones included, is audited by
+the controller.
 """
 
 import os
 import subprocess
+import threading
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
-from agl_contracts import Actor
-from agl_io.input import InputController
+from agl_contracts import (
+    Action,
+    ActionIntent,
+    Actor,
+    AuditOutcome,
+    FrameRef,
+    Issuer,
+    SessionClock,
+)
+from agl_io.input import InputController, Lease
+from agl_workbench.change import changed_regions
 from agl_workbench.eyes import BACKEND, Eyes
+from agl_workbench.hands import ActResult, hint_for
 from agl_workbench.screenshot import ImageFormat, Region, Screenshot, ScreenshotError, take
 from agl_workbench.status import (
     CaptureStatus,
@@ -25,10 +42,12 @@ from agl_workbench.status import (
 )
 
 _MAX_DETAIL: Final = 200
+_NO_LEASE: Final = Lease(lease_id="none", holder=Issuer.CLAUDE)
+"""Presented when Claude holds no lease, so the controller refuses and audits the call."""
 
 
 class Workbench:
-    """Read-only tools plus the emergency stop. Input tools come with Issue #27."""
+    """Observing, the emergency stop, and Claude's input through the controller (Issue #27)."""
 
     def __init__(
         self,
@@ -38,10 +57,18 @@ class Workbench:
         *,
         commit: str = "unknown",
         now_ns: Callable[[], int] = time.monotonic_ns,
+        sleep: Callable[[float], None] = time.sleep,
         background: bool = True,
     ) -> None:
         """`background=False` starts no watcher threads; tests drive those by hand."""
         self._eyes = eyes
+        self._sleep = sleep
+        self._session = SessionClock(now_ns)
+        self._lease: Lease | None = None
+        self._lease_lock = threading.Lock()
+        """Held while the lease is taken or given back, so the cached lease is the controller's."""
+        self._act_lock = threading.Lock()
+        """One input call at a time, observation included, so changes are not mixed up."""
         self._controller = controller
         self._screenshot_dir = screenshot_dir
         self._commit = commit
@@ -118,11 +145,93 @@ class Workbench:
         frame = self._eyes.latest()
         if frame is None:
             raise ScreenshotError(self._why_no_frame())
-        return take(frame, self._now_ns(), self._screenshot_dir, region, image_format, save_as)
+        shot = take(frame, self._now_ns(), self._screenshot_dir, region, image_format, save_as)
+        self._eyes.pin(frame)  # Claude may base an action on what it was shown
+        return shot
 
     def emergency_stop(self, actor: Actor, detail: str = "") -> None:
         """Trip the stop. Clearing it takes the user's physical key; nothing here can."""
         self._controller.emergency_stop(actor, detail[:_MAX_DETAIL])
+
+    # --- input (Issue #27) ----------------------------------------------------------------------
+
+    def acquire_input(self, duration_s: float | None = None) -> InputStatus:
+        """Take the input lease for Claude; raises `LeaseDeniedError` saying why not."""
+        with self._lease_lock:
+            self._lease = self._controller.acquire_lease(Issuer.CLAUDE, duration_s)
+        return self.input_status()
+
+    def release_input(self) -> InputStatus:
+        """Give Claude's lease back, releasing anything still held. Harmless without one."""
+        with self._lease_lock:
+            if self._lease is not None:
+                self._controller.release_lease(self._lease)
+                self._lease = None
+        return self.input_status()
+
+    def act(self, action: Action, based_on_frame: int, observe_after_ms: int) -> ActResult:
+        """Run one action or timed sequence for Claude, then look at what changed.
+
+        Calls run one after another: a second call waits until the first has finished observing.
+        """
+        with self._act_lock:
+            return self._act(action, based_on_frame, observe_after_ms)
+
+    def _act(self, action: Action, based_on_frame: int, observe_after_ms: int) -> ActResult:
+        with self._lease_lock:
+            lease = self._lease or _NO_LEASE
+        intent = ActionIntent(
+            intent_id=f"claude-{uuid.uuid4().hex[:12]}",
+            ts=self._session.stamp(),
+            issuer=Issuer.CLAUDE,
+            based_on=FrameRef(frame_id=based_on_frame),
+            action=action,
+        )
+        before = self._eyes.latest()
+        result = self._controller.execute(intent, lease)
+        after = None
+        change = None
+        note: str | None = None
+        if result.outcome is AuditOutcome.REJECTED:
+            note = "nothing was sent"
+        else:
+            if observe_after_ms > 0:
+                self._sleep(observe_after_ms / 1000)
+            after = self._eyes.latest()
+            if before is None or after is None:
+                note = "no frame to compare: capture has no picture"
+            else:
+                try:
+                    change = changed_regions(
+                        before.pixels,
+                        after.pixels,
+                        from_frame=before.meta.frame_id,
+                        to_frame=after.meta.frame_id,
+                    )
+                except ValueError as error:
+                    note = str(error)
+                if after.meta.frame_id == before.meta.frame_id:
+                    note = "no newer frame arrived: the picture may be frozen"
+        match result.outcome:
+            case AuditOutcome.EXECUTED | AuditOutcome.REJECTED | AuditOutcome.ABORTED as outcome:
+                pass
+            case other:  # execute() returns no other outcome
+                raise AssertionError(f"unexpected outcome {other}")
+        reason = None if result.reason is None else result.reason.value
+        return ActResult(
+            outcome=outcome,
+            reason=reason,
+            detail=result.detail,
+            hint=hint_for(reason),
+            intent_id=result.intent_id,
+            based_on_frame=based_on_frame,
+            steps_done=result.steps_done,
+            before_frame=None if before is None else before.meta.frame_id,
+            after_frame=None if after is None else after.meta.frame_id,
+            change=change,
+            change_note=note,
+            input=self.input_status(),
+        )
 
     def _why_no_frame(self) -> str:
         probe = self._eyes.probe()

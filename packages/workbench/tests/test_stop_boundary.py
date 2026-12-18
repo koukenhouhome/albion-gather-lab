@@ -15,11 +15,18 @@ from agl_contracts import Actor, AuditKind, AuditOutcome
 from agl_workbench.testing import WorkbenchRig, call_mcp
 from agl_workbench.web import create_routes
 
+_PAUSE_TAP = {"action_type": "key_tap", "scan_code": 0x45}  # the stop key itself
 TOOL_CALLS: dict[str, dict[str, Any]] = {
     "get_status": {},
     "screenshot": {"save_as": "boundary"},
     "emergency_stop": {"reason": "clear"},
+    "acquire_input": {"duration_s": 300},
+    "release_input": {},
+    "act": {"action": _PAUSE_TAP, "based_on_frame": 0},
+    "act_sequence": {"steps": [{"at_ms": 0, "action": _PAUSE_TAP}], "based_on_frame": 0},
 }
+REFUSED_WHILE_STOPPED = {"acquire_input"}
+"""Tools that answer with an error while the stop is on; the others answer normally."""
 ROUTES = {
     ("/", "GET"),
     ("/status", "GET"),
@@ -59,7 +66,7 @@ def test_no_mcp_tool_clears_the_stop(rig: WorkbenchRig, client: TestClient) -> N
     assert names == set(TOOL_CALLS)
     for name, arguments in TOOL_CALLS.items():
         result = call_mcp(client, "tools/call", {"name": name, "arguments": arguments})
-        assert not result.get("isError"), result
+        assert bool(result.get("isError")) == (name in REFUSED_WHILE_STOPPED), result
         assert stopped(rig), name
     assert not any(r.outcome is AuditOutcome.CLEARED for r in rig.audit.records)
 
@@ -116,7 +123,7 @@ def test_the_stop_is_reported_even_if_the_window_cannot_be_read(
     assert result["structuredContent"]["emergency_stopped"] is True
 
 
-def test_nothing_is_ever_sent_to_the_game(rig: WorkbenchRig, client: TestClient) -> None:
+def test_nothing_is_sent_while_the_stop_is_on(rig: WorkbenchRig, client: TestClient) -> None:
     rig.see_game()
     for name, arguments in TOOL_CALLS.items():
         call_mcp(client, "tools/call", {"name": name, "arguments": arguments})

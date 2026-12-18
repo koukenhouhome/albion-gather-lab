@@ -225,13 +225,18 @@ def test_the_project_registers_the_workbench_without_a_secret() -> None:
     }
 
 
-def test_only_the_observing_tools_and_the_stop_are_allowed_without_asking() -> None:
+def test_each_workbench_tool_is_allowed_by_name() -> None:
+    """ADR 0004 decision 6: the input tools too, one by one (Issue #27, criterion 5)."""
     settings = json.loads((REPO / ".claude/settings.json").read_text("utf-8"))
     allowed = {rule for rule in settings["permissions"]["allow"] if "workbench" in rule}
     assert allowed == {
         "mcp__workbench__get_status",
         "mcp__workbench__screenshot",
         "mcp__workbench__emergency_stop",
+        "mcp__workbench__acquire_input",
+        "mcp__workbench__release_input",
+        "mcp__workbench__act",
+        "mcp__workbench__act_sequence",
     }
 
 
