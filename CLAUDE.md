@@ -1,12 +1,12 @@
 # albion-gather-lab：给 Claude Code 的项目说明
 
-只通过屏幕画面感知的 Albion Online 采集 agent，个人学习研究项目。Claude 是开发伙伴：用工作台提供的手和眼（截屏、输入、录像）帮助开发和调试 agent，本身不是 agent 的一部分（ADR 0004）。
+只通过屏幕画面感知的 Albion Online 采集 agent，个人学习研究项目。Claude 是开发伙伴：用工作台提供的手和眼（截屏、输入、录像）帮助开发和调试 agent；开发期还会读画面状态树、替 agent 做决策，agent 最终运行时不依赖 Claude（ADR 0001、0004）。
 
-项目和架构决定以 `docs/adr/` 为准（索引和“尚未决定”清单见 `docs/adr/README.md`）。做相关改动前先读对应的 ADR；要推翻已接受的决定，先写新的 ADR，不直接改旧的。
+项目和架构决定以 `docs/adr/` 为准（索引和“尚未决定”清单见 `docs/adr/README.md`）。做相关改动前先读对应的 ADR。重建初期（`v0.1` 之前）决定变了就直接改原来的 ADR，并在状态行下加一行“修订”（`docs/adr/README.md`）。
 
 ## 现状
 
-建仓阶段：已有 ADR、从 Wakarito 移植的流程工具（ADR 0003，#2）和 uv workspace 骨架（#3）：四个包 `packages/{contracts,io,agent,workbench}`，导入名 `agl_contracts`、`agl_io`、`agl_agent`、`agl_workbench`。`contracts` 已有 v0 最小契约（#4，Pydantic）：时间戳、带坐标系的点（`ScreenPoint`、`ClientPoint`）和换算、帧（像素属于客户区，`schema_version` 2）、事件、动作意图、JSONL 读写。`io` 已有游戏窗口探测和截屏（#5）：`agl_io.window`、`agl_io.capture`（帧来源接口，只留最新帧；默认 WGC，备用 DXcam，ADR 0010），基准测试命令 `uv run python -m agl_io`；测试用的假对象在 `agl_io.testing`。`io` 还有共用的安全输入库 `agl_io.input`（#6）：所有游戏输入只经过 `InputController`，它强制执行急停、人类输入时暂停、输入租约、前台和客户区检查、频率上限、带帧引用的检查，并写只追加的审计日志；`schema_version` 为 3。`workbench` 已有本机服务的只读部分（#7）：状态网页、MCP 工具 `get_status`、`screenshot`、`emergency_stop`，用 `uv run python -m agl_workbench` 启动，用法见 `docs/WORKBENCH.md`；它每次启动都处于急停，网页和 MCP 都不能解除；测试用的假对象在 `agl_workbench.testing`。MCP 输入工具在 #27。`agent` 还是空的。Python 3.14 和 GPU 推理环境见 ADR 0009。
+建仓阶段：已有 ADR、从 Wakarito 移植的流程工具（ADR 0003，#2）和 uv workspace 骨架（#3）：四个包 `packages/{contracts,io,agent,workbench}`，导入名 `agl_contracts`、`agl_io`、`agl_agent`、`agl_workbench`。`contracts` 已有 v0 最小契约（#4，Pydantic）：时间戳、带坐标系的点（`ScreenPoint`、`ClientPoint`）和换算、帧（像素属于客户区，`schema_version` 2）、事件、动作意图、JSONL 读写。`io` 已有游戏窗口探测和截屏（#5）：`agl_io.window`、`agl_io.capture`（帧来源接口，只留最新帧；默认 WGC，备用 DXcam，ADR 0010），基准测试命令 `uv run python -m agl_io`；测试用的假对象在 `agl_io.testing`。`io` 还有共用的安全输入库 `agl_io.input`（#6）：agent 和工作台的游戏输入只经过 `InputController`，它强制执行急停、人类输入时暂停、输入租约、前台和客户区检查、频率上限、带帧引用的检查，并写只追加的审计日志；`schema_version` 为 3。`workbench` 已有本机服务的只读部分（#7）：状态网页、MCP 工具 `get_status`、`screenshot`、`emergency_stop`，用 `uv run python -m agl_workbench` 启动，用法见 `docs/WORKBENCH.md`；它每次启动都处于急停，网页和 MCP 都不能解除；测试用的假对象在 `agl_workbench.testing`。MCP 输入工具在 #27。`agent` 还是空的。Python 3.14 和 GPU 推理环境见 ADR 0009。
 
 ## 开发流程
 
@@ -32,12 +32,12 @@ node scripts/workspace.mjs done <编号>                   # PR 合并后删除�
 
 ## 旧项目
 
-旧仓库是本机同级目录 `../albion_visual_gathering_agent`，已冻结，只作参考：可以阅读，不在里面修改、提交或运行会写文件的命令。吸收旧代码时重写成本仓库的结构，不整目录复制；旧的 spike 之间有跨目录导入和哈希固定，直接搬过来会把耦合一起带来。
+旧仓库是本机同级目录 `../albion_visual_gathering_agent`，已冻结，只作参考：可以阅读，不在里面修改、提交或运行会写文件的命令。只保留 V2 锡矿检测模型和它的训练数据，其余按新方案重新设计；去留和旧研究结论的参考清单见 `docs/migration-map.md`。借鉴旧代码时按本仓库结构重写，不整目录复制。
 
 ## 工程规则
 
 - 感知代码不直接发送鼠标或键盘输入；策略只输出带类型的动作意图（ActionIntent）。
-- 所有游戏输入只经过 `packages/io` 的输入库，安全限制见 ADR 0004；输入类工具在限制全部实现并通过测试之前不放行。
+- 所有游戏输入只经过 `packages/io` 的输入库，安全限制见 ADR 0004；例外是 Claude 临时用 computer use 操作，事后告诉用户做了什么（ADR 0004 第 8 条）；输入类工具在限制全部实现并通过测试之前不放行。
 - 实时记录同时带单调时钟时间戳和会话相对时间。
 - 只处理最新帧，不建无界的帧队列。
 - 坐标必须声明所属的坐标系（屏幕像素、客户区像素、小地图像素、地图归一化坐标等），不隐式混用。
