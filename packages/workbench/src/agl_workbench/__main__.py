@@ -13,6 +13,7 @@ from agl_io.input.win32 import open_input_controller
 from agl_io.window import default_system
 from agl_workbench.config import HOST, ConfigError, WorkbenchConfig, config_from_env
 from agl_workbench.decisions import DecisionLog
+from agl_workbench.evidence import KEEP_MARKER, SIZE_LIMIT_BYTES, clean_up
 from agl_workbench.eyes import Eyes
 from agl_workbench.service import Workbench, running_commit
 from agl_workbench.web import create_app
@@ -47,8 +48,31 @@ def open_workbench(config: WorkbenchConfig) -> Workbench:
         controller,
         config.screenshot_dir,
         DecisionLog(config.decisions_dir),
+        frames_dir=config.frames_dir,
         commit=running_commit(),
     )
+
+
+def clean_up_frames(config: WorkbenchConfig, run_id: str) -> None:
+    """Keep the saved frames under their size limit; say what was deleted (Issue #55)."""
+    try:
+        result = clean_up(config.frames_dir, run_id)
+    except OSError as error:
+        print(f"warning: could not clean up {config.frames_dir}: {error}", file=sys.stderr)
+        return
+    if result.removed:
+        print(
+            f"frames: deleted {len(result.removed)} old run(s) to stay under "
+            f"{SIZE_LIMIT_BYTES / 1e9:.0f} GB: {', '.join(result.removed)}",
+            flush=True,
+        )
+    if result.left_bytes > SIZE_LIMIT_BYTES:
+        print(
+            f"warning: {config.frames_dir} holds {result.left_bytes / 1e9:.1f} GB, above the "
+            f"{SIZE_LIMIT_BYTES / 1e9:.0f} GB limit, in runs marked {KEEP_MARKER}; "
+            "move or delete some of them",
+            file=sys.stderr,
+        )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -61,9 +85,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     with listener:
+        workbench = open_workbench(config)
+        clean_up_frames(config, workbench.run_id)
         server = uvicorn.Server(
             uvicorn.Config(
-                create_app(open_workbench(config), config),
+                create_app(workbench, config),
                 log_level="warning",
                 access_log=False,  # the page polls every second
                 ws="none",

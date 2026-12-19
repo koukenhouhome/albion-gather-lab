@@ -14,8 +14,15 @@ tree on the newest frame and pins that frame. Every input call names a snapshot,
 snapshot's frame is the frame the input is based on. Before the intent reaches the controller a
 decision record with the same `intent_id` is written, so refused calls have one too; when it
 cannot be written, nothing is sent. Decisions without input go through `record_decision`.
+
+Evidence (Issue #55): the frames decisions cite are written to disk as PNGs, and every `node_done`
+also saves a clip of the picture around it from a small ring of recent frames, so completion
+condition 1 of ADR 0001 can be checked after the workbench is gone. A frame that cannot be saved
+does not stop input (a missing picture makes no input unsafe; a missing decision record would),
+but it does stop a `node_done`, whose only purpose is to leave that evidence.
 """
 
+import contextlib
 import os
 import subprocess
 import threading
@@ -23,7 +30,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -46,6 +53,13 @@ from agl_io.capture import Frame
 from agl_io.input import InputController, Lease
 from agl_workbench.change import changed_regions
 from agl_workbench.decisions import DecisionSink, new_run_id
+from agl_workbench.evidence import (
+    CLIP_AFTER_S,
+    CLIP_BEFORE_S,
+    CLIP_FPS,
+    FrameStore,
+    RecentFrames,
+)
 from agl_workbench.eyes import BACKEND, PINNED_FRAMES, Eyes
 from agl_workbench.hands import ActResult, DecisionReceipt, hint_for
 from agl_workbench.screenshot import ImageFormat, Region, Screenshot, ScreenshotError, take
@@ -88,13 +102,16 @@ class Workbench:
         screenshot_dir: Path,
         decisions: DecisionSink,
         *,
+        frames_dir: Path,
         run_id: str | None = None,
         commit: str = "unknown",
         now_ns: Callable[[], int] = time.monotonic_ns,
         sleep: Callable[[float], None] = time.sleep,
         background: bool = True,
     ) -> None:
-        """`background=False` starts no watcher threads; tests drive those by hand."""
+        """`background=False` starts no watcher threads; tests drive those by hand.
+
+        `frames_dir` keeps the frames decisions cite, one directory per run (Issue #55)."""
         self._eyes = eyes
         self._sleep = sleep
         self._session = SessionClock(now_ns)
@@ -111,7 +128,13 @@ class Workbench:
         self._background = background
         self._decisions = decisions
         self._run_id = run_id or new_run_id()
-        self._snapshots: OrderedDict[str, StateSnapshot] = OrderedDict()
+        self._store = FrameStore(frames_dir, self._run_id)
+        self._recent = RecentFrames()
+        self._stop_sampling = threading.Event()
+        self._sampler: threading.Thread | None = None
+        self._snapshots: OrderedDict[str, tuple[StateSnapshot, Frame | None]] = OrderedDict()
+        """Each snapshot with its frame, so the frame can be saved while the snapshot is kept,
+        even after newer screenshots pushed it out of the pins."""
         self._next_snapshot = 0
         self._newest_frame: int | None = None
         """The newest frame id this run has seen; decisions may cite only frames up to it."""
@@ -128,12 +151,40 @@ class Workbench:
         self._controller.emergency_stop(Actor.SYSTEM, "the workbench starts stopped")
         if self._background:
             self._eyes.start()
+            self._sampler = threading.Thread(target=self._sample_loop, name="agl-clip", daemon=True)
+            self._sampler.start()
 
     def close(self) -> None:
+        self._stop_sampling.set()
+        if self._sampler is not None:
+            self._sampler.join(timeout=5)
         try:
             self._controller.close()
         finally:
             self._eyes.close()
+
+    @property
+    def frames_dir(self) -> Path:
+        """Where this run's frames and clips go (Issue #55)."""
+        return self._store.run_dir
+
+    def sample_clip(self) -> None:
+        """Offer the newest frame to the ring of recent frames; it keeps about `CLIP_FPS` a
+        second. The sampler thread calls this; tests call it by hand."""
+        frame = self._eyes.latest()
+        if frame is not None:
+            self._recent.offer(frame)
+
+    def _sample_safely(self) -> None:
+        """Sample, ignoring a failure: a missing clip frame shows up as a thin clip, which
+        node_done reports."""
+        with contextlib.suppress(Exception):
+            self.sample_clip()
+
+    def _sample_loop(self) -> None:
+        while not self._stop_sampling.is_set():
+            self._sample_safely()
+            self._stop_sampling.wait(1 / CLIP_FPS)
 
     def status(self) -> WorkbenchStatus:
         probe = self._eyes.probe()
@@ -224,7 +275,7 @@ class Workbench:
                 elements=result.elements,
             )
             self._next_snapshot += 1
-            self._snapshots[snapshot.snapshot_id] = snapshot
+            self._snapshots[snapshot.snapshot_id] = (snapshot, used)
             while len(self._snapshots) > SNAPSHOTS_KEPT:
                 self._snapshots.popitem(last=False)
         return StateView(snapshot=snapshot, frame=used)
@@ -250,23 +301,116 @@ class Workbench:
         if unseen:
             raise DecisionError(
                 f"frames {unseen} have not been captured in this run (newest: {newest}); cite "
-                "frame ids from get_state, screenshot or act results"
+                "frame ids from get_state or screenshot"
             )
-        record = self._record(
-            kind,
-            self._snapshot(snapshot_id),
-            decision,
-            reason,
-            intent_id=None,
-            frames=frames,
-            expect=expect,
+        snapshot, snapshot_frame = self._kept(snapshot_id)
+        record = self._build(
+            kind, snapshot, decision, reason, intent_id=None, frames=frames, expect=expect
         )
+        found, missing = self._find_frames(frames, latest)
+        to_save = ([] if snapshot_frame is None else [snapshot_frame]) + found
+        clip = None
+        if kind is DecisionKind.NODE_DONE:
+            if missing:
+                raise DecisionError(
+                    f"frames {missing} are no longer kept, so they cannot be saved as evidence; "
+                    "cite frames of kept snapshots (get_state) or recent screenshots, or call "
+                    "get_state now and cite its frame. Nothing was recorded."
+                )
+            clip, note = self._save_node_done(record, to_save)
+            saved = True
+            self._write(record)
+        else:
+            # The record first: on a nearly full disk an optional picture must not take the
+            # room the record needs.
+            self._write(record)
+            saved, note = self._save_quietly(to_save)
+            if missing:
+                saved = False
+                note = _joined(note, f"frames {missing} are no longer kept and were not saved")
         return DecisionReceipt(
             decision_id=record.decision_id,
             kind=kind,
             snapshot_id=snapshot_id,
             run_id=self._run_id,
+            frames_saved=saved,
+            frames_note=note,
+            clip_dir=None if clip is None else str(clip.directory),
+            clip_frames_before=None if clip is None else clip.before,
+            clip_frames_after=None if clip is None else clip.after,
         )
+
+    def _find_frames(
+        self, frame_ids: tuple[int, ...], latest: Frame | None
+    ) -> tuple[list[Frame], list[int]]:
+        """The cited frames still in memory (kept snapshots, pins, the newest frame), and the ids
+        of those that are not."""
+        with self._snapshot_lock:
+            kept = {f.meta.frame_id: f for _, f in self._snapshots.values() if f is not None}
+        if latest is not None:
+            kept.setdefault(latest.meta.frame_id, latest)
+        found: list[Frame] = []
+        missing: list[int] = []
+        for frame_id in dict.fromkeys(frame_ids):
+            frame = kept.get(frame_id)
+            if frame is None:
+                frame = self._eyes.frame(FrameRef(frame_id=frame_id))
+            if frame is None:
+                missing.append(frame_id)
+            else:
+                found.append(frame)
+        return found, missing
+
+    def _save_quietly(self, frames: list[Frame]) -> tuple[bool, str | None]:
+        """Save `frames` as PNGs; report a failure instead of raising it.
+
+        Any failure, an encoding error included: after an input this runs once the input has
+        been sent, and an exception would tell Claude the input failed."""
+        try:
+            for frame in frames:
+                self._store.save_frame(frame)
+        except Exception as error:
+            return False, f"frames could not be saved under {self._store.run_dir}: {error}"
+        return True, None
+
+    def _save_node_done(
+        self, record: DecisionRecord, frames: list[Frame]
+    ) -> tuple[_SavedClip, str | None]:
+        """Save the cited frames and the clip around the decision: `CLIP_BEFORE_S` before it and
+        `CLIP_AFTER_S` after it, waiting for the latter. Raises `DecisionError` if that fails.
+
+        Also returns a note when the clip lacks frames before or after the decision (capture
+        stopped, or sampling failed), so Claude can tell the user the evidence is thin."""
+        event = record.ts
+        deadline = event.monotonic_ns + CLIP_AFTER_S * 1_000_000_000
+        self._sample_safely()
+        while self._now_ns() < deadline:
+            self._sleep(min(1 / CLIP_FPS, (deadline - self._now_ns()) / 1e9))
+            self._sample_safely()  # the sampler thread does it too; the ring drops duplicates
+        clip = self._recent.between(
+            max(0, event.monotonic_ns - CLIP_BEFORE_S * 1_000_000_000), deadline
+        )
+        before = sum(f.ts.monotonic_ns <= event.monotonic_ns for f in clip)
+        saved = _SavedClip(Path(), before, len(clip) - before)
+        try:
+            for frame in frames:
+                self._store.save_frame(frame)
+            saved = replace(saved, directory=self._store.save_clip(record.decision_id, clip, event))
+        except (OSError, RuntimeError) as error:
+            raise DecisionError(
+                f"the evidence of this node_done cannot be saved under {self._store.run_dir} "
+                f"({error}); nothing was recorded. Tell the user."
+            ) from error
+        gaps = [
+            side for side, count in (("before", saved.before), ("after", saved.after)) if count == 0
+        ]
+        note = (
+            f"the clip has no frames {' or '.join(gaps)} the decision (capture stopped or "
+            "sampling failed); only the cited frames show the node. Tell the user."
+            if gaps
+            else None
+        )
+        return saved, note
 
     def _note_frame(self, frame: Frame | None) -> None:
         if frame is None:
@@ -275,7 +419,8 @@ class Workbench:
             if self._newest_frame is None or frame.meta.frame_id > self._newest_frame:
                 self._newest_frame = frame.meta.frame_id
 
-    def _snapshot(self, snapshot_id: str) -> StateSnapshot:
+    def _kept(self, snapshot_id: str) -> tuple[StateSnapshot, Frame | None]:
+        """A kept snapshot and its frame."""
         with self._snapshot_lock:
             snapshot = self._snapshots.get(snapshot_id)
         if snapshot is None:
@@ -297,6 +442,24 @@ class Workbench:
         expect: str | None = None,
     ) -> DecisionRecord:
         """Build and write one decision record; raise `DecisionError` if either fails."""
+        record = self._build(
+            kind, snapshot, decision, reason, intent_id=intent_id, frames=frames, expect=expect
+        )
+        self._write(record)
+        return record
+
+    def _build(
+        self,
+        kind: DecisionKind,
+        snapshot: StateSnapshot,
+        decision: str,
+        reason: str,
+        *,
+        intent_id: str | None,
+        frames: tuple[int, ...] = (),
+        expect: str | None = None,
+    ) -> DecisionRecord:
+        """A decision record, not yet written; raise `DecisionError` if it is invalid."""
         try:
             record = DecisionRecord(
                 decision_id=f"decision-{uuid.uuid4().hex[:12]}",
@@ -312,13 +475,15 @@ class Workbench:
             )
         except ValidationError as error:
             raise DecisionError(f"invalid decision: {error}") from error
+        return record
+
+    def _write(self, record: DecisionRecord) -> None:
         try:
             self._decisions.append(record)
         except OSError as error:
             raise DecisionError(
                 f"the decision log cannot be written ({error}); nothing was sent. Tell the user."
             ) from error
-        return record
 
     def emergency_stop(self, actor: Actor, detail: str = "") -> None:
         """Trip the stop. Clearing it takes the user's physical key; nothing here can."""
@@ -357,8 +522,8 @@ class Workbench:
         until the first has finished observing.
         """
         with self._act_lock:
-            snapshot = self._snapshot(snapshot_id)
-            if snapshot.frame is None:
+            snapshot, frame = self._kept(snapshot_id)
+            if snapshot.frame is None or frame is None:
                 states = " > ".join(snapshot.states) or "unknown"
                 raise DecisionError(
                     f"snapshot {snapshot_id} has no frame (window: {states}), so no input can "
@@ -372,17 +537,18 @@ class Workbench:
             record = self._record(
                 DecisionKind.INPUT, snapshot, decision, reason, intent_id=intent_id, expect=expect
             )
-            return self._act(action, lease, intent_id, snapshot.frame, record, observe_after_ms)
+            return self._act(action, lease, intent_id, frame, record, observe_after_ms)
 
     def _act(
         self,
         action: Action,
         lease: Lease,
         intent_id: str,
-        based_on: FrameRef,
+        frame: Frame,
         record: DecisionRecord,
         observe_after_ms: int,
     ) -> ActResult:
+        based_on = frame.meta.ref
         intent = ActionIntent(
             intent_id=intent_id,
             ts=self._session.stamp(),
@@ -422,6 +588,8 @@ class Workbench:
             case other:  # execute() returns no other outcome
                 raise AssertionError(f"unexpected outcome {other}")
         reason = None if result.reason is None else result.reason.value
+        # After the input, so saving adds no delay between the decision and the input.
+        frames_saved, frames_note = self._save_quietly([frame])
         return ActResult(
             outcome=outcome,
             reason=reason,
@@ -436,6 +604,8 @@ class Workbench:
             after_frame=None if after is None else after.meta.frame_id,
             change=change,
             change_note=note,
+            frames_saved=frames_saved,
+            frames_note=frames_note,
             input=self.input_status(),
         )
 
@@ -465,6 +635,17 @@ def running_commit() -> str:
     except OSError, subprocess.SubprocessError:
         return "unknown"
     return result.stdout.strip() or "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class _SavedClip:
+    directory: Path
+    before: int
+    after: int
+
+
+def _joined(first: str | None, second: str) -> str:
+    return second if first is None else f"{first}; {second}"
 
 
 def _rounded(value: float | None) -> float | None:
