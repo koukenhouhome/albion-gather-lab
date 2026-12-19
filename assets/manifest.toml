@@ -45,8 +45,9 @@ tracked = true
 # Issue #45 field observation (2026-12-19, two game sessions, workbench run 20261218-235911-429b).
 # Split by contiguous segment (decided before capture): segments a/c -> tune, b/d -> holdout.
 # index.csv per dataset: session, segment, frame id, layer, state_hint (capture-time hint, not a
-# reviewed label; reviewing is #46), lighting. Login frames show the account e-mail: local only,
-# never attach them to issues or pull requests.
+# reviewed label), lighting. The holdout set also has labels.csv, the reviewed labels (#46; format:
+# agl_agent.state_eval.labels). Login frames show the account e-mail: local only, never attach
+# them to issues or pull requests.
 
 [[assets]]
 id = "state_obs_tune_v1"
@@ -62,12 +63,12 @@ file_list = "assets/datasets/state_obs_tune_v1.files.tsv"
 [[assets]]
 id = "state_obs_holdout_v1"
 kind = "dataset"
-description = "37 full frames from the holdout segments of 2 game sessions, never used to adjust detection elements; held for #46."
+description = "37 full frames from the holdout segments of 2 game sessions, never used to adjust detection elements; labels.csv per state (#46)."
 purpose = "holdout_test"
 path = "datasets/state_obs_holdout_v1"
-files = 38
-size = 105209720
-sha256 = "7811e8881f06e45f78add222a5dcf0bca4a92945d943767490d4be6a2e86fdbf"
+files = 39
+size = 105214437
+sha256 = "922f470bd7eabe74506526538c9e593ff95115ae89bfe9d76f4a71a8bbbcc7f4"
 file_list = "assets/datasets/state_obs_holdout_v1.files.tsv"
 
 [[assets]]
