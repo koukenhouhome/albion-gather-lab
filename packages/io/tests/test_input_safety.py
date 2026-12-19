@@ -442,6 +442,7 @@ def test_emergency_stop_tool_trips_but_nothing_public_clears_it(rig: InputRig) -
         "close",
         "emergency_stop",
         "execute",
+        "holds_lease",
         "poll",
         "release_lease",
         "renew_lease",
@@ -547,6 +548,45 @@ def test_human_input_during_a_sequence_aborts_it(rig: InputRig) -> None:
 
     assert (result.outcome, result.reason) == (AuditOutcome.ABORTED, Reason.NO_LEASE)
     assert len(rig.input.batches) == 1
+
+
+def test_a_revocation_with_a_reason_aborts_the_sequence_and_refuses_with_it(
+    rig: InputRig,
+) -> None:
+    """Issue #56: the workbench guard says why; later calls with that lease hear it too."""
+    sequence = ActionSequence(
+        steps=(
+            TimedStep(at_ms=0, action=KeyTap(scan_code=0x39)),
+            TimedStep(at_ms=500, action=KeyTap(scan_code=0x39)),
+        )
+    )
+    lease = rig.lease()
+    rig.clock.call_at(
+        0.2,
+        lambda: rig.controller.revoke_lease(
+            Actor.SYSTEM, "target plate", reason=Reason.ENGAGED, lease=lease
+        ),
+    )
+
+    result = rig.controller.execute(rig.intent(sequence), lease)
+
+    assert (result.outcome, result.reason) == (AuditOutcome.ABORTED, Reason.ENGAGED)
+    assert len(rig.input.batches) == 1
+    assert (AuditOutcome.REVOKED, "engaged") in rig.outcomes(AuditKind.LEASE)
+    later = rig.controller.execute(rig.intent(KeyTap(scan_code=0x39)), lease)
+    assert (later.outcome, later.reason) == (AuditOutcome.REJECTED, Reason.ENGAGED)
+    assert "target plate" in later.detail
+    assert not rig.controller.holds_lease(lease)
+
+
+def test_a_revocation_names_its_lease_and_spares_a_newer_one(rig: InputRig) -> None:
+    old = rig.lease()
+    new = rig.lease()  # the same issuer asks again: the old lease ends
+
+    assert rig.controller.revoke_lease(reason=Reason.ENGAGED, lease=old) is False
+    assert rig.controller.holds_lease(new)
+    assert rig.controller.revoke_lease(Actor.USER) is True
+    assert not rig.controller.holds_lease(new)
 
 
 def test_pause_does_not_resume_and_needs_2_s_of_quiet(rig: InputRig) -> None:

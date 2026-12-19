@@ -31,6 +31,11 @@ Audit failures: a grant or an action whose record cannot be written raises `OSEr
 lease ends, the emergency stop) never raise: the change happens anyway, and the failure is only
 remembered, so the watchdog keeps running and the refusals above begin.
 
+Revoking with a reason (Issue #56): a caller's monitor may take the lease away and say why
+(`revoke_lease(reason=...)`). The controller remembers the last such revocation, so the running
+action it cuts short, and every later call presenting that lease, reports that reason instead of
+a bare `no_lease`.
+
 Clearing the emergency stop: no public method does it. Only a key-down of the stop key that the
 monitor saw without the injected flag clears it (decision 2). Python cannot hide attributes; the
 boundary that holds is that Claude reaches this library only through the workbench tools (#7),
@@ -141,6 +146,10 @@ class Reason(StrEnum):
     INJECTED_HOTKEY = "injected_hotkey"
     INTERRUPTED = "interrupted"
     AUDIT_UNAVAILABLE = "audit_unavailable"
+    # Given by a caller's own monitor when it revokes the lease (the workbench guard, Issue #56).
+    ENGAGED = "engaged"
+    GUARD_ERROR = "guard_error"
+    GUARD_BLIND = "guard_blind"
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,6 +290,8 @@ class InputController:
         self._audit_ids = itertools.count(1)
         self._audit_failure: str | None = None
         """Why a record could not be written; once set, no lease and no input until a restart."""
+        self._revoked: tuple[Lease, Reason, str] | None = None
+        """The last lease revoked with a reason, and why; refusals for that lease report it."""
 
     # --- lifecycle ---------------------------------------------------------------------------
 
@@ -410,12 +421,37 @@ class InputController:
                     AuditOutcome.RELEASED, Actor(lease.holder.value), Reason.REQUESTED, ""
                 )
 
-    def revoke_lease(self, actor: Actor = Actor.USER, detail: str = "") -> None:
-        """Take the lease away from whoever holds it (the user may at any time, decision 4)."""
+    def revoke_lease(
+        self,
+        actor: Actor = Actor.USER,
+        detail: str = "",
+        *,
+        reason: Reason | None = None,
+        lease: Lease | None = None,
+    ) -> bool:
+        """Take the lease away from whoever holds it (the user may at any time, decision 4).
+
+        With `lease`, only if that lease is still the one held, so a check made against an old
+        lease cannot end a newer one. With `reason`, refusals for this lease report it from now on
+        (a running action included) instead of `no_lease`. Returns whether a lease was revoked.
+        """
         with self._lock:
             self._drain()
-            if self._lease is not None:
-                self._end_lease(AuditOutcome.REVOKED, actor, Reason.REQUESTED, detail)
+            self._tick(self._clock.now_ns())
+            if self._lease is None or (lease is not None and self._current(lease) is None):
+                return False
+            revoked = self._lease.lease
+            if reason is not None:
+                self._revoked = (revoked, reason, detail)
+            self._end_lease(AuditOutcome.REVOKED, actor, reason or Reason.REQUESTED, detail)
+            return True
+
+    def holds_lease(self, lease: Lease) -> bool:
+        """Whether `lease` is the lease held now (not released, revoked or expired)."""
+        with self._lock:
+            self._drain()
+            self._tick(self._clock.now_ns())
+            return self._current(lease) is not None
 
     # --- actions -----------------------------------------------------------------------------
 
@@ -555,6 +591,9 @@ class InputController:
         if not self._monitor.alive:
             raise _Refusal(Reason.MONITOR_DOWN)
         if self._current(lease) is None:
+            revoked = self._revoked
+            if revoked is not None and revoked[0] == lease:
+                raise _Refusal(revoked[1], f"the lease was revoked: {revoked[2]}")
             raise _Refusal(Reason.NO_LEASE, "the lease was revoked, released or expired")
         if lease.holder is not intent.issuer:
             raise _Refusal(Reason.ISSUER_MISMATCH, f"lease of {lease.holder}")

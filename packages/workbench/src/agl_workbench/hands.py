@@ -222,6 +222,12 @@ _HINTS: Final[dict[str, str]] = {
     Reason.NOT_HELD: "Release only what is held: press it first, in this or an earlier call.",
     Reason.HOLD_TOO_LONG: "Nothing may stay held longer than 10 s.",
     Reason.BUSY: "Another input call is still running; wait for it.",
+    Reason.ENGAGED: "The workbench saw a target plate (attacked, or a target selected) and took "
+    "the lease back. Do not take it again: record a hand_back decision and hand over to the user.",
+    Reason.GUARD_ERROR: "The workbench's engaged check failed, so it took the lease back. Do not "
+    "take it again: hand over to the user and tell them the detail.",
+    Reason.GUARD_BLIND: "The workbench had no fresh frame to check for a target, so it took the "
+    "lease back. Check get_status (capture, window); hand over to the user if it stays so.",
 }
 
 

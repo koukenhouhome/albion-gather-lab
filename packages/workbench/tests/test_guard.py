@@ -1,0 +1,228 @@
+"""The guard takes Claude's lease back when the game shows a target plate (Issue #56)."""
+
+import datetime
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from agl_contracts import (
+    ActionSequence,
+    AuditKind,
+    AuditOutcome,
+    InputAudit,
+    KeyDown,
+    KeyTap,
+    KeyUp,
+    TimedStep,
+)
+from agl_io.capture import Pixels
+from agl_io.input import AuditLog, RawKey, Reason
+from agl_io.testing import GEOMETRY
+from agl_workbench.decisions import DecisionLog
+from agl_workbench.evidence import frame_path
+from agl_workbench.hands import hint_for
+from agl_workbench.reconcile import reconcile
+from agl_workbench.service import GUARD_BLIND_S
+from agl_workbench.testing import RUN_ID, WorkbenchRig, ready_to_act
+
+# BGR colours of the game's interface, as in the agent's screen-layer tests.
+BEIGE = (170, 205, 230)
+GROUND = (60, 110, 170)
+W = 0x11
+
+
+def in_game(target: bool = False) -> Pixels:
+    """An in-game frame: the name plate, and with `target` the target plate next to it."""
+    image = np.zeros((GEOMETRY.height, GEOMETRY.width, 4), dtype=np.uint8)
+    image[..., :3] = GROUND
+    image[..., 3] = 255
+    image[20:40, 90:190, :3] = BEIGE
+    if target:
+        image[20:40, 335:445, :3] = BEIGE
+    return image
+
+
+def lease_records(rig: WorkbenchRig) -> list[InputAudit]:
+    return [r for r in rig.audit.records if r.kind is AuditKind.LEASE]
+
+
+def actions(rig: WorkbenchRig) -> list[InputAudit]:
+    return [r for r in rig.audit.records if r.kind is AuditKind.ACTION]
+
+
+@pytest.fixture
+def held(rig: WorkbenchRig) -> str:
+    """Claude holds the lease in the game, which shows no target; returns the snapshot id."""
+    snapshot_id = ready_to_act(rig)
+    rig.push(pixels=in_game())
+    assert rig.workbench.guard_once() is None
+    return snapshot_id
+
+
+# --- criterion 1 and 3: the lease is taken back, idle or mid-sequence --------------------------
+
+
+def test_a_target_plate_while_idle_revokes_the_lease_and_saves_the_frame(
+    rig: WorkbenchRig, held: str
+) -> None:
+    rig.push(pixels=in_game(target=True))
+    frame = rig.eyes.latest()
+    assert frame is not None
+
+    assert rig.workbench.guard_once() is Reason.ENGAGED
+
+    assert rig.controller.status().lease_holder is None
+    revoked = lease_records(rig)[-1]
+    assert (revoked.outcome, revoked.reason) == (AuditOutcome.REVOKED, "engaged")
+    assert f"frame {frame.meta.frame_id}" in revoked.detail
+    assert frame_path(rig.config.frames_dir, RUN_ID, frame.meta.frame_id).is_file()
+
+
+def test_a_target_plate_mid_sequence_aborts_it_and_releases_the_held_key(
+    rig: WorkbenchRig, held: str
+) -> None:
+    sequence = ActionSequence(
+        steps=(
+            TimedStep(at_ms=0, action=KeyDown(scan_code=W)),
+            TimedStep(at_ms=2_000, action=KeyUp(scan_code=W)),
+            TimedStep(at_ms=2_100, action=KeyTap(scan_code=W)),
+        )
+    )
+    revoked_at: list[int] = []
+
+    def attacked() -> None:
+        rig.push(pixels=in_game(target=True))
+        rig.workbench.guard_once()
+        revoked_at.append(rig.clock.now_ns())
+
+    rig.clock.call_at(0.5, attacked)
+    result = rig.workbench.act(sequence, held, "walk", "walk to the node", 0)
+
+    assert (result.outcome.value, result.reason) == ("aborted", "engaged")
+    assert result.hint == hint_for("engaged")
+    assert result.steps_done == 1
+    # The held key went up when the lease was revoked, within the same guard round.
+    released = [r for r in rig.audit.records if r.kind is AuditKind.RELEASE]
+    assert released[-1].reason == "engaged"
+    assert rig.input.sent_ns[-1] == revoked_at[0]
+    assert rig.input.events[-1] == RawKey(W, False, False)
+    assert rig.controller.status().held_keys == 0
+
+
+def test_without_a_lease_the_guard_does_nothing(rig: WorkbenchRig) -> None:
+    ready_to_act(rig)
+    rig.workbench.release_input()
+    before = len(rig.audit.records)
+    rig.push(pixels=in_game(target=True))
+
+    assert rig.workbench.guard_once() is None
+    assert len(rig.audit.records) == before
+    assert not list(rig.config.frames_dir.glob("**/*.png"))
+
+
+def test_a_frame_without_a_target_leaves_the_lease_alone(rig: WorkbenchRig, held: str) -> None:
+    rig.push(pixels=in_game())
+    assert rig.workbench.guard_once() is None
+    assert rig.controller.status().lease_holder is not None
+
+
+def test_each_frame_is_judged_once(
+    rig: WorkbenchRig, held: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+    probe = rig.eyes.probe
+
+    def counted() -> object:
+        calls.append(1)
+        return probe()
+
+    monkeypatch.setattr(rig.eyes, "probe", counted)
+    rig.push(pixels=in_game())
+    rig.workbench.guard_once()
+    rig.workbench.guard_once()
+    assert len(calls) == 1
+
+
+# --- criterion 2: Claude is told why, and the logs still reconcile -----------------------------
+
+
+def test_the_next_call_is_refused_with_engaged_and_a_hand_back_hint(
+    rig: WorkbenchRig, held: str, tmp_path: Path
+) -> None:
+    rig.push(pixels=in_game(target=True))
+    rig.workbench.guard_once()
+
+    result = rig.workbench.act(KeyTap(scan_code=W), held, "tap", "test", 0)
+
+    assert (result.outcome.value, result.reason) == ("rejected", "engaged")
+    assert result.hint is not None
+    assert "hand_back" in result.hint
+    assert not rig.input.batches
+
+    audit, decisions = AuditLog(tmp_path / "audit"), DecisionLog(tmp_path / "decisions")
+    for record in rig.audit.records:
+        audit.append(record)
+    for decision in rig.decisions.records:
+        decisions.append(decision)
+    today = datetime.date.today()
+    assert reconcile(tmp_path, today, today).clean
+
+
+def test_a_new_lease_after_the_hand_back_is_guarded_again(rig: WorkbenchRig, held: str) -> None:
+    rig.push(pixels=in_game(target=True))
+    rig.workbench.guard_once()
+    rig.workbench.release_input()
+    rig.workbench.acquire_input()
+
+    # Same frame, new lease: it is judged again for the new lease.
+    assert rig.workbench.guard_once() is Reason.ENGAGED
+
+
+# --- the guard fails closed ------------------------------------------------------------------
+
+
+def test_no_fresh_frame_revokes_the_lease(rig: WorkbenchRig, held: str) -> None:
+    rig.clock.advance(GUARD_BLIND_S + 0.1)
+
+    assert rig.workbench.guard_once() is Reason.GUARD_BLIND
+    assert lease_records(rig)[-1].reason == "guard_blind"
+    assert rig.controller.status().lease_holder is None
+
+
+def test_a_failing_check_revokes_the_lease_and_the_guard_keeps_going(
+    rig: WorkbenchRig, held: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken() -> object:
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(rig.eyes, "probe", broken)
+    rig.push(pixels=in_game())
+
+    assert rig.workbench.guard_once() is Reason.GUARD_ERROR
+    revoked = lease_records(rig)[-1]
+    assert revoked.reason == "guard_error"
+    assert "probe failed" in revoked.detail
+    assert rig.workbench.guard_once() is None  # no lease any more; still no exception
+
+
+def test_an_old_lease_cannot_end_a_newer_one(rig: WorkbenchRig, held: str) -> None:
+    old = rig.workbench._lease  # pyright: ignore[reportPrivateUsage]
+    assert old is not None
+    rig.workbench.acquire_input()  # replaces the lease
+
+    assert not rig.controller.revoke_lease(reason=Reason.ENGAGED, lease=old)
+    assert rig.controller.status().lease_holder is not None
+
+
+def test_the_guard_thread_starts_and_stops_with_the_workbench(tmp_path: Path) -> None:
+    rig = WorkbenchRig(tmp_path)
+    rig.workbench._background = True  # pyright: ignore[reportPrivateUsage]
+    rig.workbench.start()
+    try:
+        guard = rig.workbench._guard  # pyright: ignore[reportPrivateUsage]
+        assert guard is not None
+        assert guard.is_alive()
+    finally:
+        rig.workbench.close()
+    assert not guard.is_alive()
