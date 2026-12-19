@@ -30,7 +30,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -312,8 +312,8 @@ class Workbench:
                     "cite frames of kept snapshots (get_state) or recent screenshots, or call "
                     "get_state now and cite its frame. Nothing was recorded."
                 )
-            clip = self._save_node_done(record, to_save)
-            saved, note = True, None
+            clip, note = self._save_node_done(record, to_save)
+            saved = True
         else:
             saved, note = self._save_quietly(to_save)
             if missing:
@@ -327,7 +327,9 @@ class Workbench:
             run_id=self._run_id,
             frames_saved=saved,
             frames_note=note,
-            clip_dir=None if clip is None else str(clip),
+            clip_dir=None if clip is None else str(clip.directory),
+            clip_frames_before=None if clip is None else clip.before,
+            clip_frames_after=None if clip is None else clip.after,
         )
 
     def _find_frames(
@@ -352,32 +354,52 @@ class Workbench:
         return found, missing
 
     def _save_quietly(self, frames: list[Frame]) -> tuple[bool, str | None]:
-        """Save `frames` as PNGs; report a failure instead of raising it."""
+        """Save `frames` as PNGs; report a failure instead of raising it.
+
+        Any failure, an encoding error included: after an input this runs once the input has
+        been sent, and an exception would tell Claude the input failed."""
         try:
             for frame in frames:
                 self._store.save_frame(frame)
-        except OSError as error:
+        except Exception as error:
             return False, f"frames could not be saved under {self._store.run_dir}: {error}"
         return True, None
 
-    def _save_node_done(self, record: DecisionRecord, frames: list[Frame]) -> Path:
+    def _save_node_done(
+        self, record: DecisionRecord, frames: list[Frame]
+    ) -> tuple[_SavedClip, str | None]:
         """Save the cited frames and the clip around the decision: `CLIP_BEFORE_S` before it and
-        `CLIP_AFTER_S` after it, waiting for the latter. Raises `DecisionError` if that fails."""
+        `CLIP_AFTER_S` after it, waiting for the latter. Raises `DecisionError` if that fails.
+
+        Also returns a note when the clip lacks frames before or after the decision (capture
+        stopped, or sampling failed), so Claude can tell the user the evidence is thin."""
         event = record.ts
         self.sample_clip()
         for _ in range(CLIP_AFTER_S * CLIP_FPS):
             self._sleep(1 / CLIP_FPS)
             self.sample_clip()  # the sampler thread does it too; the ring drops duplicates
         clip = self._recent.since(max(0, event.monotonic_ns - CLIP_BEFORE_S * 1_000_000_000))
+        before = sum(f.ts.monotonic_ns <= event.monotonic_ns for f in clip)
+        saved = _SavedClip(Path(), before, len(clip) - before)
         try:
             for frame in frames:
                 self._store.save_frame(frame)
-            return self._store.save_clip(record.decision_id, clip, event)
-        except OSError as error:
+            saved = replace(saved, directory=self._store.save_clip(record.decision_id, clip, event))
+        except (OSError, RuntimeError) as error:
             raise DecisionError(
                 f"the evidence of this node_done cannot be saved under {self._store.run_dir} "
                 f"({error}); nothing was recorded. Tell the user."
             ) from error
+        gaps = [
+            side for side, count in (("before", saved.before), ("after", saved.after)) if count == 0
+        ]
+        note = (
+            f"the clip has no frames {' or '.join(gaps)} the decision (capture stopped or "
+            "sampling failed); only the cited frames show the node. Tell the user."
+            if gaps
+            else None
+        )
+        return saved, note
 
     def _note_frame(self, frame: Frame | None) -> None:
         if frame is None:
@@ -602,6 +624,13 @@ def running_commit() -> str:
     except OSError, subprocess.SubprocessError:
         return "unknown"
     return result.stdout.strip() or "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class _SavedClip:
+    directory: Path
+    before: int
+    after: int
 
 
 def _joined(first: str | None, second: str) -> str:

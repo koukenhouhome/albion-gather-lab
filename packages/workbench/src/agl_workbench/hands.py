@@ -273,6 +273,11 @@ class DecisionReceipt(_Model):
     """Whether the snapshot's frame and the cited frames are on disk (Issue #55). Always true
     for node_done, which is refused when they cannot be saved."""
     frames_note: str | None
-    """Why they are not; the decision was recorded anyway. Tell the user."""
+    """Why they are not, or (node_done) why the clip is thin; the decision was recorded anyway.
+    Tell the user."""
     clip_dir: str | None = None
     """node_done only: the directory with the clip around the decision."""
+    clip_frames_before: int | None = None
+    """node_done only: clip frames up to the decision; 0 is explained in frames_note."""
+    clip_frames_after: int | None = None
+    """node_done only: clip frames after the decision; 0 is explained in frames_note."""

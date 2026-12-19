@@ -103,7 +103,7 @@ uv run python -m agl_workbench
 
 - 被输入库拒绝的调用也有记录，因为记录先写。
 - 下面这些情况作为参数错误，返回工具错误，什么都不发送，审计日志和决策记录都没有这次调用：快照编号不存在或已经过期；快照没有帧（`no_window`、`minimized`）；`decision` 或 `reason` 为空或太长；**决策记录写不进去**（例如磁盘满）。最后一种要告诉用户。
-- 不发输入的决定用 `record_decision` 记录，也要带 `snapshot_id`、`decision` 和 `reason`，没有 `intent_id`。`node_done` 必须用 `frames` 写明依据的帧编号（例如节点消失前后的两帧），以便回查画面；这次运行还没截到的帧编号会被拒绝。引用的帧要是 Claude 看过的帧（`get_state` 或 `screenshot` 返回的）：`node_done` 引用已经不在内存里的帧会被拒绝，提示先 `get_state` 再引用它的帧。返回值里的 `frames_saved`、`frames_note`、`clip_dir` 见“保存的画面”。
+- 不发输入的决定用 `record_decision` 记录，也要带 `snapshot_id`、`decision` 和 `reason`，没有 `intent_id`。`node_done` 必须用 `frames` 写明依据的帧编号（例如节点消失前后的两帧），以便回查画面；这次运行还没截到的帧编号会被拒绝。引用的帧要是 Claude 看过的帧（`get_state` 或 `screenshot` 返回的）：`node_done` 引用已经不在内存里的帧会被拒绝，提示先 `get_state` 再引用它的帧。返回值里的 `frames_saved`、`frames_note`、`clip_dir`、`clip_frames_before`、`clip_frames_after` 见“保存的画面”。
 - 输入租约在写记录之前取定：写记录期间租约被收回或换成新的，这次输入按 `no_lease` 拒绝，不会借用新租约。
 - 决策记录文件的最后一行不完整时（例如上次写到一半磁盘满了），工作台拒绝再写，输入也随之被拒绝，要先手工修好文件。
 
@@ -117,6 +117,7 @@ uv run python -m agl_workbench
 | `node_done` 前 20 秒、后 5 秒的片段，每秒 2 帧，JPEG（质量 90） | `node_done` 时，等 5 秒收集“之后”的画面再写          | `frames\<运行编号>\clips\<决策编号>\f<帧编号>.jpg` |
 | 片段的索引：每帧的文件名、帧编号、相对决策的时间（`offset_ms`） | 片段最后写，有它说明片段完整                         | `frames\<运行编号>\clips\<决策编号>\clip.json`     |
 
+- `node_done` 返回片段目录 `clip_dir` 和决策之前、之后的片段帧数（`clip_frames_before`、`clip_frames_after`）。某一边是 0（截屏停了，或者取帧失败）时照样记录，`frames_note` 写明片段不全，要告诉用户：这时只有引用的 PNG 能证明节点消失。
 - 同一帧只写一次。最近的画面放在内存里一个固定大小的环形缓冲区里（每秒 2 帧、最多 50 张 JPEG，约 20 MB），不会无限增长。
 - **写盘失败**（磁盘满、目录只读）：`act`、`act_sequence` 照常执行，返回 `frames_saved: false` 和原因；`wait`、`hand_back`、`give_up` 照常记录，同样返回原因。`node_done` 的帧或片段存不下时拒绝，不写这条记录：它存在的意义就是留证据。缺图像不会让输入变得不安全，缺决策记录才会，所以两者的处理不同（Issue #55 决定第 3 条）。
 - **容量上限 20 GB**：工作台启动时，`frames` 超过 20 GB 就按整次运行从最旧的开始删，直到降到上限以下，删了哪些会打印在终端里。当前这次运行和目录里有 `KEEP` 文件的运行不删。要保留的运行（例如验收演示那次），在它的目录里放一个空的 `KEEP` 文件：

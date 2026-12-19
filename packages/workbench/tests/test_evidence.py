@@ -123,7 +123,12 @@ def test_node_done_saves_its_frames_and_a_clip_before_and_after(
     receipt = node_done(rig, view.snapshot.snapshot_id, (view.frame.meta.frame_id,))
 
     assert receipt.frames_saved
+    assert receipt.frames_note is None
     assert receipt.clip_dir is not None
+    assert receipt.clip_frames_before is not None
+    assert receipt.clip_frames_before >= 2 * (CLIP_BEFORE_S - 1)
+    assert receipt.clip_frames_after is not None
+    assert receipt.clip_frames_after > 0
     clip = Path(receipt.clip_dir)
     index = json.loads((clip / CLIP_INDEX).read_text(encoding="utf-8"))
     offsets = [entry["offset_ms"] for entry in index["frames"]]
@@ -169,6 +174,19 @@ def test_the_ring_is_bounded_and_keeps_about_two_frames_a_second(rig: WorkbenchR
     assert min(gaps) >= 450_000_000
 
 
+def test_node_done_says_so_when_the_clip_has_nothing_after_it(rig: WorkbenchRig) -> None:
+    rig.see_game()
+    play(rig, 5)
+    view = rig.workbench.get_state()
+    assert view.frame is not None
+    # rig.live stays off: no frame arrives while node_done waits, as when capture stops.
+    receipt = node_done(rig, view.snapshot.snapshot_id, (view.frame.meta.frame_id,))
+    assert receipt.clip_frames_after == 0
+    assert receipt.frames_note is not None
+    assert "no frames after" in receipt.frames_note
+    assert len(rig.decisions.records) == 1
+
+
 # --- criterion 4: when frames cannot be written ----------------------------------------------
 
 
@@ -187,6 +205,22 @@ def test_act_still_runs_when_its_frame_cannot_be_saved(rig: WorkbenchRig) -> Non
     assert result.frames_note is not None
     assert "could not be saved" in result.frames_note
     assert rig.input.batches  # the click was sent
+
+
+def test_an_encoding_error_after_the_input_does_not_turn_act_into_an_error(
+    rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot_id = ready_to_act(rig)
+
+    def broken(*_: object) -> bytes:
+        raise RuntimeError("could not encode a png image")
+
+    monkeypatch.setattr("agl_workbench.evidence.encode", broken)
+    result = rig.workbench.act(CLICK, snapshot_id, "click the node", "one node in reach", 0)
+    assert result.outcome.value == "executed"
+    assert result.frames_saved is False
+    assert result.frames_note is not None
+    assert "could not encode" in result.frames_note
 
 
 def test_node_done_is_refused_when_its_evidence_cannot_be_saved(rig: WorkbenchRig) -> None:

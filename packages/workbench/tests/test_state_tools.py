@@ -251,6 +251,8 @@ def test_a_wait_is_recorded_without_an_intent(rig: WorkbenchRig, client: TestCli
         "frames_saved": True,
         "frames_note": None,
         "clip_dir": None,
+        "clip_frames_before": None,
+        "clip_frames_after": None,
     }
     assert (record.kind, record.intent_id, record.frames) == (DecisionKind.WAIT, None, ())
     assert rig.input.batches == []
