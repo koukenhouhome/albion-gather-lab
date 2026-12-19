@@ -7,9 +7,9 @@ from agl_io.window import ALBION_EXE, Rect, probe_game
 
 def classify(system: FakeSystem) -> tuple[str, ...]:
     result = GAME_TREE.classify(Scene(probe=probe_game(system), frame=None), None)
-    assert all(
-        r.source.frame is None and r.source.detector == "window_probe" for r in result.elements
-    )
+    window = [r for r in result.elements if r.state in (NO_WINDOW, MINIMIZED, VISIBLE)]
+    assert window
+    assert all(r.source.frame is None and r.source.detector == "window_probe" for r in window)
     return result.states
 
 
