@@ -48,6 +48,11 @@ class WorkbenchConfig:
         return self.data_root / "decisions"
 
     @property
+    def frames_dir(self) -> Path:
+        """Frames cited by decisions and clips around `node_done` (Issue #55)."""
+        return self.data_root / "frames"
+
+    @property
     def hosts(self) -> tuple[str, ...]:
         """The `Host` values a local client sends; anything else is DNS rebinding."""
         return (f"{HOST}:{self.port}", f"localhost:{self.port}")

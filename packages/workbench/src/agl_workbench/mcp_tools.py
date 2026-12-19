@@ -42,7 +42,9 @@ _INSTRUCTIONS: Final = (
     "frame: it is sharper and cheaper. To act: call get_state (it pins the frame it judged), call "
     "acquire_input, then act or act_sequence with snapshot_id set to the snapshot's id and a "
     "decision and reason; the snapshot's frame is the frame the input is based on. Record "
-    "decisions that send no input (wait, node_done, hand_back, give_up) with record_decision. "
+    "decisions that send no input (wait, node_done, hand_back, give_up) with record_decision; "
+    "node_done cites frames you were shown (from get_state or screenshot) and waits about 5 s to "
+    "save a clip of the picture around it. If a result says frames_saved is false, tell the user. "
     "Give the lease back with release_input when done. Every safety check is enforced by the "
     "input layer; a refusal comes back as outcome 'rejected' with a reason and a hint. If the "
     "user's own input or the emergency stop took the lease away, stop and ask the user before "
@@ -178,14 +180,18 @@ def build_mcp(workbench: Workbench) -> MCPServer:
             list[Annotated[int, Field(ge=0, strict=True)]],
             Field(
                 description="frame_ids the decision was judged from; node_done needs at least "
-                "one (e.g. the frames before and after the node disappeared)."
+                "one (e.g. the frames before and after the node disappeared). Cite frames you "
+                "were shown by get_state or screenshot: they are saved to disk as evidence, and "
+                "node_done refuses frames no longer kept in memory."
             ),
         ] = [],  # noqa: B006 - the server copies arguments; never mutated
         expect: ExpectText = None,
     ) -> DecisionReceipt:
         """Record a decision that sends no input, with its snapshot and reason (ADR 0012).
 
-        Input decisions are recorded by act and act_sequence themselves."""
+        The snapshot's frame and the cited frames are saved to disk. node_done also saves a clip
+        of the 20 s before and 5 s after it, so it takes about 5 s, and it is refused when that
+        evidence cannot be saved. Input decisions are recorded by act and act_sequence."""
         try:
             return workbench.record_decision(
                 DecisionKind(kind),
