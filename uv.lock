@@ -26,12 +26,16 @@ source = { editable = "packages/agent" }
 dependencies = [
     { name = "agl-contracts" },
     { name = "agl-io" },
+    { name = "numpy" },
+    { name = "opencv-python" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "agl-contracts", editable = "packages/contracts" },
     { name = "agl-io", editable = "packages/io" },
+    { name = "numpy", specifier = ">=2.5.5" },
+    { name = "opencv-python", specifier = ">=5.1.0.95" },
 ]
 
 [[package]]

@@ -41,3 +41,42 @@ repository = "albion_visual_gathering_agent"
 path = "datasets/derived/tin_ore_state_v2"
 commit = "8cde630a279abdbb87a793c8384ea703b891d04b"
 tracked = true
+
+# Issue #45 field observation (2026-12-19, two game sessions, workbench run 20261218-235911-429b).
+# Split by contiguous segment (decided before capture): segments a/c -> tune, b/d -> holdout.
+# index.csv per dataset: session, segment, frame id, layer, state_hint (capture-time hint, not a
+# reviewed label; reviewing is #46), lighting. Login frames show the account e-mail: local only,
+# never attach them to issues or pull requests.
+
+[[assets]]
+id = "state_obs_tune_v1"
+kind = "dataset"
+description = "27 full frames from the tune segments of 2 game sessions (client and in-game states, day and night), for adjusting detection elements."
+purpose = "training"
+path = "datasets/state_obs_tune_v1"
+files = 28
+size = 78704231
+sha256 = "10a68e9af2aab972c2a2abf7e9f3a02786c691c3942e4dc88aeadf36671fd451"
+file_list = "assets/datasets/state_obs_tune_v1.files.tsv"
+
+[[assets]]
+id = "state_obs_holdout_v1"
+kind = "dataset"
+description = "37 full frames from the holdout segments of 2 game sessions, never used to adjust detection elements; held for #46."
+purpose = "holdout_test"
+path = "datasets/state_obs_holdout_v1"
+files = 38
+size = 105209720
+sha256 = "7811e8881f06e45f78add222a5dcf0bca4a92945d943767490d4be6a2e86fdbf"
+file_list = "assets/datasets/state_obs_holdout_v1.files.tsv"
+
+[[assets]]
+id = "tin_ore_holdout_v1"
+kind = "dataset"
+description = "26 in-game frames with T3 tin ore nodes from the holdout segments, never used for training or model selection; unlabeled (boxes in #46)."
+purpose = "holdout_test"
+path = "datasets/tin_ore_holdout_v1"
+files = 27
+size = 80722267
+sha256 = "4c0d54b8b7f7efa5552c14c868b33a6edc66665fbd1393ea159198f2563f99dd"
+file_list = "assets/datasets/tin_ore_holdout_v1.files.tsv"
