@@ -298,3 +298,68 @@ def test_clean_up_reports_when_only_spared_runs_are_left(tmp_path: Path) -> None
     result = clean_up(tmp_path, "20261202-100000-bbbb", limit_bytes=1000)
     assert result.removed == ()
     assert result.left_bytes > 1000
+
+
+# --- Codex review ------------------------------------------------------------------------------
+
+
+def test_clean_up_never_deletes_directories_that_are_not_runs(tmp_path: Path) -> None:
+    make_run(tmp_path, "20261201-100000-aaaa", 400)
+    archive = tmp_path / "manual-archive"
+    archive.mkdir()
+    (archive / "frame.png").write_bytes(b"x" * 900)
+    result = clean_up(tmp_path, "20261209-100000-ffff", limit_bytes=1000)
+    assert result.removed == ("20261201-100000-aaaa",)
+    assert (archive / "frame.png").exists()
+    assert result.left_bytes == 900
+
+
+def test_review_checks_every_clip_file_and_rejects_a_bad_index(
+    rig: WorkbenchRig, tmp_path: Path
+) -> None:
+    rig.see_game()
+    play(rig, 3)
+    view = rig.workbench.get_state()
+    assert view.frame is not None
+    rig.live = True
+    receipt = node_done(rig, view.snapshot.snapshot_id, (view.frame.meta.frame_id,))
+    assert receipt.clip_dir is not None
+    save_log(rig, tmp_path)
+    today = datetime.date.today().isoformat()
+    args = ["--from", today, "--data-root", str(tmp_path)]
+    assert review_main(args) == 0
+    clip = Path(receipt.clip_dir)
+    next(clip.glob("*.jpg")).unlink()
+    assert review_main(args) == 1
+    (clip / CLIP_INDEX).write_text('{"frames": [{"file": "f1.jpg"}]}', encoding="utf-8")
+    assert review_main(args) == 2
+
+
+def test_a_wait_is_recorded_before_its_pictures_are_saved(rig: WorkbenchRig) -> None:
+    rig.see_game()
+    snapshot_id = rig.workbench.get_state().snapshot.snapshot_id
+    rig.decisions.fail = True
+    with pytest.raises(DecisionError, match="decision log"):
+        rig.workbench.record_decision(
+            DecisionKind.WAIT, snapshot_id, "wait for the bar", "still filling"
+        )
+    assert not rig.config.frames_dir.exists()  # nothing saved for a decision not recorded
+
+
+def test_a_sampling_failure_during_node_done_leaves_a_thin_clip_not_an_error(
+    rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.see_game()
+    play(rig, 5)
+    view = rig.workbench.get_state()
+    assert view.frame is not None
+
+    def broken(*_: object) -> bool:
+        raise RuntimeError("could not encode a jpeg image")
+
+    monkeypatch.setattr(RecentFrames, "offer", broken)
+    rig.live = True
+    receipt = node_done(rig, view.snapshot.snapshot_id, (view.frame.meta.frame_id,))
+    assert receipt.clip_frames_after == 0
+    assert receipt.frames_note is not None
+    assert len(rig.decisions.records) == 1

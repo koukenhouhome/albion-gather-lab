@@ -175,10 +175,15 @@ class Workbench:
         if frame is not None:
             self._recent.offer(frame)
 
+    def _sample_safely(self) -> None:
+        """Sample, ignoring a failure: a missing clip frame shows up as a thin clip, which
+        node_done reports."""
+        with contextlib.suppress(Exception):
+            self.sample_clip()
+
     def _sample_loop(self) -> None:
         while not self._stop_sampling.is_set():
-            with contextlib.suppress(Exception):
-                self.sample_clip()
+            self._sample_safely()
             self._stop_sampling.wait(1 / CLIP_FPS)
 
     def status(self) -> WorkbenchStatus:
@@ -314,12 +319,15 @@ class Workbench:
                 )
             clip, note = self._save_node_done(record, to_save)
             saved = True
+            self._write(record)
         else:
+            # The record first: on a nearly full disk an optional picture must not take the
+            # room the record needs.
+            self._write(record)
             saved, note = self._save_quietly(to_save)
             if missing:
                 saved = False
                 note = _joined(note, f"frames {missing} are no longer kept and were not saved")
-        self._write(record)
         return DecisionReceipt(
             decision_id=record.decision_id,
             kind=kind,
@@ -374,11 +382,14 @@ class Workbench:
         Also returns a note when the clip lacks frames before or after the decision (capture
         stopped, or sampling failed), so Claude can tell the user the evidence is thin."""
         event = record.ts
-        self.sample_clip()
-        for _ in range(CLIP_AFTER_S * CLIP_FPS):
-            self._sleep(1 / CLIP_FPS)
-            self.sample_clip()  # the sampler thread does it too; the ring drops duplicates
-        clip = self._recent.since(max(0, event.monotonic_ns - CLIP_BEFORE_S * 1_000_000_000))
+        deadline = event.monotonic_ns + CLIP_AFTER_S * 1_000_000_000
+        self._sample_safely()
+        while self._now_ns() < deadline:
+            self._sleep(min(1 / CLIP_FPS, (deadline - self._now_ns()) / 1e9))
+            self._sample_safely()  # the sampler thread does it too; the ring drops duplicates
+        clip = self._recent.between(
+            max(0, event.monotonic_ns - CLIP_BEFORE_S * 1_000_000_000), deadline
+        )
         before = sum(f.ts.monotonic_ns <= event.monotonic_ns for f in clip)
         saved = _SavedClip(Path(), before, len(clip) - before)
         try:

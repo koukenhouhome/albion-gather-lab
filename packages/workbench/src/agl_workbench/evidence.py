@@ -17,6 +17,7 @@ outgrows it, sparing the current run and runs marked with a `KEEP` file (Issue #
 
 import json
 import os
+import re
 import shutil
 import threading
 from collections import deque
@@ -39,6 +40,8 @@ _MIN_GAP_NS: Final = int(0.9e9 / CLIP_FPS)
 SIZE_LIMIT_BYTES: Final = 20 * 10**9
 KEEP_MARKER: Final = "KEEP"
 CLIP_INDEX: Final = "clip.json"
+RUN_ID: Final = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
+"""The names `decisions.new_run_id` gives runs; `clean_up` deletes nothing else."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +73,10 @@ class RecentFrames:
         jpeg = encode(frame.pixels, "jpeg")  # outside the lock: about 10 ms at 1080p
         with self._lock:
             newest = self._frames[-1] if self._frames else None
-            if newest is not None and meta.frame_id <= newest.frame_id:
+            if newest is not None and (
+                meta.frame_id <= newest.frame_id
+                or meta.ts.monotonic_ns - newest.ts.monotonic_ns < _MIN_GAP_NS
+            ):
                 return False  # another caller got there first
             self._frames.append(ClipFrame(meta.frame_id, meta.ts, jpeg))
         return True
@@ -79,6 +85,10 @@ class RecentFrames:
         """The kept frames captured at or after `monotonic_ns`, oldest first."""
         with self._lock:
             return tuple(f for f in self._frames if f.ts.monotonic_ns >= monotonic_ns)
+
+    def between(self, start_ns: int, end_ns: int) -> tuple[ClipFrame, ...]:
+        """The kept frames captured from `start_ns` to `end_ns` (both included), oldest first."""
+        return tuple(f for f in self.since(start_ns) if f.ts.monotonic_ns <= end_ns)
 
 
 class FrameStore:
@@ -123,6 +133,7 @@ class FrameStore:
                     "file": name,
                     "frame_id": clip_frame.frame_id,
                     "monotonic_ns": clip_frame.ts.monotonic_ns,
+                    "session_ns": clip_frame.ts.session_ns,
                     "offset_ms": (clip_frame.ts.monotonic_ns - event.monotonic_ns) // 1_000_000,
                 }
             )
@@ -130,6 +141,7 @@ class FrameStore:
             "run_id": self.run_id,
             "decision_id": decision_id,
             "event_monotonic_ns": event.monotonic_ns,
+            "event_session_ns": event.session_ns,
             "fps": CLIP_FPS,
             "frames": entries,
         }
@@ -181,9 +193,12 @@ def clean_up(root: Path, current_run: str, limit_bytes: int = SIZE_LIMIT_BYTES) 
     cannot be measured or deleted."""
     if not root.is_dir():
         return CleanUp(0, (), 0)
-    runs = sorted(p for p in root.iterdir() if p.is_dir())
+    # Only directories named like a workbench run: anything else in the root is somebody's and
+    # counts towards the size, but is never deleted.
+    runs = sorted(p for p in root.iterdir() if p.is_dir() and RUN_ID.fullmatch(p.name))
+    others = sum(_size(p.rglob("*")) for p in root.iterdir() if p.is_dir() and p not in runs)
     sizes = {run.name: _size(run.rglob("*")) for run in runs}
-    total = sum(sizes.values()) + _size(p for p in root.iterdir() if p.is_file())
+    total = sum(sizes.values()) + others + _size(p for p in root.iterdir() if p.is_file())
     left = total
     removed: list[str] = []
     for run in runs:

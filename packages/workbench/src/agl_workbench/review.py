@@ -76,17 +76,44 @@ def _files(root: Path, record: DecisionRecord) -> tuple[SavedFile, ...]:
     for ref in record.frames:
         files.append(_frame(root, run_id, "cited frame", ref.frame_id))
     if record.kind is DecisionKind.NODE_DONE:
-        directory = clip_dir(root, run_id, record.decision_id)
-        index = directory / CLIP_INDEX
-        note = ""
-        if index.exists():
-            clip = json.loads(index.read_text(encoding="utf-8"))
-            offsets = [entry["offset_ms"] for entry in clip["frames"]]
-            note = f"{len(offsets)} frames" + (
-                f", {min(offsets) / 1000:+.1f} s .. {max(offsets) / 1000:+.1f} s" if offsets else ""
-            )
-        files.append(SavedFile("clip", directory, index.exists(), note))
+        files.append(_clip(clip_dir(root, run_id, record.decision_id)))
     return tuple(files)
+
+
+def _clip(directory: Path) -> SavedFile:
+    """A clip is there when its index is, lists at least one frame, and every listed JPEG is."""
+    index = directory / CLIP_INDEX
+    if not index.exists():
+        return SavedFile("clip", directory, False)
+    entries = _clip_entries(index)
+    if not entries:
+        return SavedFile("clip", directory, False, "no frames")
+    absent = [name for name, _ in entries if not (directory / name).is_file()]
+    offsets = [offset for _, offset in entries]
+    note = f"{len(entries)} frames, {min(offsets) / 1000:+.1f} s .. {max(offsets) / 1000:+.1f} s"
+    if absent:
+        note += f"; missing files: {', '.join(absent)}"
+    return SavedFile("clip", directory, not absent, note)
+
+
+def _clip_entries(index: Path) -> list[tuple[str, int]]:
+    """(file name, offset in ms) of every frame in a clip index; `ValueError` if malformed."""
+    try:
+        clip = json.loads(index.read_text(encoding="utf-8"))
+        entries: list[tuple[str, int]] = []
+        for entry in clip["frames"]:
+            name, offset = entry["file"], entry["offset_ms"]
+            if (
+                not isinstance(name, str)
+                or not isinstance(offset, int)
+                or "/" in name
+                or "\\" in name
+            ):
+                raise TypeError(f"bad entry {entry!r}")
+            entries.append((name, offset))
+    except (KeyError, TypeError, json.JSONDecodeError) as error:
+        raise ValueError(f"{index} is not a valid clip index: {error}") from error
+    return entries
 
 
 def _frame(root: Path, run_id: str, label: str, frame_id: int) -> SavedFile:
