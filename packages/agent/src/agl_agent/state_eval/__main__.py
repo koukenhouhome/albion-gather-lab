@@ -51,7 +51,7 @@ from agl_contracts.assets import (
     verify_manifest,
 )
 
-DEFAULT_DATASETS: Final = ("state_obs_holdout_v1",)
+DEFAULT_DATASETS: Final = ("state_obs_holdout_v1", "state_obs_holdout_v2")
 
 EXIT_OK: Final = 0
 EXIT_FALLS_SHORT: Final = 1

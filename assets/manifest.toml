@@ -72,6 +72,17 @@ sha256 = "922f470bd7eabe74506526538c9e593ff95115ae89bfe9d76f4a71a8bbbcc7f4"
 file_list = "assets/datasets/state_obs_holdout_v1.files.tsv"
 
 [[assets]]
+id = "state_obs_holdout_v2"
+kind = "dataset"
+description = "319 full frames picked from 8 game sessions (s3-s10) recorded for #46, at most 5 per visit and 2 s apart; never used to adjust detection elements; labels.csv per state."
+purpose = "holdout_test"
+path = "datasets/state_obs_holdout_v2"
+files = 321
+size = 812673387
+sha256 = "f0729870b31232a68583cf130a82ce0c1393094d5794cd086bbc0481f6c2f360"
+file_list = "assets/datasets/state_obs_holdout_v2.files.tsv"
+
+[[assets]]
 id = "tin_ore_holdout_v1"
 kind = "dataset"
 description = "26 in-game frames with T3 tin ore nodes from the holdout segments, never used for training or model selection; unlabeled (boxes in #46)."
