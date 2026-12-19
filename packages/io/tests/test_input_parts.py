@@ -1,5 +1,6 @@
 """The controller's parts on their own: plan, rate limits, frame comparison, audit log."""
 
+import datetime
 import json
 import threading
 from pathlib import Path
@@ -157,6 +158,51 @@ def test_audit_log_only_appends(tmp_path: Path) -> None:
     assert path.name.startswith("input-")
     assert path.suffix == ".jsonl"
     assert json.loads(data.splitlines()[1])["record_type"] == "input_audit"
+
+
+def test_audit_log_refuses_to_append_after_a_cut_off_line(tmp_path: Path) -> None:
+    """Issue #50 criterion 1: the next record is never glued onto an incomplete last line."""
+    log = AuditLog(tmp_path / "audit")
+    log.append(_record(1))
+    (path,) = (tmp_path / "audit").iterdir()
+    with path.open("ab") as file:  # a write cut off part-way, e.g. on a full disk
+        file.write(b'{"record_type": "inp')
+    torn = path.read_bytes()
+
+    with pytest.raises(OSError, match="incomplete line"):
+        log.check()
+    with pytest.raises(OSError, match="incomplete line"):
+        log.append(_record(2))
+    assert path.read_bytes() == torn  # nothing was added
+
+    path.write_bytes(torn[: torn.rindex(b"\n") + 1])  # the repair the error message describes
+    log.check()
+    log.append(_record(2))
+    assert read_jsonl(path) == [_record(1), _record(2)]
+
+
+def test_audit_log_check_accepts_a_missing_empty_or_complete_file(tmp_path: Path) -> None:
+    log = AuditLog(tmp_path / "audit")
+    log.check()  # no directory, no file yet: both are created, the file is empty
+    path = log.path_for(datetime.date.today())
+    assert path.read_bytes() == b""
+    log.check()
+    log.append(_record(1))
+    log.check()
+    assert read_jsonl(path) == [_record(1)]
+
+
+def test_audit_log_check_refuses_a_file_it_cannot_append_to(tmp_path: Path) -> None:
+    """Codex review of #50: a complete but read-only file must stop input before it is sent."""
+    log = AuditLog(tmp_path / "audit")
+    log.append(_record(1))
+    path = log.path_for(datetime.date.today())
+    path.chmod(0o444)
+    try:
+        with pytest.raises(PermissionError):
+            log.check()
+    finally:
+        path.chmod(0o644)
 
 
 def test_audit_dir_comes_from_the_data_root(monkeypatch: pytest.MonkeyPatch) -> None:

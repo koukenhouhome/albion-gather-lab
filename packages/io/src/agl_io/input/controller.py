@@ -5,6 +5,10 @@ the verification step (waiting for the expected change); the result names the fr
 after so it can.
 
 Preflight, all before anything is sent:
+- the audit log can take records: its file can be opened for appending, its last line is complete,
+  and no record has failed to be written since the controller was built. Otherwise no lease is
+  granted and nothing is sent until the log is repaired and the process restarted (Issue #50).
+  Such a refusal is returned or raised but cannot itself be recorded;
 - the controller is open, the emergency stop is not tripped, the input monitor is running;
 - the intent's issuer holds the lease it presents;
 - no key the action presses is the emergency stop key;
@@ -22,6 +26,11 @@ Threads: the monitor's hook thread only queues signals (`_Listener`); they are a
 controller's lock by the executing thread or by the watchdog thread, never on the hook thread, so
 a hook callback never waits for input to be sent.
 
+Audit failures: a grant or an action whose record cannot be written raises `OSError` to its caller
+(the action was already sent: its record holds the result). Records of safety changes (releases,
+lease ends, the emergency stop) never raise: the change happens anyway, and the failure is only
+remembered, so the watchdog keeps running and the refusals above begin.
+
 Clearing the emergency stop: no public method does it. Only a key-down of the stop key that the
 monitor saw without the injected flag clears it (decision 2). Python cannot hide attributes; the
 boundary that holds is that Claude reaches this library only through the workbench tools (#7),
@@ -29,6 +38,7 @@ which expose no such call.
 """
 
 import atexit
+import contextlib
 import itertools
 import queue
 import threading
@@ -130,6 +140,7 @@ class Reason(StrEnum):
     HOTKEY = "hotkey"
     INJECTED_HOTKEY = "injected_hotkey"
     INTERRUPTED = "interrupted"
+    AUDIT_UNAVAILABLE = "audit_unavailable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +279,8 @@ class InputController:
         self._watchdog: threading.Thread | None = None
         self._audit_prefix = uuid.uuid4().hex[:8]
         self._audit_ids = itertools.count(1)
+        self._audit_failure: str | None = None
+        """Why a record could not be written; once set, no lease and no input until a restart."""
 
     # --- lifecycle ---------------------------------------------------------------------------
 
@@ -351,9 +364,13 @@ class InputController:
             now = self._clock.now_ns()
             self._tick(now)
             try:
+                self._check_audit()
+            except OSError as error:  # cannot be recorded: the record would not be readable
+                raise LeaseDeniedError(Reason.AUDIT_UNAVAILABLE, str(error)) from error
+            try:
                 self._check_grant(issuer, term_s, now)
             except _Refusal as refusal:
-                self._audit(
+                self._note(
                     AuditKind.LEASE,
                     AuditOutcome.DENIED,
                     actor,
@@ -365,10 +382,12 @@ class InputController:
                 self._end_lease(AuditOutcome.RELEASED, actor, Reason.REQUESTED, "replaced")
             lease = Lease(lease_id=uuid.uuid4().hex, holder=issuer)
             term_ns = round(term_s * _S)
-            self._lease = _LeaseState(lease, term_ns, now + term_ns)
+            # Record first: if the record cannot be written the caller gets the error and no
+            # lease, so the controller must not hold one either (Issue #50).
             self._audit(
                 AuditKind.LEASE, AuditOutcome.GRANTED, actor, detail=f"{term_s:g} s to {issuer}"
             )
+            self._lease = _LeaseState(lease, term_ns, now + term_ns)
             return lease
 
     def renew_lease(self, lease: Lease) -> None:
@@ -401,8 +420,25 @@ class InputController:
     # --- actions -----------------------------------------------------------------------------
 
     def execute(self, intent: ActionIntent, lease: Lease) -> ExecutionResult:
-        """Check and run one intent. Never raises for a refusal: the result says why."""
+        """Check and run one intent. Never raises for a refusal: the result says why.
+
+        It raises `OSError` only if the audit log fails part-way (e.g. the disk fills up after the
+        check), and re-raises whatever interrupted a running action after releasing everything.
+        """
         actor = Actor(intent.issuer.value)
+        try:
+            with self._lock:
+                self._check_audit()
+        except OSError as error:  # refuse without a record: it could not be read back
+            return ExecutionResult(
+                intent.intent_id,
+                AuditOutcome.REJECTED,
+                Reason.AUDIT_UNAVAILABLE,
+                str(error),
+                None,
+                None,
+                0,
+            )
         if not self._exec_lock.acquire(blocking=False):
             return self._finish(
                 intent, AuditOutcome.REJECTED, Reason.BUSY, "another action is running"
@@ -760,7 +796,7 @@ class InputController:
             outcome = f"released {what}"
         except Exception as exc:
             outcome = f"failed to release {what}: {exc}"
-        self._audit(AuditKind.RELEASE, AuditOutcome.RELEASED, actor, reason=reason, detail=outcome)
+        self._note(AuditKind.RELEASE, AuditOutcome.RELEASED, actor, reason=reason, detail=outcome)
 
     # --- state changes -----------------------------------------------------------------------
 
@@ -783,7 +819,7 @@ class InputController:
         holder = self._lease.lease.holder
         self._lease = None
         self._wake.set()
-        self._audit(
+        self._note(
             AuditKind.LEASE,
             outcome,
             actor,
@@ -799,7 +835,7 @@ class InputController:
         self._release_all(Reason.EMERGENCY_STOP, actor)
         if self._lease is not None:
             self._end_lease(AuditOutcome.REVOKED, actor, Reason.EMERGENCY_STOP, "")
-        self._audit(
+        self._note(
             AuditKind.EMERGENCY_STOP, AuditOutcome.TRIPPED, actor, reason=reason, detail=detail
         )
 
@@ -837,7 +873,7 @@ class InputController:
                 "stop key injected by a program" if injected else "stop key pressed",
             )
         elif injected:
-            self._audit(
+            self._note(
                 AuditKind.EMERGENCY_STOP,
                 AuditOutcome.DENIED,
                 Actor.SYSTEM,
@@ -846,7 +882,7 @@ class InputController:
             )
         else:
             self._stopped = False
-            self._audit(
+            self._note(
                 AuditKind.EMERGENCY_STOP,
                 AuditOutcome.CLEARED,
                 Actor.USER,
@@ -935,7 +971,34 @@ class InputController:
             reason=None if reason is None else reason.value,
             detail=detail,
         )
-        self._audit_sink.append(record)
+        try:
+            self._audit_sink.append(record)
+        except OSError as error:
+            self._audit_failure = f"{type(error).__name__}: {error}"
+            raise
+
+    def _note(
+        self,
+        kind: AuditKind,
+        outcome: AuditOutcome,
+        actor: Actor,
+        *,
+        reason: Reason | None = None,
+        detail: str = "",
+    ) -> None:
+        """Record a safety change that has already happened. Never raises (see the module doc)."""
+        # The failure is remembered in `_audit_failure`; the change itself must not be undone.
+        with contextlib.suppress(OSError):
+            self._audit(kind, outcome, actor, reason=reason, detail=detail)
+
+    def _check_audit(self) -> None:
+        """Raise `OSError` if a record cannot be written now or could not be written before."""
+        if self._audit_failure is not None:
+            raise OSError(
+                f"an audit record could not be written ({self._audit_failure}); no input until "
+                "the audit log is repaired and this process restarted"
+            )
+        self._audit_sink.check()
 
 
 def _raw(key: Key, down: bool) -> RawKey:
