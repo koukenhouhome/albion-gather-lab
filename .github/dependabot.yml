@@ -25,6 +25,14 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    # The optional `detect` group pins the versions the V2 baseline evaluation was checked with
+    # (pyproject.toml, docs/models/tin_ore_v2.md). Metrics shift slightly between Ultralytics
+    # versions, so an upgrade means rerunning the evaluation and updating the model card in the
+    # same PR; Dependabot must not bump them on its own (Issue #54, after PR #49 did).
+    ignore:
+      - dependency-name: ultralytics
+      - dependency-name: torch
+      - dependency-name: torchvision
 
   - package-ecosystem: github-actions
     directory: /
