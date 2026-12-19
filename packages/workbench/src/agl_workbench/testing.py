@@ -49,6 +49,8 @@ class WorkbenchRig:
         self.audit = MemoryAudit()
         self.decisions = MemoryDecisions()
         self.sources: list[FakeWindowSource] = []
+        self.live = False
+        """Whether a frame arrives whenever the workbench sleeps, as in a running game."""
         self.eyes = Eyes(self.windows, open_source=self._open, now=self._seconds)
         self.controller = InputController(
             system=self.input,
@@ -64,12 +66,19 @@ class WorkbenchRig:
             self.controller,
             self.config.screenshot_dir,
             self.decisions,
+            frames_dir=self.config.frames_dir,
             run_id=RUN_ID,
             commit="abc1234",
             now_ns=self.clock.now_ns,
-            sleep=self.clock.advance,
+            sleep=self._sleep,
             background=False,
         )
+
+    def _sleep(self, seconds: float) -> None:
+        """The workbench's sleep: time passes, and with `live` set the game shows a new frame."""
+        self.clock.advance(seconds)
+        if self.live and self.sources:
+            self.push()
 
     def _seconds(self) -> float:
         return self.clock.now_ns() / 1e9

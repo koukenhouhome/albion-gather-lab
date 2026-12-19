@@ -255,6 +255,10 @@ class ActResult(_Model):
     """Where the picture changed from before_frame to after_frame (client-area pixels)."""
     change_note: str | None
     """Why there is no change summary."""
+    frames_saved: bool
+    """Whether the snapshot's frame is on disk for later checks (Issue #55)."""
+    frames_note: str | None
+    """Why it is not; the input ran anyway. Tell the user."""
     input: InputStatus
 
 
@@ -265,3 +269,15 @@ class DecisionReceipt(_Model):
     kind: DecisionKind
     snapshot_id: str
     run_id: str
+    frames_saved: bool
+    """Whether the snapshot's frame and the cited frames are on disk (Issue #55). Always true
+    for node_done, which is refused when they cannot be saved."""
+    frames_note: str | None
+    """Why they are not, or (node_done) why the clip is thin; the decision was recorded anyway.
+    Tell the user."""
+    clip_dir: str | None = None
+    """node_done only: the directory with the clip around the decision."""
+    clip_frames_before: int | None = None
+    """node_done only: clip frames up to the decision; 0 is explained in frames_note."""
+    clip_frames_after: int | None = None
+    """node_done only: clip frames after the decision; 0 is explained in frames_note."""

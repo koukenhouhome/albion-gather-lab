@@ -248,6 +248,11 @@ def test_a_wait_is_recorded_without_an_intent(rig: WorkbenchRig, client: TestCli
         "kind": "wait",
         "snapshot_id": snapshot_id,
         "run_id": RUN_ID,
+        "frames_saved": True,
+        "frames_note": None,
+        "clip_dir": None,
+        "clip_frames_before": None,
+        "clip_frames_after": None,
     }
     assert (record.kind, record.intent_id, record.frames) == (DecisionKind.WAIT, None, ())
     assert rig.input.batches == []
@@ -268,7 +273,8 @@ def test_a_probe_only_snapshot_can_back_a_hand_back(rig: WorkbenchRig, client: T
 
 def test_node_done_must_name_its_frames(rig: WorkbenchRig, client: TestClient) -> None:
     rig.see_game()
-    rig.push()  # frames 0 and 1
+    rig.workbench.screenshot()  # pins frame 0
+    rig.push()  # frame 1, the snapshot's
     snapshot_id = tool(client, "get_state")["snapshot_id"]
     done = {
         "kind": "node_done",
