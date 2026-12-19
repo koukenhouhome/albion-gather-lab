@@ -120,6 +120,25 @@ def test_a_target_frame_means_engaged() -> None:
     assert classify(image) == (VISIBLE, IN_GAME, ENGAGED)
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [(880, 829, 200, 3, RAIL), (1540, 70, 370, 915, BEIGE)],
+    ids=["while-gathering", "with-a-panel-open"],
+)
+def test_a_target_frame_wins(extra: tuple[int, int, int, int, tuple[int, int, int]]) -> None:
+    image = in_game()
+    paint(image, *extra)
+    paint(image, 335, 20, 110, 20, BEIGE)
+    assert classify(image) == (VISIBLE, IN_GAME, ENGAGED)
+
+
+def test_a_full_bag_is_still_occluded() -> None:
+    image = in_game()
+    paint(image, 1540, 70, 370, 915, BEIGE)
+    paint(image, 1550, 500, 300, 440, (40, 60, 50))  # item icons fill every slot
+    assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
+
+
 def test_gathering_with_a_panel_open_is_unknown() -> None:
     image = in_game()
     paint(image, 880, 829, 200, 3, RAIL)

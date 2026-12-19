@@ -162,9 +162,10 @@ MAP_SEARCH: Final = Feature(
 )
 """The beige search box at the top right of the full-screen map."""
 INVENTORY: Final = Feature(
-    "inventory_panel", _share(ClientRect(1545, 740, 320, 180), _PARCHMENT), 0.6, 0.17, 1.0
+    "inventory_panel", _share(ClientRect(1858, 190, 30, 180), _PARCHMENT), 0.6, 0.11, 1.0
 )
-"""The parchment of the inventory panel's empty slots (right side)."""
+"""The parchment margin right of the inventory panel's equipment slots (right side): items never
+cover it, so a full bag is still seen (the empty-slot area fills up as ore is gathered)."""
 ESC_MENU: Final = Feature(
     "esc_menu_box", _share(ClientRect(1728, 50, 175, 125), _MENU_GREY), 0.6, 0.23, 0.9
 )
@@ -297,8 +298,19 @@ def game_layer() -> Layer[Scene]:
                     none_present("no_target_frame", (TARGET_PLATE,)),
                 ),
             ),
-            State(name=GATHERING, elements=(present(GATHER_RAIL),)),
-            State(name=OCCLUDED, elements=(any_present("overlay", OVERLAYS),)),
+            # A target frame wins over the bar and the panels: being attacked while gathering
+            # or with a panel open must read as `engaged`, not as two states (unknown).
+            State(
+                name=GATHERING,
+                elements=(present(GATHER_RAIL), none_present("no_target_frame", (TARGET_PLATE,))),
+            ),
+            State(
+                name=OCCLUDED,
+                elements=(
+                    any_present("overlay", OVERLAYS),
+                    none_present("no_target_frame", (TARGET_PLATE,)),
+                ),
+            ),
             State(name=ENGAGED, elements=(present(TARGET_PLATE),)),
         ),
     )

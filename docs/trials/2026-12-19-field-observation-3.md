@@ -33,4 +33,5 @@ uv run python -m agl_workbench.reconcile --from 2026-12-19
 ## 结论
 
 - 验收标准 5 完成：Claude 通过 `get_state` 读状态做决定，每次 `act` 都有决策记录，不发输入的决定用 `record_decision` 记录，对账无多余条目。
+- 这次之后，代码审查把状态树改成版本 3（有目标框时优先判“有目标”；背包改按装备栏右侧的边框判定）。这次实测用的是版本 2，`operable`、`occluded`（背包空格很多）、`gathering` 的判定在版本 3 下不变。
 - 这次只覆盖了游戏内层的 `operable`、`occluded`、`gathering`。客户端层（登录、角色选择、加载）和 `engaged` 只在调整用数据集上验证过，真机上还没走一遍；按状态的准确率在 #46 的测试集上评测。
