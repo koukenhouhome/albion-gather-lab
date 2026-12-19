@@ -64,10 +64,18 @@ uv run --group detect python -m agl_agent.baseline_eval          # in the reposi
 uv run --group detect pytest packages/agent/tests/test_baseline_eval_real.py
 ```
 
-- 环境：Python 3.14.10、torch 2.15.0+cu132、Ultralytics 8.4.163（和训练时同一版本，可选依赖组 `detect`），RTX 5060 Ti。命令先按资产清单校验权重和数据集，再运行 Ultralytics 的 `val`（imgsz 960、batch 8、NMS IoU 0.7）和本仓库自己实现的固定阈值审计（`agl_agent.baseline_eval.audit`），旁边列出上面两张表的数值和差值。
-- 结果（2026-12-18）：默认的半精度评估，每类和整体的 P、R、mAP50、mAP50-95 和上表**完全一致**，固定阈值审计的 TP、FP、FN 也完全一致，退出码 0。
+- 环境：Python 3.14.10、torch 2.15.0+cu132、Ultralytics 8.4.240（可选依赖组 `detect`；训练时用的是 8.4.163，见下面“版本的影响”），RTX 5060 Ti。命令先按资产清单校验权重和数据集，再运行 Ultralytics 的 `val`（imgsz 960、batch 8、NMS IoU 0.7）和本仓库自己实现的固定阈值审计（`agl_agent.baseline_eval.audit`），旁边列出上面两张表的数值和差值。
+- 结果（2026-12-19，Ultralytics 8.4.240，#54）：默认的半精度评估，P 和 R 每类和整体都和上表一致；mAP50 和 mAP50-95 有细小差值，最大 0.005，都在 0.01 的容差以内。固定阈值审计的 TP、FP、FN 完全一致，退出码 0。
+
+  | 类别      | mAP50（差值）   | mAP50-95（差值） |
+  | --------- | --------------- | ---------------- |
+  | available | 1.000（+0.005） | 0.834（+0.004）  |
+  | after     | 0.713（−0.002） | 0.465（−0.001）  |
+  | 合计      | 0.856（+0.001） | 0.649（+0.001）  |
+
+- 结果（2026-12-18，Ultralytics 8.4.163，#33）：同样的命令，每类和整体的 P、R、mAP50、mAP50-95 和上表**完全一致**，审计也完全一致。
 - 精度的影响：上表来自训练结束时对 `best.pt` 的最终评估，那一步开着 AMP，用半精度（FP16）推理，所以命令默认也用半精度。加 `--fp32` 用全精度时，P、R、mAP50 不变，mAP50-95 高约 0.02（available 0.851、after 0.486、整体 0.669），超出 0.01 的容差，命令返回 1。原因是半精度下框的坐标略粗，只影响高 IoU 阈值的 mAP50-95。审计和旧审计脚本一样用全精度预测。
-- 版本的影响：用最新的 Ultralytics 8.4.245 试过一次（临时环境），半精度下整体 mAP50 0.856、mAP50-95 0.649，available 的 mAP50 为 1.000，都在 0.01 以内；指标计算在版本之间有细小变化，所以 `detect` 组固定为 8.4.163。
+- 版本的影响：指标计算在 Ultralytics 版本之间有细小变化。训练时的 8.4.163 和旧报告完全一致；Dependabot 的 PR #49 把 `detect` 组升到 8.4.240 后，#54 决定接受这个版本并重跑评估（上面 2026-12-19 的结果）；#33 时用 8.4.245 试过一次，结果和 8.4.240 的整体指标相同。`detect` 组精确固定版本，Dependabot 忽略 `ultralytics`、`torch`、`torchvision`（`.github/dependabot.yml`）；要升级时手动改版本、重跑评估，并在同一个 PR 里更新本卡。
 - 副作用：Ultralytics 会在数据集的 `labels/` 下写 `val.cache`（清单已用 `ignore` 排除；它只按文件大小和时间判断是否过期，所以命令每次先删掉它，让标签总是从校验过的文件读取），第一次运行会从 ultralytics.com 下载 `Arial.ttf` 到配置目录（默认 `$AGL_DATA_ROOT/cache/ultralytics`，可用 `YOLO_CONFIG_DIR` 或 `--config-dir` 改）。命令在导入 Ultralytics 之前设 `YOLO_OFFLINE=1` 并关掉它默认开启的使用统计（`sync=False`）。
 
 ## 已知局限

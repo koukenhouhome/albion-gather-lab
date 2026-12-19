@@ -8,6 +8,7 @@ skipped in CI and in `npm run verify`. Run it with:
 
 import importlib.util
 import os
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -38,5 +39,14 @@ def test_v2_reproduces_the_old_validation_report(
         monkeypatch.setenv(name, "")
     assert main(["--manifest", str(manifest)]) == EXIT_OK
     out = capsys.readouterr().out
-    assert "ultralytics 8.4.163" in out
+    assert f"ultralytics {_pinned_ultralytics()}" in out
     assert "> tolerance" not in out
+
+
+def _pinned_ultralytics() -> str:
+    """The version the `detect` group pins, so this test follows pyproject.toml (Issue #54)."""
+    with (ROOT / "pyproject.toml").open("rb") as file:
+        groups = tomllib.load(file)["dependency-groups"]
+    pins = [spec for spec in groups["detect"] if spec.startswith("ultralytics==")]
+    assert len(pins) == 1, f"expected one ultralytics== pin in the detect group, got {pins}"
+    return pins[0].removeprefix("ultralytics==")
