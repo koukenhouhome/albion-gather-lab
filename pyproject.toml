@@ -107,7 +107,7 @@ layers = ["agl_workbench", "agl_agent", "agl_io", "agl_contracts"]
 name = "ADR 0012 workbench uses only the agent's perception interface"
 type = "forbidden"
 source_modules = ["agl_workbench"]
-forbidden_modules = ["agl_agent.baseline_eval"]
+forbidden_modules = ["agl_agent.baseline_eval", "agl_agent.state_eval"]
 
 # ADR 0002: contracts depends only on basic libraries such as Pydantic. Heavy runtime libraries
 # (capture, vision, inference) belong in io or agent.
