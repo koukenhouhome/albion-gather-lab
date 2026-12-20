@@ -15,7 +15,10 @@ from agl_io.window import GameProbe, GameWindow
 def load_frame(path: Path, frame_id: int) -> Frame:
     """A saved full client-area picture (PNG or JPEG) as a capture frame."""
     data = np.fromfile(path, dtype=np.uint8)  # imread cannot open every Windows path
-    bgr = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    try:
+        bgr = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+    except cv2.error as exc:
+        raise ValueError(f"cannot decode {path}: {exc}") from exc
     if bgr is None:
         raise ValueError(f"cannot decode {path}")
     height, width = bgr.shape[:2]

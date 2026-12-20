@@ -15,6 +15,7 @@ import pytest
 
 import agl_agent.state_eval.__main__ as cli
 from agl_agent.state import GAME_TREE, VISIBLE, Layer, Scene
+from agl_agent.state_eval.classify import load_frame
 from agl_agent.state_eval.labels import (
     INDEX_FILE,
     LABEL_COLUMNS,
@@ -220,6 +221,54 @@ def test_unlabelled_and_unknown_files_are_reported(tmp_path: Path) -> None:
         load_labels("d", tmp_path, ALLOWED)
     assert "ghost.png is not in index.csv" in str(caught.value)
     assert "extra.png has no label" in str(caught.value)
+
+
+def test_ragged_rows_and_missing_index_columns_are_label_errors(tmp_path: Path) -> None:
+    write_dataset(tmp_path, [label("a.png", "login")], ["2026-12-19T01:00:00"])
+    with (tmp_path / LABELS_FILE).open("a", encoding="utf-8", newline="") as handle:
+        handle.write("b.png,login,yes,v1\n")  # too few cells
+        handle.write("c.png,login,yes,v1,claude,,a note, with a comma\n")  # too many
+    with pytest.raises(LabelError, match="line 3, 4 must have 7 cells"):
+        load_labels("d", tmp_path, ALLOWED)
+    (tmp_path / INDEX_FILE).write_text("file,session\na.png,s1\n", encoding="utf-8")
+    with pytest.raises(LabelError, match="no column frame_id, captured_local"):
+        load_labels("d", tmp_path, ALLOWED)
+
+
+def test_paths_outside_the_dataset_and_bad_ids_are_label_errors(tmp_path: Path) -> None:
+    rows = [
+        label("../tune/a.png", "login"),
+        label("b.png", "login", visit="v1 "),
+        label("c.png", "login", session=""),
+        label("d.png", "login", visit="v3"),
+    ]
+    write_dataset(
+        tmp_path,
+        rows,
+        [
+            "2026-12-19T01:00:00",
+            "2026-12-19T01:00:05",
+            "2026-12-19T01:00:10",
+            "2026-12-19T01:00:15+00:00",
+        ],
+    )
+    with (tmp_path / INDEX_FILE).open("a", encoding="utf-8", newline="") as handle:
+        handle.write("b.png,s2,9,2026-12-19T01:00:20\n")
+    with pytest.raises(LabelError) as caught:
+        load_labels("d", tmp_path, ALLOWED)
+    message = str(caught.value)
+    assert "'../tune/a.png' must be a relative path inside the dataset" in message
+    assert "visit 'v1 ' has surrounding spaces" in message
+    assert "session '' of c.png is not a name" in message
+    assert "captured_local of d.png has a UTC offset" in message
+    assert "b.png is listed twice" in message
+
+
+def test_an_empty_frame_file_cannot_be_decoded(tmp_path: Path) -> None:
+    empty = tmp_path / "empty.png"
+    empty.write_bytes(b"")
+    with pytest.raises(ValueError, match="cannot decode"):
+        load_frame(empty, 1)
 
 
 def test_wrong_columns_are_rejected(tmp_path: Path) -> None:
