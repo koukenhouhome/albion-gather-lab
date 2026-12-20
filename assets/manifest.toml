@@ -74,13 +74,26 @@ file_list = "assets/datasets/state_obs_holdout_v1.files.tsv"
 [[assets]]
 id = "state_obs_holdout_v2"
 kind = "dataset"
-description = "319 full frames picked from 8 game sessions (s3-s10) recorded for #46, at most 5 per visit and 2 s apart; never used to adjust detection elements; labels.csv per state."
-purpose = "holdout_test"
+description = "319 full frames picked from 8 game sessions (s3-s10) recorded for #46, at most 5 per visit and 2 s apart; labels.csv per state. Evaluated once as a holdout set in #46, then merged into state_obs_tune_v2 (#60): no longer a holdout set."
+purpose = "training"
 path = "datasets/state_obs_holdout_v2"
 files = 321
 size = 812673683
 sha256 = "73dac144d5f960fd74550aeaebbcda44560403b56d567fb7d37ac3eb20b1fa77"
 file_list = "assets/datasets/state_obs_holdout_v2.files.tsv"
+
+# Issue #60, decision 2: the tune set grows by new versions; state_obs_tune_v1 and
+# state_obs_holdout_v2 stay as they were, so the reports that cite them still match.
+[[assets]]
+id = "state_obs_tune_v2"
+kind = "dataset"
+description = "353 full frames for adjusting detection elements: state_obs_tune_v1, state_obs_holdout_v2 (merged after its one evaluation in #46) and zone map frames from recordings/i46; labels.csv per state, index.csv names each frame's source."
+purpose = "training"
+path = "datasets/state_obs_tune_v2"
+files = 355
+size = 908768924
+sha256 = "b00bfa0d3001058b10eae77dff43923ec9ce9197dc0a8c549ecfdc47fb0a0a70"
+file_list = "assets/datasets/state_obs_tune_v2.files.tsv"
 
 [[assets]]
 id = "tin_ore_holdout_v1"

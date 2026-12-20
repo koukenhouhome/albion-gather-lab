@@ -5,7 +5,8 @@ a 1920x1080 client area) and measures the share of its pixels that fall in an HS
 The interface is drawn over the scene, so day and night lighting do not change it; the scene
 itself (ground, ore, animals) is never looked at here. The rectangles, ranges and thresholds come
 from the field observations of 2026-12-19 and were tuned on the `state_obs_tune_v1` dataset only
-(`docs/trials/2026-12-19-field-observation-1.md` and `-2.md`); the holdout set is for #46.
+(`docs/trials/2026-12-19-field-observation-1.md` and `-2.md`); the holdout set is for #46. The
+zone map's compass letters (#60) were tuned on `state_obs_tune_v2`, which adds the #46 frames.
 
 Confidence says how sure an element is of its own verdict: 0.5 at the threshold, rising to 1.0 at
 the value seen when the thing is clearly there (or clearly not there).
@@ -33,7 +34,7 @@ GAME_LAYER: Final = "game"
 OPERABLE: Final = "operable"
 GATHERING: Final = "gathering"
 OCCLUDED: Final = "occluded"
-"""A panel or menu covers part of the picture: the map, the inventory or the Esc menu."""
+"""A panel or menu covers part of the picture: a map (M or N), the inventory or the Esc menu."""
 ENGAGED: Final = "engaged"
 """A target frame is shown next to the portrait: a creature is selected or attacking. The tree
 cannot tell the two apart in one frame (the health bar falling needs several); either way the
@@ -130,6 +131,8 @@ _DEEP_RED = Hsv(hue=(170, 8), saturation=(120, 255), value=(30, 150))
 _MENU_GREY = Hsv(hue=(0, 179), saturation=(0, 80), value=(20, 75))
 _RAIL = Hsv(hue=(0, 179), saturation=(0, 70), value=(185, 255))
 _BLACK = Hsv(hue=(0, 179), saturation=(0, 255), value=(0, 10))
+_MAP_INK = Hsv(hue=(10, 18), saturation=(105, 175), value=(40, 125))
+_MAP_PAPER = Hsv(hue=(11, 19), saturation=(105, 135), value=(165, 220))
 
 
 def _mean_value(rect: ClientRect) -> Callable[[Frame], float]:
@@ -142,6 +145,27 @@ def _mean_value(rect: ClientRect) -> Callable[[Frame], float]:
 
 def _share(rect: ClientRect, colour: Hsv) -> Callable[[Frame], float]:
     return lambda frame: share(frame, rect, colour)
+
+
+_COMPASS_LETTERS: Final = (
+    ClientRect(940, 270, 40, 42),  # N, top corner
+    ClientRect(476, 596, 54, 40),  # W, left corner
+    ClientRect(1400, 596, 36, 40),  # E, right corner
+    ClientRect(940, 916, 40, 42),  # S, bottom corner
+)
+
+
+def _compass(frame: Frame) -> float:
+    """The zone map's compass: the share of its four letters seen as dark ink on parchment.
+
+    A letter is seen when its box has at least 0.2 ink and 0.3 parchment; on the zone map the
+    boxes read 0.34-0.45 ink and 0.49-0.61 parchment in every frame, since the map is drawn over
+    the scene and does not take its lighting."""
+    seen = sum(
+        share(frame, box, _MAP_INK) >= 0.2 and share(frame, box, _MAP_PAPER) >= 0.3
+        for box in _COMPASS_LETTERS
+    )
+    return seen / len(_COMPASS_LETTERS)
 
 
 def _letterbox(frame: Frame) -> float:
@@ -161,6 +185,12 @@ MAP_SEARCH: Final = Feature(
     "map_search_box", _share(ClientRect(1712, 18, 138, 18), _SEARCH_BEIGE), 0.5, 0.09, 0.92
 )
 """The beige search box at the top right of the full-screen map."""
+REGION_MAP: Final = Feature("region_map_compass", _compass, 0.75, 0.0, 1.0)
+"""The N, W, E and S letters at the corners of the zone map (key N), which dims the scene and the
+name plate (#60). Three letters out of four are enough, so a cursor or a marker over one letter
+does not hide the map. Boxes and colours from the zone map frames of `recordings/i46` (s6-05
+frames 138-598, s6-06 frames 826-990, two zones): all four letters in all 225 of them; not one
+letter in the other 4791 frames of the recordings and of the tune and holdout sets (#60)."""
 INVENTORY: Final = Feature(
     "inventory_panel", _share(ClientRect(1858, 190, 30, 180), _PARCHMENT), 0.6, 0.11, 1.0
 )
@@ -281,7 +311,7 @@ def none_present(name: str, features: tuple[Feature, ...]) -> Element[Scene]:
     return Element(name=name, detector=_DETECTOR, version=_VERSION, measure=measure)
 
 
-OVERLAYS: Final = (MAP_SEARCH, INVENTORY, ESC_MENU)
+OVERLAYS: Final = (MAP_SEARCH, REGION_MAP, INVENTORY, ESC_MENU)
 
 
 def game_layer() -> Layer[Scene]:
@@ -326,7 +356,7 @@ def client_layer() -> Layer[Scene]:
             State(name=LOADING, elements=(present(LETTERBOX), present(PICTURE_SHOWN))),
             State(
                 name=IN_GAME,
-                elements=(any_present("hud_or_map", (NAME_PLATE, MAP_SEARCH)),),
+                elements=(any_present("hud_or_map", (NAME_PLATE, MAP_SEARCH, REGION_MAP)),),
                 below=game_layer(),
             ),
         ),

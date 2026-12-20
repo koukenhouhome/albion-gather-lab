@@ -32,6 +32,9 @@ DEEP_RED = (20, 20, 110)  # login and character banners
 MENU_GREY = (45, 45, 45)  # Esc menu
 RAIL = (225, 225, 225)  # top edge of the gathering bar's rail
 GROUND = (60, 110, 170)  # sandy ground in daylight
+MAP_INK = (33, 55, 84)  # compass letters of the zone map
+MAP_PAPER = (107, 158, 203)  # parchment edge of the zone map
+DIMMED_PLATE = (85, 102, 115)  # the name plate under the zone map's shade
 
 
 def blank(colour: tuple[int, int, int] = (0, 0, 0)) -> Pixels:
@@ -111,6 +114,46 @@ def test_a_panel_or_menu_occludes(panel: tuple[int, int, int, int, tuple[int, in
 def test_the_map_hides_the_hud_but_is_still_in_game() -> None:
     image = blank(GROUND)
     paint(image, 1712, 18, 140, 20, BEIGE)
+    assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
+
+
+COMPASS = {"N": (940, 270, 40, 42), "W": (476, 596, 54, 40), "E": (1400, 596, 36, 40)}
+COMPASS["S"] = (940, 916, 40, 42)
+
+
+def zone_map(letters: str = "NWES") -> Pixels:
+    """The zone map (key N): the scene and the name plate dimmed, ink letters on parchment."""
+    image = blank((30, 55, 85))
+    paint(image, 90, 20, 100, 20, DIMMED_PLATE)
+    for letter in letters:
+        x, y, w, h = COMPASS[letter]
+        paint(image, x, y, w, h, MAP_PAPER)
+        paint(image, x + 5, y + 5, w * 2 // 5, h - 10, MAP_INK)
+    return image
+
+
+def test_the_zone_map_dims_the_hud_but_is_still_in_game() -> None:
+    assert classify(zone_map()) == (VISIBLE, IN_GAME, OCCLUDED)
+
+
+def test_three_compass_letters_are_enough() -> None:
+    assert classify(zone_map("NWE")) == (VISIBLE, IN_GAME, OCCLUDED)
+
+
+def test_two_compass_letters_are_not() -> None:
+    assert classify(zone_map("NS")) == (VISIBLE,)
+
+
+def test_letters_need_their_parchment() -> None:
+    image = blank(GROUND)
+    for x, y, w, h in COMPASS.values():
+        paint(image, x, y, w, h, MAP_INK)  # dark rock or shade where the letters would be
+    assert classify(image) == (VISIBLE,)
+
+
+def test_the_zone_map_over_the_hud_is_occluded() -> None:
+    image = zone_map()
+    hud(image)
     assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
 
 
