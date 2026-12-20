@@ -85,7 +85,7 @@ file_list = "assets/datasets/state_obs_holdout_v2.files.tsv"
 [[assets]]
 id = "tin_ore_holdout_v1"
 kind = "dataset"
-description = "26 in-game frames with T3 tin ore nodes from the holdout segments, never used for training or model selection; unlabeled (boxes in #46)."
+description = "26 in-game frames with T3 tin ore nodes from the holdout segments, never used for training or model selection; unlabeled, kept as captured (the labelled copy is tin_ore_holdout_v2, #64)."
 purpose = "holdout_test"
 path = "datasets/tin_ore_holdout_v1"
 files = 27

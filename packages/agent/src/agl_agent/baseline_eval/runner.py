@@ -20,7 +20,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agl_agent.baseline_eval.audit import AuditImage, ImageBox, Prediction, label_path_for
+from agl_agent.baseline_eval.audit import (
+    AuditImage,
+    ImageBox,
+    Prediction,
+    label_cache_path,
+    label_path_for,
+)
 from agl_agent.baseline_eval.audit import parse_yolo_labels as _parse_labels
 from agl_agent.baseline_eval.reference import ALL, BoxMetrics
 
@@ -30,6 +36,7 @@ VAL_BATCH = 8  # Ultralytics validates at twice the training batch (4) during tr
 NMS_IOU = 0.7
 AUDIT_FLOOR = 0.01  # The old audit predicted at 0.01, then applied each threshold.
 AUDIT_MAX_DET = 100
+VAL_IMAGE_DIR = "images/val"  # data.yaml `val:` of tin_ore_state_v2
 
 
 class DetectGroupMissingError(RuntimeError):
@@ -71,15 +78,19 @@ def model_names(model: Any) -> dict[int, str]:
     return {int(k): str(v) for k, v in names.items()}
 
 
-def run_val(model: Any, data_yaml: Path, *, fp16: bool, device: str) -> ValResult:
+def run_val(
+    model: Any, data_yaml: Path, *, fp16: bool, device: str, image_dir: str = VAL_IMAGE_DIR
+) -> ValResult:
     """Ultralytics `val` on the dataset's val split; run files go to a temporary directory.
 
-    Ultralytics keeps parsed labels in `labels/val.cache` and trusts it when file sizes and
-    times match; the manifest does not cover that file (`ignore`), and a truncated one makes
-    `val` fail. It is deleted first, so the labels are always read from the verified files.
+    `image_dir` is the `val:` entry of data.yaml. Ultralytics keeps parsed labels in a cache next
+    to the label directory (`labels/val.cache`, or `labels.cache` for `val: images`) and trusts
+    it when file sizes and times match; the manifest does not cover that file (`ignore`), and a
+    truncated one makes `val` fail. It is deleted first, so the labels are always read from the
+    verified files.
     """
     names = model_names(model)
-    (data_yaml.parent / "labels" / "val.cache").unlink(missing_ok=True)
+    label_cache_path(data_yaml.parent, image_dir).unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="agl-val-") as runs:
         result: Any = model.val(
             data=str(data_yaml),
@@ -107,7 +118,7 @@ def run_val(model: Any, data_yaml: Path, *, fp16: bool, device: str) -> ValResul
 
 def val_images(data_root: Path) -> list[Path]:
     """The val split images of a YOLO-layout dataset (data.yaml `val: images/val`)."""
-    return sorted(p for p in (data_root / "images" / "val").iterdir() if p.is_file())
+    return sorted(p for p in (data_root / VAL_IMAGE_DIR).iterdir() if p.is_file())
 
 
 def run_audit_predictions(model: Any, images: Sequence[Path], *, device: str) -> list[AuditImage]:

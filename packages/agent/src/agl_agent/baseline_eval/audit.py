@@ -170,6 +170,16 @@ def label_path_for(image: Path) -> Path:
     raise ValueError(f"{image} is not under an 'images' directory")
 
 
+def label_cache_path(dataset: Path, image_dir: str) -> Path:
+    """Where Ultralytics caches the parsed labels of `image_dir` (a data.yaml split entry).
+
+    It swaps `images` for `labels` and puts `<label dir>.cache` beside the label directory:
+    `images/val` -> `labels/val.cache`, `images` -> `labels.cache`.
+    """
+    label_dir = label_path_for(dataset / image_dir / "x.png").parent
+    return label_dir.with_suffix(".cache")
+
+
 def format_audit(result: AuditResult, names: Mapping[int, str]) -> str:
     lines = [
         f"Fixed-threshold audit (IoU >= {result.match_iou}, class-aware)",

@@ -78,9 +78,17 @@ uv run --group detect pytest packages/agent/tests/test_baseline_eval_real.py
 - 版本的影响：指标计算在 Ultralytics 版本之间有细小变化。训练时的 8.4.163 和旧报告完全一致；Dependabot 的 PR #49 把 `detect` 组升到 8.4.240 后，#54 决定接受这个版本并重跑评估（上面 2026-12-19 的结果）；#33 时用 8.4.245 试过一次，结果和 8.4.240 的整体指标相同。`detect` 组精确固定版本，Dependabot 忽略 `ultralytics`、`torch`、`torchvision`（`.github/dependabot.yml`）；要升级时手动改版本、重跑评估，并在同一个 PR 里更新本卡。
 - 副作用：Ultralytics 会在数据集的 `labels/` 下写 `val.cache`（清单已用 `ignore` 排除；它只按文件大小和时间判断是否过期，所以命令每次先删掉它，让标签总是从校验过的文件读取），第一次运行会从 ultralytics.com 下载 `Arial.ttf` 到配置目录（默认 `$AGL_DATA_ROOT/cache/ultralytics`，可用 `YOLO_CONFIG_DIR` 或 `--config-dir` 改）。命令在导入 Ultralytics 之前设 `YOLO_OFFLINE=1` 并关掉它默认开启的使用统计（`sync=False`）。
 
+## 独立测试集（#64）
+
+数据集 `tin_ore_holdout_v2`（数据卡 `docs/datasets/tin_ore_holdout_v2.md`）。待补：标框和审核完成后运行下面的命令，把结果和旧验证集并列写在这里。
+
+```powershell
+uv run --group detect python -m agl_agent.baseline_eval --dataset tin_ore_holdout_v2
+```
+
 ## 已知局限
 
-- **没有独立测试集**：验证集只有 8 张、16 个框，而且在旧项目的模型开发中已经用过多次，验证集同时用来选 `best.pt`。上面的数字偏乐观，不能当作真实表现。独立测试集由 #35 收集，#33 再评估。
+- **旧验证集偏乐观**：验证集只有 8 张、16 个框，而且在旧项目的模型开发中已经用过多次，验证集同时用来选 `best.pt`。上面的数字偏乐观，不能当作真实表现。独立测试集由 #45 收集，#64 标框并评估（见“独立测试集（#64）”）。
 - **after 类弱**：在 0.5 阈值下 7 个 after 框只检出 2 个；采后状态的判断不能只依赖这个模型。
 - **场景覆盖窄**：只有锡矿两类，数据来自少数几个地点；部分训练和验证图的地形相似，换地点、换时间（光照）、换画质设置后的表现未知。
 - **验证集没有误报不代表实际误报率低**：8 张图里 0 个 FP，样本太少。
