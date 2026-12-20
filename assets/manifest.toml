@@ -78,8 +78,8 @@ description = "319 full frames picked from 8 game sessions (s3-s10) recorded for
 purpose = "holdout_test"
 path = "datasets/state_obs_holdout_v2"
 files = 321
-size = 812673387
-sha256 = "f0729870b31232a68583cf130a82ce0c1393094d5794cd086bbc0481f6c2f360"
+size = 812673683
+sha256 = "73dac144d5f960fd74550aeaebbcda44560403b56d567fb7d37ac3eb20b1fa77"
 file_list = "assets/datasets/state_obs_holdout_v2.files.tsv"
 
 [[assets]]
