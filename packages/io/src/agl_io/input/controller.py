@@ -434,10 +434,12 @@ class InputController:
         With `lease`, only if that lease is still the one held, so a check made against an old
         lease cannot end a newer one. With `reason`, refusals for this lease report it from now on
         (a running action included) instead of `no_lease`. Returns whether a lease was revoked.
+
+        It runs none of the watchdog checks: one that fails (a window probe, say) must not keep
+        the lease from being revoked and held input from being released (Issue #56 review).
         """
         with self._lock:
             self._drain()
-            self._tick(self._clock.now_ns())
             if self._lease is None or (lease is not None and self._current(lease) is None):
                 return False
             revoked = self._lease.lease
@@ -447,10 +449,11 @@ class InputController:
             return True
 
     def holds_lease(self, lease: Lease) -> bool:
-        """Whether `lease` is the lease held now (not released, revoked or expired)."""
+        """Whether `lease` is the lease held now (not released, revoked or expired).
+
+        Like `revoke_lease`, it runs no watchdog checks, so it cannot fail with them."""
         with self._lock:
             self._drain()
-            self._tick(self._clock.now_ns())
             return self._current(lease) is not None
 
     # --- actions -----------------------------------------------------------------------------

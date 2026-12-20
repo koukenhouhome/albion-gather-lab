@@ -17,7 +17,8 @@ from agl_contracts import (
     TimedStep,
 )
 from agl_io.capture import Pixels
-from agl_io.input import AuditLog, RawKey, Reason
+from agl_io.input import AuditLog, LeaseDeniedError, RawKey, Reason
+from agl_io.input import controller as controller_module
 from agl_io.testing import GEOMETRY
 from agl_workbench.decisions import DecisionLog
 from agl_workbench.evidence import frame_path
@@ -76,6 +77,7 @@ def test_a_target_plate_while_idle_revokes_the_lease_and_saves_the_frame(
     revoked = lease_records(rig)[-1]
     assert (revoked.outcome, revoked.reason) == (AuditOutcome.REVOKED, "engaged")
     assert f"frame {frame.meta.frame_id}" in revoked.detail
+    rig.workbench.wait_for_evidence()  # saved off the guard's path
     assert frame_path(rig.config.frames_dir, RUN_ID, frame.meta.frame_id).is_file()
 
 
@@ -169,14 +171,52 @@ def test_the_next_call_is_refused_with_engaged_and_a_hand_back_hint(
     assert reconcile(tmp_path, today, today).clean
 
 
-def test_a_new_lease_after_the_hand_back_is_guarded_again(rig: WorkbenchRig, held: str) -> None:
+def test_a_new_lease_while_the_target_is_up_is_refused_at_once(
+    rig: WorkbenchRig, held: str
+) -> None:
+    """Codex review: a lease taken again must not carry input until the next guard round."""
     rig.push(pixels=in_game(target=True))
     rig.workbench.guard_once()
     rig.workbench.release_input()
+
+    with pytest.raises(LeaseDeniedError) as denied:
+        rig.workbench.acquire_input()
+
+    assert denied.value.reason is Reason.ENGAGED
+    assert rig.controller.status().lease_holder is None
+    result = rig.workbench.act(KeyTap(scan_code=W), held, "tap", "test", 0)
+    assert (result.outcome.value, result.reason) == ("rejected", "engaged")
+    assert not rig.input.batches
+
+
+def test_a_new_lease_is_granted_once_the_target_is_gone(rig: WorkbenchRig, held: str) -> None:
+    rig.push(pixels=in_game(target=True))
+    rig.workbench.guard_once()
+    rig.push(pixels=in_game())
+
     rig.workbench.acquire_input()
 
-    # Same frame, new lease: it is judged again for the new lease.
+    assert rig.controller.status().lease_holder is not None
+
+
+def test_a_saving_failure_is_printed_and_the_revocation_stands(
+    rig: WorkbenchRig,
+    held: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def full(frame: object) -> Path:
+        raise OSError("disk full")
+
+    store = rig.workbench._store  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(store, "save_frame", full)
+    rig.push(pixels=in_game(target=True))
+
     assert rig.workbench.guard_once() is Reason.ENGAGED
+    rig.workbench.wait_for_evidence()
+
+    assert rig.controller.status().lease_holder is None
+    assert "was not saved" in capsys.readouterr().err
 
 
 # --- the guard fails closed ------------------------------------------------------------------
@@ -204,6 +244,26 @@ def test_a_failing_check_revokes_the_lease_and_the_guard_keeps_going(
     assert revoked.reason == "guard_error"
     assert "probe failed" in revoked.detail
     assert rig.workbench.guard_once() is None  # no lease any more; still no exception
+
+
+def test_a_failing_window_probe_still_releases_a_held_key(
+    rig: WorkbenchRig, held: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex review: the controller's own checks fail too; revoking must not depend on them."""
+    result = rig.workbench.act(KeyDown(scan_code=W), held, "hold w", "walk", 0)
+    assert result.outcome.value == "executed"
+    assert rig.controller.status().held_keys == 1
+
+    def broken(*args: object) -> object:
+        raise OSError("snapshot failed")
+
+    monkeypatch.setattr(controller_module, "describe_window", broken)
+    monkeypatch.setattr(controller_module, "probe_game", broken)
+    monkeypatch.setattr(rig.eyes, "probe", broken)
+    rig.push(pixels=in_game())
+
+    assert rig.workbench.guard_once() is Reason.GUARD_ERROR
+    assert rig.input.events[-1] == RawKey(W, False, False)
 
 
 def test_an_old_lease_cannot_end_a_newer_one(rig: WorkbenchRig, held: str) -> None:
