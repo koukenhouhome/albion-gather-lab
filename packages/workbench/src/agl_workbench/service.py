@@ -20,11 +20,25 @@ also saves a clip of the picture around it from a small ring of recent frames, s
 condition 1 of ADR 0001 can be checked after the workbench is gone. A frame that cannot be saved
 does not stop input (a missing picture makes no input unsafe; a missing decision record would),
 but it does stop a `node_done`, whose only purpose is to leave that evidence.
+
+The guard (Issue #56, ADR 0012 decision 3): while Claude holds the lease, a thread looks at the
+newest frame every `GUARD_INTERVAL_S` and runs the state tree on it when it is new. When the game
+layer reads `engaged` (the target plate is up: attacked, or only a target selected), it revokes
+Claude's lease through the controller, which releases everything held and cuts a running sequence
+short; the frame is saved as evidence on a thread of its own, so saving never delays the next
+check, and a failure to save is printed to the workbench's console. Claude's next input call is
+refused with `engaged` and told to hand back to the user. `acquire_input` makes the same check
+before it returns, so a lease taken while the target plate is still up is refused at once instead
+of carrying input until the next round. The guard fails closed: when it cannot look (a check
+raises, or no frame newer than `GUARD_BLIND_S`) it revokes the lease too, with `guard_error` or
+`guard_blind`. It only looks at the newest frame, so it never falls behind, and nothing it raises
+ends its thread.
 """
 
 import contextlib
 import os
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -36,7 +50,7 @@ from typing import Final
 
 from pydantic import ValidationError
 
-from agl_agent.state import GAME_TREE, Scene, has_picture
+from agl_agent.state import ENGAGED, GAME_TREE, Scene, has_picture
 from agl_contracts import (
     Action,
     ActionIntent,
@@ -50,7 +64,7 @@ from agl_contracts import (
     StateSnapshot,
 )
 from agl_io.capture import Frame
-from agl_io.input import InputController, Lease
+from agl_io.input import InputController, Lease, LeaseDeniedError, Reason
 from agl_workbench.change import changed_regions
 from agl_workbench.decisions import DecisionSink, new_run_id
 from agl_workbench.evidence import (
@@ -74,6 +88,10 @@ from agl_workbench.status import (
 _MAX_DETAIL: Final = 200
 _NO_LEASE: Final = Lease(lease_id="none", holder=Issuer.CLAUDE)
 """Presented when Claude holds no lease, so the controller refuses and audits the call."""
+GUARD_INTERVAL_S: Final = 0.1
+"""How often the guard looks at the newest frame while Claude holds the lease (Issue #56)."""
+GUARD_BLIND_S: Final = 1.0
+"""With no frame newer than this the guard cannot see an attack, so it takes the lease away."""
 SNAPSHOTS_KEPT: Final = PINNED_FRAMES
 """How many recent snapshots `act` and `record_decision` can name. As many as pinned frames: a
 snapshot whose frame has been pushed out can no longer be the basis of input."""
@@ -132,6 +150,11 @@ class Workbench:
         self._recent = RecentFrames()
         self._stop_sampling = threading.Event()
         self._sampler: threading.Thread | None = None
+        self._guard: threading.Thread | None = None
+        self._guarded: tuple[Lease, int] | None = None
+        """The lease the guard last looked for and the frame it last judged for it."""
+        self._evidence: list[threading.Thread] = []
+        """Threads saving frames of revocations; one per revoked lease, joined on close."""
         self._snapshots: OrderedDict[str, tuple[StateSnapshot, Frame | None]] = OrderedDict()
         """Each snapshot with its frame, so the frame can be saved while the snapshot is kept,
         even after newer screenshots pushed it out of the pins."""
@@ -153,11 +176,15 @@ class Workbench:
             self._eyes.start()
             self._sampler = threading.Thread(target=self._sample_loop, name="agl-clip", daemon=True)
             self._sampler.start()
+            self._guard = threading.Thread(target=self._guard_loop, name="agl-guard", daemon=True)
+            self._guard.start()
 
     def close(self) -> None:
         self._stop_sampling.set()
-        if self._sampler is not None:
-            self._sampler.join(timeout=5)
+        self.wait_for_evidence()
+        for thread in (self._sampler, self._guard):
+            if thread is not None:
+                thread.join(timeout=5)
         try:
             self._controller.close()
         finally:
@@ -185,6 +212,93 @@ class Workbench:
         while not self._stop_sampling.is_set():
             self._sample_safely()
             self._stop_sampling.wait(1 / CLIP_FPS)
+
+    # --- the guard (Issue #56) -------------------------------------------------------------------
+
+    def guard_once(self) -> Reason | None:
+        """Look once whether Claude may keep the lease; revoke it if not. Never raises.
+
+        Returns why the lease was revoked, or None. The guard thread calls this every
+        `GUARD_INTERVAL_S`; tests call it by hand."""
+        with self._lease_lock:
+            lease = self._lease
+        return self._check_lease(lease, blind_check=True)
+
+    def wait_for_evidence(self, timeout_s: float = 5.0) -> None:
+        """Wait until the frames of revocations so far are on disk (or failed to be saved)."""
+        for thread in list(self._evidence):
+            thread.join(timeout=timeout_s)
+        self._evidence = [thread for thread in self._evidence if thread.is_alive()]
+
+    def _check_lease(self, lease: Lease | None, *, blind_check: bool) -> Reason | None:
+        try:
+            if lease is None or not self._controller.holds_lease(lease):
+                self._guarded = None
+                return None
+            return self._guard_check(lease, blind_check=blind_check)
+        except Exception as error:  # fail closed: a guard that cannot look must not let input on
+            if lease is None:
+                return None
+            detail = f"the guard failed: {type(error).__name__}: {error}"[:_MAX_DETAIL]
+            with contextlib.suppress(Exception):
+                if self._controller.revoke_lease(
+                    Actor.SYSTEM, detail, reason=Reason.GUARD_ERROR, lease=lease
+                ):
+                    return Reason.GUARD_ERROR
+            return None
+
+    def _guard_check(self, lease: Lease, *, blind_check: bool) -> Reason | None:
+        frame = self._eyes.latest()
+        now = self._now_ns()
+        stale = frame is None or now - frame.meta.ts.monotonic_ns > GUARD_BLIND_S * 1_000_000_000
+        if stale and not blind_check:
+            return None  # nothing to judge yet; the guard thread will revoke if it stays so
+        if frame is None or stale:
+            age = (
+                "no frame"
+                if frame is None
+                else f"the newest frame ({frame.meta.frame_id}) is "
+                f"{(now - frame.meta.ts.monotonic_ns) / 1e9:.1f} s old"
+            )
+            detail = f"the guard cannot see the game: {age}"
+            return self._guard_revoke(lease, Reason.GUARD_BLIND, detail, None)
+        frame_id = frame.meta.frame_id
+        if self._guarded == (lease, frame_id):
+            return None  # judged already; only ever the newest frame, so it cannot fall behind
+        self._guarded = (lease, frame_id)
+        result = GAME_TREE.classify(Scene(probe=self._eyes.probe(), frame=frame), frame.meta.ref)
+        if ENGAGED not in result.states:
+            return None
+        self._note_frame(frame)
+        detail = f"target plate in frame {frame_id} (run {self._run_id})"
+        return self._guard_revoke(lease, Reason.ENGAGED, detail, frame)
+
+    def _guard_revoke(
+        self, lease: Lease, reason: Reason, detail: str, frame: Frame | None
+    ) -> Reason | None:
+        if not self._controller.revoke_lease(Actor.SYSTEM, detail, reason=reason, lease=lease):
+            return None
+        if frame is not None:  # after the revocation, and off the guard's path: ~0.2 s at 1080p
+            saver = threading.Thread(
+                target=self._save_evidence, args=(frame,), name="agl-guard-evidence", daemon=True
+            )
+            self._evidence.append(saver)
+            saver.start()
+        return reason
+
+    def _save_evidence(self, frame: Frame) -> None:
+        saved, note = self._save_quietly([frame])
+        if not saved:
+            print(
+                f"warning: the frame {frame.meta.frame_id} of an engaged hand-back was not "
+                f"saved: {note}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    def _guard_loop(self) -> None:
+        while not self._stop_sampling.wait(GUARD_INTERVAL_S):
+            self.guard_once()
 
     def status(self) -> WorkbenchStatus:
         probe = self._eyes.probe()
@@ -492,9 +606,16 @@ class Workbench:
     # --- input (Issue #27) ----------------------------------------------------------------------
 
     def acquire_input(self, duration_s: float | None = None) -> InputStatus:
-        """Take the input lease for Claude; raises `LeaseDeniedError` saying why not."""
+        """Take the input lease for Claude; raises `LeaseDeniedError` saying why not.
+
+        The guard looks at the newest frame for the new lease before this returns: while the
+        target plate is up the lease is revoked at once and refused with `engaged` (Issue #56)."""
         with self._lease_lock:
             self._lease = self._controller.acquire_lease(Issuer.CLAUDE, duration_s)
+            lease = self._lease
+        reason = self._check_lease(lease, blind_check=False)
+        if reason is not None:
+            raise LeaseDeniedError(reason, "taken back at once by the workbench's guard")
         return self.input_status()
 
     def release_input(self) -> InputStatus:
