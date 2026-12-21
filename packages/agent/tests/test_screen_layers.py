@@ -151,6 +151,12 @@ def test_letters_need_their_parchment() -> None:
     assert classify(image) == (VISIBLE,)
 
 
+def test_a_zone_map_over_dimmed_red_ground_is_not_character_select() -> None:
+    image = zone_map()
+    paint(image, 40, 470, 320, 290, DEEP_RED)  # 76% of the banner rectangle, as in Steppe Cross
+    assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
+
+
 def test_the_zone_map_over_the_hud_is_occluded() -> None:
     image = zone_map()
     hud(image)

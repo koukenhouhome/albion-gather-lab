@@ -51,9 +51,9 @@ from agl_contracts.assets import (
     verify_manifest,
 )
 
-# state_obs_holdout_v2 was merged into the tune set after its one evaluation (#60, decision 2);
-# state_obs_holdout_v3 covers every state from sessions s11-s16 (#60, decision 3).
-DEFAULT_DATASETS: Final = ("state_obs_holdout_v1", "state_obs_holdout_v3")
+# state_obs_holdout_v2 and state_obs_holdout_v3 were merged into the tune set after their one
+# evaluation (#60, decisions 2 and 4); state_obs_holdout_v4 joins once it is captured.
+DEFAULT_DATASETS: Final = ("state_obs_holdout_v1",)
 
 EXIT_OK: Final = 0
 EXIT_FALLS_SHORT: Final = 1

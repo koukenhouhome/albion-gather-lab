@@ -6,7 +6,8 @@ The interface is drawn over the scene, so day and night lighting do not change i
 itself (ground, ore, animals) is never looked at here. The rectangles, ranges and thresholds come
 from the field observations of 2026-12-19 and were tuned on the `state_obs_tune_v1` dataset only
 (`docs/trials/2026-12-19-field-observation-1.md` and `-2.md`); the holdout set is for #46. The
-zone map's compass letters (#60) were tuned on `state_obs_tune_v2`, which adds the #46 frames.
+zone map's compass letters (#60) were tuned on `state_obs_tune_v2`, which adds the #46 frames,
+and the character banner's threshold on `state_obs_tune_v3`, which adds the #60 holdout set.
 
 Confidence says how sure an element is of its own verdict: 0.5 at the threshold, rising to 1.0 at
 the value seen when the thing is clearly there (or clearly not there).
@@ -217,9 +218,15 @@ LOGIN_BANNER: Final = Feature(
 )
 """The deep red of the login banner in the centre, between the logo and the form."""
 CHARACTER_BANNER: Final = Feature(
-    "character_banner", _share(ClientRect(40, 470, 320, 380), _DEEP_RED), 0.6, 0.2, 1.0
+    "character_banner", _share(ClientRect(40, 470, 320, 380), _DEEP_RED), 0.9, 0.2, 1.0
 )
-"""The deep red of the character banner on the left, below the character cards."""
+"""The deep red of the character banner on the left, below the character cards.
+
+The banner is painted flat: the share is 1.000 on all 704 character select frames in
+`recordings/i46` and `recordings/i60` (11 visits, 9 sessions). A zone map over dimmed reddish
+ground reached 0.76 in Steppe Cross (`state_obs_tune_v3`, s11-01 frames 4559-4665; #60, decision
+4), so the threshold sits at 0.9, between the two.
+"""
 LETTERBOX: Final = Feature("loading_letterbox", _letterbox, 0.95, 0.0, 1.0)
 """The black bars above and below the zone artwork of the loading screen."""
 PICTURE_SHOWN: Final = Feature(
