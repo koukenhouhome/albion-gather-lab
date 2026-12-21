@@ -1,10 +1,11 @@
 """The client and game layers on the real frames they were tuned on (Issues #45 and #60).
 
-Reads `datasets/state_obs_tune_v3` from `AGL_DATA_ROOT` and checks every frame, counted or not,
+Reads `datasets/state_obs_tune_v4` from `AGL_DATA_ROOT` and checks every frame, counted or not,
 against its reviewed label; skipped where the dataset is not on disk (CI). The tune set holds
 `state_obs_tune_v1`, the #46 holdout set `state_obs_holdout_v2` (used once for evaluation, then
 merged in), zone map frames from `recordings/i46` (#60, decision 2) and the #60 holdout set
-`state_obs_holdout_v3` (used once, then merged in; #60, decision 4). The holdout sets still in
+`state_obs_holdout_v3` (used once, then merged in; #60, decision 4) and the zone map field test
+`recordings/i60/t17-01` (#60, decision 5). The holdout sets still in
 use are never read here: they must not be used to adjust the elements (ADR 0012, decision 8).
 """
 
@@ -17,7 +18,7 @@ from agl_agent.state import GAME_TREE, VISIBLE
 from agl_agent.state_eval.classify import classify_frame, load_frame, prediction
 from agl_agent.state_eval.labels import LabeledFrame, leaf_paths, load_labels
 
-DATASET = "state_obs_tune_v3"
+DATASET = "state_obs_tune_v4"
 
 
 def _frames() -> tuple[Path, list[LabeledFrame]]:

@@ -120,6 +120,18 @@ size = 1875818824
 sha256 = "42ffb5259bd9484c5fdb9c75b5e31a81c5ada887b5c6fa14e1a934d6d0d52f31"
 file_list = "assets/datasets/state_obs_tune_v3.files.tsv"
 
+# Issue #60, decision 5: state_obs_tune_v3 plus the zone map field test of 2026-12-22.
+[[assets]]
+id = "state_obs_tune_v4"
+kind = "dataset"
+description = "753 full frames for adjusting detection elements: state_obs_tune_v3 and 57 frames of recordings/i60/t17-01 (dragged and zoomed N zone maps, the M map, frames right after a map closed); labels.csv per state, index.csv names each frame's source."
+purpose = "training"
+path = "datasets/state_obs_tune_v4"
+files = 755
+size = 2004833474
+sha256 = "0b3634e2d86c55214a2d65f13a78af9dc800d0bec10167251725b456ce09a505"
+file_list = "assets/datasets/state_obs_tune_v4.files.tsv"
+
 [[assets]]
 id = "tin_ore_holdout_v1"
 kind = "dataset"

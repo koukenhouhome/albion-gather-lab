@@ -6,8 +6,10 @@ The interface is drawn over the scene, so day and night lighting do not change i
 itself (ground, ore, animals) is never looked at here. The rectangles, ranges and thresholds come
 from the field observations of 2026-12-19 and were tuned on the `state_obs_tune_v1` dataset only
 (`docs/trials/2026-12-19-field-observation-1.md` and `-2.md`); the holdout set is for #46. The
-zone map's compass letters (#60) were tuned on `state_obs_tune_v2`, which adds the #46 frames,
-and the character banner's threshold on `state_obs_tune_v3`, which adds the #60 holdout set.
+character banner's threshold and the zone map's button column (#60) were tuned on
+`state_obs_tune_v3` and `state_obs_tune_v4`, which add the #46 and #60 frames. The button column is
+the one element that compares a fixed rectangle with a reference picture instead of measuring a
+colour share (ADR 0012, decision 1, revised 2026-12-22).
 
 Confidence says how sure an element is of its own verdict: 0.5 at the threshold, rising to 1.0 at
 the value seen when the thing is clearly there (or clearly not there).
@@ -15,6 +17,7 @@ the value seen when the thing is clearly there (or clearly not there).
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
 
 import cv2
@@ -132,8 +135,6 @@ _DEEP_RED = Hsv(hue=(170, 8), saturation=(120, 255), value=(30, 150))
 _MENU_GREY = Hsv(hue=(0, 179), saturation=(0, 80), value=(20, 75))
 _RAIL = Hsv(hue=(0, 179), saturation=(0, 70), value=(185, 255))
 _BLACK = Hsv(hue=(0, 179), saturation=(0, 255), value=(0, 10))
-_MAP_INK = Hsv(hue=(10, 18), saturation=(105, 175), value=(40, 125))
-_MAP_PAPER = Hsv(hue=(11, 19), saturation=(105, 135), value=(165, 220))
 
 
 def _mean_value(rect: ClientRect) -> Callable[[Frame], float]:
@@ -148,25 +149,37 @@ def _share(rect: ClientRect, colour: Hsv) -> Callable[[Frame], float]:
     return lambda frame: share(frame, rect, colour)
 
 
-_COMPASS_LETTERS: Final = (
-    ClientRect(940, 270, 40, 42),  # N, top corner
-    ClientRect(476, 596, 54, 40),  # W, left corner
-    ClientRect(1400, 596, 36, 40),  # E, right corner
-    ClientRect(940, 916, 40, 42),  # S, bottom corner
-)
+_BUTTONS_RECT: Final = ClientRect(1860, 488, 58, 160)
+_BUTTONS_FILE: Final = Path(__file__).with_name("region_map_buttons.png")
 
 
-def _compass(frame: Frame) -> float:
-    """The zone map's compass: the share of its four letters seen as dark ink on parchment.
+def _load_buttons() -> NDArray[np.uint8]:
+    picture = cv2.imread(str(_BUTTONS_FILE), cv2.IMREAD_GRAYSCALE)
+    if picture is None:
+        raise FileNotFoundError(f"the zone map reference is missing: {_BUTTONS_FILE}")
+    if picture.shape != (_BUTTONS_RECT.height, _BUTTONS_RECT.width):
+        raise ValueError(f"{_BUTTONS_FILE.name} is {picture.shape}, not the buttons rectangle")
+    return np.asarray(picture, dtype=np.uint8)
 
-    A letter is seen when its box has at least 0.2 ink and 0.3 parchment; on the zone map the
-    boxes read 0.34-0.45 ink and 0.49-0.61 parchment in every frame, since the map is drawn over
-    the scene and does not take its lighting."""
-    seen = sum(
-        share(frame, box, _MAP_INK) >= 0.2 and share(frame, box, _MAP_PAPER) >= 0.3
-        for box in _COMPASS_LETTERS
-    )
-    return seen / len(_COMPASS_LETTERS)
+
+_BUTTONS: Final = _load_buttons()
+"""The column of three round buttons right of the zone map, in grey, cut at `_BUTTONS_RECT` from
+the lossless frame `recordings/i60/t17-01` 0301 (Prospector's Hope, 2026-12-22; #60, decision 5)."""
+
+
+def _zone_map_buttons(frame: Frame) -> float:
+    """How alike the buttons rectangle is to the zone map's button column (normalised correlation,
+    -1 to 1), or 0 while the name plate is up.
+
+    The column is drawn on an opaque panel at a fixed place, whatever the map's drag and zoom. It
+    lingers for a frame or two after the map closes, when the name plate is back already; while
+    the map is open the name plate is dimmed, so the plate rules those frames out."""
+    if NAME_PLATE.holds(NAME_PLATE.measure(frame)):
+        return 0.0
+    r = _BUTTONS_RECT
+    part = np.ascontiguousarray(frame.pixels[r.y : r.y + r.height, r.x : r.x + r.width, :3])
+    grey = cv2.cvtColor(part, cv2.COLOR_BGR2GRAY)
+    return float(cv2.matchTemplate(grey, _BUTTONS, cv2.TM_CCOEFF_NORMED)[0, 0])
 
 
 def _letterbox(frame: Frame) -> float:
@@ -186,12 +199,13 @@ MAP_SEARCH: Final = Feature(
     "map_search_box", _share(ClientRect(1712, 18, 138, 18), _SEARCH_BEIGE), 0.5, 0.09, 0.92
 )
 """The beige search box at the top right of the full-screen map."""
-REGION_MAP: Final = Feature("region_map_compass", _compass, 0.75, 0.0, 1.0)
-"""The N, W, E and S letters at the corners of the zone map (key N), which dims the scene and the
-name plate (#60). Three letters out of four are enough, so a cursor or a marker over one letter
-does not hide the map. Boxes and colours from the zone map frames of `recordings/i46` (s6-05
-frames 138-598, s6-06 frames 826-990, two zones): all four letters in all 225 of them; not one
-letter in the other 4791 frames of the recordings and of the tune and holdout sets (#60)."""
+REGION_MAP: Final = Feature("region_map_buttons", _zone_map_buttons, 0.6, 0.22, 1.0)
+"""The zone map (key N), which dims the scene and the name plate and can be dragged and zoomed
+(it keeps its place until the next login), told by the fixed button column on its right (#60,
+decision 5). On `state_obs_tune_v3` the 35 zone map frames (three zones) read 1.00 and every
+other frame at most 0.22 once frames with the name plate up are ruled out; three frames right
+after the map closed read 0.93-0.97 with the plate up. The compass letters used in tree versions
+4 and 5 moved with the map."""
 INVENTORY: Final = Feature(
     "inventory_panel", _share(ClientRect(1858, 190, 30, 180), _PARCHMENT), 0.6, 0.11, 1.0
 )
