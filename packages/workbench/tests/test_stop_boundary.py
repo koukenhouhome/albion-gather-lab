@@ -33,6 +33,9 @@ REFUSED_WHILE_STOPPED = {"acquire_input"}
 ROUTES = {
     ("/", "GET"),
     ("/status", "GET"),
+    ("/live", "GET"),  # the live page (Issue #67): read only
+    ("/live/state", "GET"),
+    ("/live/thumb.jpg", "GET"),
     ("/emergency-stop", "POST"),
     ("/mcp", "*"),
     ("/static", "*"),

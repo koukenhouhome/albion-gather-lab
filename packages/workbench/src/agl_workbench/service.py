@@ -33,6 +33,10 @@ of carrying input until the next round. The guard fails closed: when it cannot l
 raises, or no frame newer than `GUARD_BLIND_S`) it revokes the lease too, with `guard_error` or
 `guard_blind`. It only looks at the newest frame, so it never falls behind, and nothing it raises
 ends its thread.
+
+Watching (Issue #67): `peek_state` runs the same tree for the live page and changes nothing that
+input depends on: it pins no frame, keeps no snapshot and does not count its frame as seen, so the
+page can poll as often as it likes without pushing out the snapshots Claude's input names.
 """
 
 import contextlib
@@ -50,7 +54,7 @@ from typing import Final
 
 from pydantic import ValidationError
 
-from agl_agent.state import ENGAGED, GAME_TREE, Scene, has_picture
+from agl_agent.state import ENGAGED, GAME_TREE, Classification, Scene, has_picture
 from agl_contracts import (
     Action,
     ActionIntent,
@@ -65,6 +69,7 @@ from agl_contracts import (
 )
 from agl_io.capture import Frame
 from agl_io.input import InputController, Lease, LeaseDeniedError, Reason
+from agl_io.window import GameProbe
 from agl_workbench.change import changed_regions
 from agl_workbench.decisions import DecisionSink, new_run_id
 from agl_workbench.evidence import (
@@ -108,6 +113,21 @@ class StateView:
 
     snapshot: StateSnapshot
     frame: Frame | None
+
+
+@dataclass(frozen=True, slots=True)
+class Peek:
+    """One look of the state tree for watching only (Issue #67); nothing refers to it later."""
+
+    probe: GameProbe
+    frame: Frame | None
+    """The frame the tree judged; None when the window layer had no picture to give."""
+    result: Classification
+    tree_version: int
+    tree_ms: float
+    """How long the tree took on this frame, in milliseconds (wall time, not CPU time)."""
+    at_ns: int
+    """When the look was taken, on the workbench's monotonic clock."""
 
 
 class Workbench:
@@ -162,6 +182,10 @@ class Workbench:
         self._newest_frame: int | None = None
         """The newest frame id this run has seen; decisions may cite only frames up to it."""
         self._snapshot_lock = threading.Lock()
+        self._peeked: tuple[GameProbe, int | None, Peek] | None = None
+        """The last look of `peek_state`, reused while the probe and the newest frame are the
+        same, so several open pages do not run the tree several times on one frame."""
+        self._peek_lock = threading.Lock()
 
     @property
     def run_id(self) -> str:
@@ -393,6 +417,32 @@ class Workbench:
             while len(self._snapshots) > SNAPSHOTS_KEPT:
                 self._snapshots.popitem(last=False)
         return StateView(snapshot=snapshot, frame=used)
+
+    def peek_state(self) -> Peek:
+        """Run the state tree on the newest frame for watching (Issue #67): pins no frame, keeps
+        no snapshot and leaves the newest frame Claude has seen alone. Reuses the last look while
+        neither the probe nor the newest frame changed."""
+        probe = self._eyes.probe()
+        frame = self._eyes.latest()
+        frame_id = None if frame is None else frame.meta.frame_id
+        with self._peek_lock:
+            if self._peeked is not None and self._peeked[:2] == (probe, frame_id):
+                return self._peeked[2]
+            started = time.perf_counter_ns()
+            ref = None if frame is None else frame.meta.ref
+            result = GAME_TREE.classify(Scene(probe=probe, frame=frame), ref)
+            tree_ms = (time.perf_counter_ns() - started) / 1e6
+            used = frame if frame is not None and has_picture(result.states) else None
+            peek = Peek(
+                probe=probe,
+                frame=used,
+                result=result,
+                tree_version=GAME_TREE.version,
+                tree_ms=tree_ms,
+                at_ns=self._now_ns(),
+            )
+            self._peeked = (probe, frame_id, peek)
+            return peek
 
     def record_decision(
         self,

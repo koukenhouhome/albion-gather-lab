@@ -42,6 +42,9 @@ class Element[I]:
     measure: Callable[[I], Measurement]
     uses_frame: bool = True
     required: bool = True
+    threshold: str | None = None
+    """When the value passes, for people watching the tree (the workbench's live page, Issue
+    #67), e.g. ">= 0.5". Display only: `measure` decides, and records do not carry it."""
 
 
 type ConfidenceRule = Callable[[Sequence[ElementResult]], float]

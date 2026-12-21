@@ -2,6 +2,9 @@
 
 Pages are rendered here from `WorkbenchStatus`; HTMX swaps in a fresh fragment every second. The
 page has no control that clears the emergency stop, because no such request exists (decision 4).
+
+The live page (`/live`, Issue #67) shows what the state tree concludes, once a second, through
+`LiveMonitor`. It only reads: no snapshot is kept and no frame pinned.
 """
 
 from collections.abc import AsyncGenerator
@@ -19,6 +22,7 @@ from starlette.routing import Route
 
 from agl_contracts import Actor
 from agl_workbench.config import HOST, WorkbenchConfig
+from agl_workbench.live import LiveMonitor
 from agl_workbench.mcp_tools import build_mcp
 from agl_workbench.security import BearerToken, LocalOnly
 from agl_workbench.service import Workbench
@@ -97,6 +101,7 @@ def create_app(workbench: Workbench, config: WorkbenchConfig) -> LocalOnly:
 def create_routes(workbench: Workbench, config: WorkbenchConfig) -> FastAPI:
     """The app without the `Host` and `Origin` checks; separate so tests can list its routes."""
     templates = Jinja2Templates(directory=_HERE / "templates")
+    live = LiveMonitor(workbench)
     mcp = build_mcp(workbench)
     # Stateless: a restarted workbench serves clients that connected to the previous one.
     mcp_app = mcp.streamable_http_app(
@@ -136,11 +141,27 @@ def create_routes(workbench: Workbench, config: WorkbenchConfig) -> FastAPI:
             return render(request, "status.html")
         return RedirectResponse("/", status_code=303)
 
+    def live_page(request: Request) -> Response:
+        return templates.TemplateResponse(request, "live.html", {"view": live.view()})
+
+    def live_fragment(request: Request) -> Response:
+        return templates.TemplateResponse(request, "live_state.html", {"view": live.view()})
+
+    def live_thumb() -> Response:
+        thumb = live.thumbnail()
+        if thumb is None:
+            return Response("no picture yet", status_code=404, media_type="text/plain")
+        frame_id, jpeg = thumb
+        return Response(jpeg, media_type="image/jpeg", headers={"x-frame-id": str(frame_id)})
+
     # No OpenAPI pages: they would load scripts from a CDN.
     app = FastAPI(title="agl workbench", lifespan=lifespan, openapi_url=None)
     app.add_api_route("/", page, methods=["GET"], response_model=None)
     app.add_api_route("/status", fragment, methods=["GET"], response_model=None)
     app.add_api_route("/emergency-stop", stop, methods=["POST"], response_model=None)
+    app.add_api_route("/live", live_page, methods=["GET"], response_model=None)
+    app.add_api_route("/live/state", live_fragment, methods=["GET"], response_model=None)
+    app.add_api_route("/live/thumb.jpg", live_thumb, methods=["GET"], response_model=None)
     app.router.routes.append(Route(MCP_PATH, endpoint=BearerToken(mcp_app, config.token)))
     app.mount("/static", StaticFiles(directory=_HERE / "static"), name="static")
     return app

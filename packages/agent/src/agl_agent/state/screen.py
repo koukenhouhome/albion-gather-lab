@@ -230,7 +230,13 @@ def present(feature: Feature) -> Element[Scene]:
             passed=feature.holds(value),
         )
 
-    return Element(name=feature.name, detector=_DETECTOR, version=_VERSION, measure=measure)
+    return Element(
+        name=feature.name,
+        detector=_DETECTOR,
+        version=_VERSION,
+        measure=measure,
+        threshold=f">= {feature.threshold}",
+    )
 
 
 def any_present(name: str, features: tuple[Feature, ...]) -> Element[Scene]:
@@ -254,7 +260,13 @@ def any_present(name: str, features: tuple[Feature, ...]) -> Element[Scene]:
             passed=bool(held),
         )
 
-    return Element(name=name, detector=_DETECTOR, version=_VERSION, measure=measure)
+    return Element(
+        name=name,
+        detector=_DETECTOR,
+        version=_VERSION,
+        measure=measure,
+        threshold=f"any of {_thresholds(features)}",
+    )
 
 
 def none_present(name: str, features: tuple[Feature, ...]) -> Element[Scene]:
@@ -278,7 +290,18 @@ def none_present(name: str, features: tuple[Feature, ...]) -> Element[Scene]:
             passed=not held,
         )
 
-    return Element(name=name, detector=_DETECTOR, version=_VERSION, measure=measure)
+    return Element(
+        name=name,
+        detector=_DETECTOR,
+        version=_VERSION,
+        measure=measure,
+        threshold=f"none of {_thresholds(features)}",
+    )
+
+
+def _thresholds(features: tuple[Feature, ...]) -> str:
+    """The features' thresholds for people to read, e.g. "map_search_box >= 0.5, ..."."""
+    return ", ".join(f"{feature.name} >= {feature.threshold}" for feature in features)
 
 
 OVERLAYS: Final = (MAP_SEARCH, INVENTORY, ESC_MENU)
