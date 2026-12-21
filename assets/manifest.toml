@@ -95,6 +95,19 @@ size = 908768924
 sha256 = "b00bfa0d3001058b10eae77dff43923ec9ce9197dc0a8c549ecfdc47fb0a0a70"
 file_list = "assets/datasets/state_obs_tune_v2.files.tsv"
 
+# Issue #60, decision 3: a new holdout set covering every state, from sessions s11-s16
+# (recordings/i60), never looked at while adjusting the tree.
+[[assets]]
+id = "state_obs_holdout_v3"
+kind = "dataset"
+description = "344 full frames picked from 6 game sessions (s11-s16) recorded for #60, at most 5 per visit and 2.5 s apart; labels.csv per state. Holdout set: not for adjusting detection elements."
+purpose = "holdout_test"
+path = "datasets/state_obs_holdout_v3"
+files = 346
+size = 970085316
+sha256 = "e901c69de6961b3568b803e97afc379d1ce92406a13a0eed6aea50abea848899"
+file_list = "assets/datasets/state_obs_holdout_v3.files.tsv"
+
 [[assets]]
 id = "tin_ore_holdout_v1"
 kind = "dataset"
