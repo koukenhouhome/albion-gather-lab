@@ -6,6 +6,7 @@ own frames (ADR 0002, decision 3, revised 2026-12-18).
 
 from agl_agent.state.scene import Scene
 from agl_agent.state.screen import (
+    CHANNELING,
     CHARACTER_SELECT,
     CLIENT_LAYER,
     ENGAGED,
@@ -36,6 +37,7 @@ from agl_agent.state.window import (
 )
 
 __all__ = [
+    "CHANNELING",
     "CHARACTER_SELECT",
     "CLIENT_LAYER",
     "ENGAGED",

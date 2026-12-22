@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from agl_agent.state import (
+    CHANNELING,
     CHARACTER_SELECT,
     ENGAGED,
     GAME_TREE,
@@ -96,10 +97,42 @@ def test_operable_is_the_hud_without_anything_else() -> None:
     assert classify(in_game()) == (VISIBLE, IN_GAME, OPERABLE)
 
 
-def test_gathering_shows_the_bar_rail() -> None:
-    image = in_game()
+_TIN_PICTURE = cv2.imread(str(Path(screen.__file__).with_name("gather_icon_tin.png")))
+assert _TIN_PICTURE is not None
+TIN = np.asarray(_TIN_PICTURE, dtype=np.uint8)  # the tin reference, read as BGR
+
+
+def cast_bar(image: Pixels, *, tin: bool) -> None:
+    """The cast bar's rail, with the tin icon left of it or something else there."""
     paint(image, 880, 829, 200, 3, RAIL)
+    if tin:
+        image[822:864, 822:872, :3] = TIN
+
+
+def test_gathering_shows_the_bar_with_a_gathering_icon() -> None:
+    image = in_game()
+    cast_bar(image, tin=True)
     assert classify(image) == (VISIBLE, IN_GAME, GATHERING)
+
+
+def test_a_bar_without_a_gathering_icon_is_channeling() -> None:
+    # Summoning a mount, standing up after a respawn or casting a spell (#69).
+    image = in_game()
+    cast_bar(image, tin=False)
+    assert classify(image) == (VISIBLE, IN_GAME, CHANNELING)
+
+
+def test_another_icon_on_the_bar_is_channeling() -> None:
+    image = in_game()
+    cast_bar(image, tin=False)
+    image[822:864, 822:872, :3] = np.flipud(TIN)  # an icon of another shape
+    assert classify(image) == (VISIBLE, IN_GAME, CHANNELING)
+
+
+def test_the_tin_icon_without_the_bar_is_operable() -> None:
+    image = in_game()
+    image[822:864, 822:872, :3] = TIN
+    assert classify(image) == (VISIBLE, IN_GAME, OPERABLE)
 
 
 @pytest.mark.parametrize(
@@ -175,7 +208,7 @@ def test_a_target_frame_means_engaged() -> None:
 @pytest.mark.parametrize(
     "extra",
     [(880, 829, 200, 3, RAIL), (1540, 70, 370, 915, BEIGE)],
-    ids=["while-gathering", "with-a-panel-open"],
+    ids=["while-casting", "with-a-panel-open"],
 )
 def test_a_target_frame_wins(extra: tuple[int, int, int, int, tuple[int, int, int]]) -> None:
     image = in_game()
@@ -191,9 +224,10 @@ def test_a_full_bag_is_still_occluded() -> None:
     assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
 
 
-def test_gathering_with_a_panel_open_is_unknown() -> None:
+@pytest.mark.parametrize("tin", [True, False], ids=["gathering", "channeling"])
+def test_a_bar_with_a_panel_open_is_unknown(tin: bool) -> None:
     image = in_game()
-    paint(image, 880, 829, 200, 3, RAIL)
+    cast_bar(image, tin=tin)
     paint(image, 1540, 70, 370, 915, BEIGE)
     assert classify(image) == (VISIBLE, IN_GAME)
 

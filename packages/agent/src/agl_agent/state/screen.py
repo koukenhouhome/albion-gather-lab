@@ -7,9 +7,10 @@ itself (ground, ore, animals) is never looked at here. The rectangles, ranges an
 from the field observations of 2026-12-19 and were tuned on the `state_obs_tune_v1` dataset only
 (`docs/trials/2026-12-19-field-observation-1.md` and `-2.md`); the holdout set is for #46. The
 character banner's threshold and the zone map's button column (#60) were tuned on
-`state_obs_tune_v3` and `state_obs_tune_v4`, which add the #46 and #60 frames. The button column is
-the one element that compares a fixed rectangle with a reference picture instead of measuring a
-colour share (ADR 0012, decision 1, revised 2026-12-22).
+`state_obs_tune_v3` and `state_obs_tune_v4`, which add the #46 and #60 frames, and the cast bar's
+icon (#69) on `state_obs_tune_v5`. The button column and the cast bar's icon compare a fixed
+rectangle with a reference picture instead of measuring a colour share (ADR 0012, decision 1,
+revised 2026-12-22).
 
 Confidence says how sure an element is of its own verdict: 0.5 at the threshold, rising to 1.0 at
 the value seen when the thing is clearly there (or clearly not there).
@@ -37,6 +38,10 @@ IN_GAME: Final = "in_game"
 GAME_LAYER: Final = "game"
 OPERABLE: Final = "operable"
 GATHERING: Final = "gathering"
+CHANNELING: Final = "channeling"
+"""The cast bar is up but its icon is not a gathering one: summoning a mount, standing up after a
+respawn, casting a spell or any bar not seen yet (#69, decision 2). The character is busy; input
+would break the bar off."""
 OCCLUDED: Final = "occluded"
 """A panel or menu covers part of the picture: a map (M or N), the inventory or the Esc menu."""
 ENGAGED: Final = "engaged"
@@ -149,37 +154,60 @@ def _share(rect: ClientRect, colour: Hsv) -> Callable[[Frame], float]:
     return lambda frame: share(frame, rect, colour)
 
 
-_BUTTONS_RECT: Final = ClientRect(1860, 488, 58, 160)
-_BUTTONS_FILE: Final = Path(__file__).with_name("region_map_buttons.png")
-
-
-def _load_buttons() -> NDArray[np.uint8]:
-    picture = cv2.imread(str(_BUTTONS_FILE), cv2.IMREAD_GRAYSCALE)
+def _load_reference(name: str, rect: ClientRect) -> NDArray[np.uint8]:
+    """A grey reference picture cut at `rect`, shipped next to this module."""
+    file = Path(__file__).with_name(name)
+    picture = cv2.imread(str(file), cv2.IMREAD_GRAYSCALE)
     if picture is None:
-        raise FileNotFoundError(f"the zone map reference is missing: {_BUTTONS_FILE}")
-    if picture.shape != (_BUTTONS_RECT.height, _BUTTONS_RECT.width):
-        raise ValueError(f"{_BUTTONS_FILE.name} is {picture.shape}, not the buttons rectangle")
+        raise FileNotFoundError(f"a reference picture is missing: {file}")
+    if picture.shape != (rect.height, rect.width):
+        raise ValueError(f"{name} is {picture.shape}, not the size of its rectangle")
     return np.asarray(picture, dtype=np.uint8)
 
 
-_BUTTONS: Final = _load_buttons()
+def _likeness(frame: Frame, rect: ClientRect, reference: NDArray[np.uint8]) -> float:
+    """How alike the rectangle is to the reference picture in grey (normalised correlation, -1 to
+    1); compared in place, never searched for."""
+    part = np.ascontiguousarray(
+        frame.pixels[rect.y : rect.y + rect.height, rect.x : rect.x + rect.width, :3]
+    )
+    grey = cv2.cvtColor(part, cv2.COLOR_BGR2GRAY)
+    return float(cv2.matchTemplate(grey, reference, cv2.TM_CCOEFF_NORMED)[0, 0])
+
+
+_BUTTONS_RECT: Final = ClientRect(1860, 488, 58, 160)
+_BUTTONS: Final = _load_reference("region_map_buttons.png", _BUTTONS_RECT)
 """The column of three round buttons right of the zone map, in grey, cut at `_BUTTONS_RECT` from
 the lossless frame `recordings/i60/t17-01` 0301 (Prospector's Hope, 2026-12-22; #60, decision 5)."""
 
 
 def _zone_map_buttons(frame: Frame) -> float:
-    """How alike the buttons rectangle is to the zone map's button column (normalised correlation,
-    -1 to 1), or 0 while the name plate is up.
+    """How alike the buttons rectangle is to the zone map's button column, or 0 while the name
+    plate is up.
 
     The column is drawn on an opaque panel at a fixed place, whatever the map's drag and zoom. It
     lingers for a frame or two after the map closes, when the name plate is back already; while
     the map is open the name plate is dimmed, so the plate rules those frames out."""
     if NAME_PLATE.holds(NAME_PLATE.measure(frame)):
         return 0.0
-    r = _BUTTONS_RECT
-    part = np.ascontiguousarray(frame.pixels[r.y : r.y + r.height, r.x : r.x + r.width, :3])
-    grey = cv2.cvtColor(part, cv2.COLOR_BGR2GRAY)
-    return float(cv2.matchTemplate(grey, _BUTTONS, cv2.TM_CCOEFF_NORMED)[0, 0])
+    return _likeness(frame, _BUTTONS_RECT, _BUTTONS)
+
+
+_GATHER_ICON_RECT: Final = ClientRect(822, 822, 50, 42)
+_TIN_ICON: Final = _load_reference("gather_icon_tin.png", _GATHER_ICON_RECT)
+"""The tin ore on the icon left of the cast bar, in grey, cut at `_GATHER_ICON_RECT` from the
+lossless frame `recordings/i60/s14-04` 0065 (tier III tin, 2026-12-21; #69, decision 1).
+
+The rectangle is the lower right of the icon's square tile: the tier badge in its top left corner
+and the tile's border are left out, because a mount's horse sits in the same border."""
+
+
+def _gather_icon(frame: Frame) -> float:
+    """How alike the cast bar's icon is to a known gathering icon (only tin so far, #69).
+
+    The rest of the tile changes with the tier (tier II is brown, III green) but the ore does
+    not: tier II tin reads 0.985 against the tier III reference."""
+    return _likeness(frame, _GATHER_ICON_RECT, _TIN_ICON)
 
 
 def _letterbox(frame: Frame) -> float:
@@ -240,7 +268,15 @@ GATHER_RAIL: Final = Feature(
     0.07,
     1.0,
 )
-"""The bright top edge of the gathering bar's rail (bottom centre), filled or not."""
+"""The bright top edge of the cast bar's rail (bottom centre), filled or not. Gathering, summoning
+a mount, standing up after a respawn and casting a spell all use this bar; only its icon tells
+them apart (#69)."""
+GATHER_ICON: Final = Feature("gather_icon", _gather_icon, 0.7, 0.21, 1.0)
+"""The cast bar's icon is a gathering icon (#69, decision 1): a list of known icons, so a bar
+never seen before reads as `channeling`, not as gathering. Over the 605 frames with the rail up
+in `recordings/i60` (s11-01, s14-01 to s14-04, t17-01), the 412 of tin gathering (tiers II and
+III) read 0.985 to 1.0 and the other 193 at most 0.21: wood and stone gathering, mount summons,
+standing up, spells. `state_obs_tune_v5` adds 17 of the others to its 49 gathering frames."""
 LOGIN_BANNER: Final = Feature(
     "login_banner", _share(ClientRect(790, 330, 340, 80), _DEEP_RED), 0.6, 0.02, 1.0
 )
@@ -390,7 +426,19 @@ def game_layer() -> Layer[Scene]:
             # or with a panel open must read as `engaged`, not as two states (unknown).
             State(
                 name=GATHERING,
-                elements=(present(GATHER_RAIL), none_present("no_target_frame", (TARGET_PLATE,))),
+                elements=(
+                    present(GATHER_RAIL),
+                    present(GATHER_ICON),
+                    none_present("no_target_frame", (TARGET_PLATE,)),
+                ),
+            ),
+            State(
+                name=CHANNELING,
+                elements=(
+                    present(GATHER_RAIL),
+                    none_present("no_gather_icon", (GATHER_ICON,)),
+                    none_present("no_target_frame", (TARGET_PLATE,)),
+                ),
             ),
             State(
                 name=OCCLUDED,
