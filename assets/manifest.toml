@@ -147,10 +147,23 @@ file_list = "assets/datasets/state_obs_holdout_v4.files.tsv"
 [[assets]]
 id = "tin_ore_holdout_v1"
 kind = "dataset"
-description = "26 in-game frames with T3 tin ore nodes from the holdout segments, never used for training or model selection; unlabeled (boxes in #46)."
+description = "26 in-game frames with T3 tin ore nodes from the holdout segments, never used for training or model selection; unlabeled, kept as captured (the labelled copy is tin_ore_holdout_v2, #64)."
 purpose = "holdout_test"
 path = "datasets/tin_ore_holdout_v1"
 files = 27
 size = 80722267
 sha256 = "4c0d54b8b7f7efa5552c14c868b33a6edc66665fbd1393ea159198f2563f99dd"
 file_list = "assets/datasets/tin_ore_holdout_v1.files.tsv"
+
+[[assets]]
+id = "tin_ore_holdout_v2"
+kind = "dataset"
+description = "tin_ore_holdout_v1's 26 frames with reviewed boxes (74: available 60, after 14; no negative frame), YOLO layout; never used for training or model selection. Labelling rules and who drew each box: docs/datasets/tin_ore_holdout_v2.md (#64)."
+purpose = "holdout_test"
+path = "datasets/tin_ore_holdout_v2"
+files = 55
+size = 80725358
+sha256 = "4913c2b119a3b426c0f9293fc1c727100aa45167ee0d6899fc2c71324e5b00d3"
+file_list = "assets/datasets/tin_ore_holdout_v2.files.tsv"
+# The label cache Ultralytics writes beside labels/ when it evaluates the flat `val: images` split.
+ignore = ["labels.cache"]
