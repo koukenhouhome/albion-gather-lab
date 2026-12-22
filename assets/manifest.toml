@@ -136,13 +136,26 @@ file_list = "assets/datasets/state_obs_tune_v4.files.tsv"
 [[assets]]
 id = "state_obs_holdout_v4"
 kind = "dataset"
-description = "108 full frames of in_game/occluded from 2 game sessions (recordings/i60/v4-01, 2026-12-22): N zone maps opened, dragged, zoomed far, reopened and with the cursor on its buttons, the M map, the inventory and the Esc menu; at most 5 per visit and 2.5 s apart; labels.csv per state. Evaluated once as a holdout set in #60 (tree version 7), then no longer a holdout set; to be merged into the next tune set."
+description = "108 full frames of in_game/occluded from 2 game sessions (recordings/i60/v4-01, 2026-12-22): N zone maps opened, dragged, zoomed far, reopened and with the cursor on its buttons, the M map, the inventory and the Esc menu; at most 5 per visit and 2.5 s apart; labels.csv per state. Evaluated once as a holdout set in #60 (tree version 7), then no longer a holdout set; merged into state_obs_tune_v5 (#69)."
 purpose = "training"
 path = "datasets/state_obs_holdout_v4"
 files = 110
 size = 266308500
 sha256 = "ff90603a2b27282eb719a52a6bc24292d5c90d67b27be7be38028c4da041febb"
 file_list = "assets/datasets/state_obs_holdout_v4.files.tsv"
+
+# Issue #69: state_obs_tune_v4, state_obs_holdout_v4 after its one evaluation, and cast bars
+# that are not gathering (mount summons, standing up, spells) from recordings/i60.
+[[assets]]
+id = "state_obs_tune_v5"
+kind = "dataset"
+description = "878 full frames for adjusting detection elements: state_obs_tune_v4, state_obs_holdout_v4 (merged after its one evaluation in #60) and 17 cast bar frames of recordings/i60 (mount summons, standing up after a respawn, spells; #69); labels.csv per state, index.csv names each frame's source."
+purpose = "training"
+path = "datasets/state_obs_tune_v5"
+files = 880
+size = 2321049249
+sha256 = "28525ae6e7d438f778bbbc888d03aa60d9f0340a4157f4d59037c210573e7164"
+file_list = "assets/datasets/state_obs_tune_v5.files.tsv"
 
 [[assets]]
 id = "tin_ore_holdout_v1"

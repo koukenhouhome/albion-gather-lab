@@ -86,7 +86,8 @@ def test_targets_list_client_states_before_game_states() -> None:
     names = [t.path for t in targets(screen_layer())]
     assert names[:4] == [("login",), ("character_select",), ("loading",), ("in_game",)]
     assert ("in_game", "engaged") in names
-    assert len(names) == 8
+    assert ("in_game", "channeling") in names
+    assert len(names) == 9
 
 
 # --- scoring --------------------------------------------------------------------------------
