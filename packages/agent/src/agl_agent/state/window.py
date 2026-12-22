@@ -98,10 +98,13 @@ WINDOW: Final = Layer[Scene](
     ),
 )
 
-GAME_TREE: Final = StateTree[Scene](version=6, root=WINDOW)
+GAME_TREE: Final = StateTree[Scene](version=7, root=WINDOW)
 """Version history: 1 (Issue #44) the window layer only; 2 (Issue #45) the client and game
 layers below `visible` (`agl_agent.state.screen`); 3 (Issue #45 review) a target frame wins
-over gathering and panels, the inventory is seen by a margin items never cover."""
+over gathering and panels, the inventory is seen by a margin items never cover; 4 (Issue #60) the
+zone map by its compass letters; 5 (Issue #60) the character banner's threshold raised to 0.9;
+6 (Issue #60) the zone map by its fixed button column instead; 7 (Issue #60) the target plate is
+read only while the player's name plate is up."""
 
 
 def has_picture(path_states: tuple[str, ...]) -> bool:

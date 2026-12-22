@@ -215,10 +215,24 @@ ESC_MENU: Final = Feature(
     "esc_menu_box", _share(ClientRect(1728, 50, 175, 125), _MENU_GREY), 0.6, 0.23, 0.9
 )
 """The dark grey drop-down of the Esc menu (top right)."""
-TARGET_PLATE: Final = Feature(
-    "target_name_plate", _share(ClientRect(340, 22, 100, 16), _BEIGE), 0.5, 0.06, 0.85
-)
-"""The beige name plate of a target frame, right of the player's portrait."""
+_TARGET_RECT: Final = ClientRect(340, 22, 100, 16)
+
+
+def _target_plate(frame: Frame) -> float:
+    """The beige share of the target plate's rectangle, or 0 while the player's name plate is not
+    up: a map dims or hides the HUD, and a zoomed-in zone map's paper can fill the rectangle."""
+    if not NAME_PLATE.holds(NAME_PLATE.measure(frame)):
+        return 0.0
+    return share(frame, _TARGET_RECT, _BEIGE)
+
+
+TARGET_PLATE: Final = Feature("target_name_plate", _target_plate, 0.5, 0.06, 0.85)
+"""The beige name plate of a target frame, right of the player's portrait.
+
+Only read while the player's name plate is up (tree version 7, #60): on 2026-12-22 a zone map
+zoomed in and dragged laid its light paper over the rectangle (0.57, workbench run
+`20261222-204429-9eaa` frame 74879), which read as `engaged` and made the #65 guard take the
+lease. The inventory and the Esc menu leave the name plate up, so a target is still seen there."""
 GATHER_RAIL: Final = Feature(
     "gather_bar_rail",
     lambda f: column_share(f, ClientRect(885, 829, 190, 4), _RAIL),

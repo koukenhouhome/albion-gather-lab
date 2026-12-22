@@ -158,6 +158,14 @@ def test_a_zone_map_over_dimmed_red_ground_is_not_character_select() -> None:
     assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
 
 
+def test_a_zoomed_zone_map_over_the_target_plate_is_not_engaged() -> None:
+    # Zoomed in and dragged, the map's light paper reached the target plate's rectangle (workbench
+    # run 20261222-204429-9eaa frame 74879); the HUD above it stays dimmed.
+    image = zone_map()
+    paint(image, 330, 15, 130, 30, BEIGE)
+    assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
+
+
 def test_a_target_frame_means_engaged() -> None:
     image = in_game()
     paint(image, 335, 20, 110, 20, BEIGE)
