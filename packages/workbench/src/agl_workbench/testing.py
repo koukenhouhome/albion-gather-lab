@@ -60,6 +60,8 @@ class WorkbenchRig:
             audit=self.audit,
             clock=self.clock,
         )
+        self.free_bytes = 10**12
+        """What the recorder sees as free disk space (Issue #68)."""
         self.config = WorkbenchConfig(token=TOKEN, data_root=directory)
         self.workbench = Workbench(
             self.eyes,
@@ -67,11 +69,13 @@ class WorkbenchRig:
             self.config.screenshot_dir,
             self.decisions,
             frames_dir=self.config.frames_dir,
+            recordings_dir=self.config.recordings_dir,
             run_id=RUN_ID,
             commit="abc1234",
             now_ns=self.clock.now_ns,
             sleep=self._sleep,
             background=False,
+            disk_free=lambda _: self.free_bytes,
         )
 
     def _sleep(self, seconds: float) -> None:

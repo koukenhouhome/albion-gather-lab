@@ -59,8 +59,37 @@ class ServiceStatus(_Status):
     pid: int
 
 
+class Segment(_Status):
+    """One recording, running or finished (Issue #68)."""
+
+    directory: str
+    target: str
+    note: str | None
+    source: str
+    session: str
+    segment: str
+    fps: int
+    max_duration_s: int
+    started_via: str
+    elapsed_s: float
+    frames_written: int
+    frames_dropped: int
+    """Frames the encoder could not keep up with; dropped instead of slowing capture down."""
+    stop_reason: str | None
+    """None while it records."""
+    stop_detail: str | None
+
+
+class RecordingStatus(_Status):
+    active: Segment | None
+    """The recording in progress; at most one at a time."""
+    last: Segment | None
+    """The most recent finished recording of this run, so its stop reason stays visible."""
+
+
 class WorkbenchStatus(_Status):
     game: GameStatus
     capture: CaptureStatus
     input: InputStatus
+    recording: RecordingStatus
     service: ServiceStatus

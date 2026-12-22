@@ -118,7 +118,7 @@ class FrameStore:
         png = encode(frame.pixels, "png")  # about 0.2 s at 1080p; not under the lock
         with self._lock:
             if not path.exists():
-                _write_whole(path, png)
+                write_whole(path, png)
         return path
 
     def save_clip(self, decision_id: str, frames: Sequence[ClipFrame], event: Timestamp) -> Path:
@@ -127,7 +127,7 @@ class FrameStore:
         entries: list[dict[str, object]] = []
         for clip_frame in frames:
             name = f"f{clip_frame.frame_id}.jpg"
-            _write_whole(directory / name, clip_frame.jpeg)
+            write_whole(directory / name, clip_frame.jpeg)
             entries.append(
                 {
                     "file": name,
@@ -145,7 +145,7 @@ class FrameStore:
             "fps": CLIP_FPS,
             "frames": entries,
         }
-        _write_whole(directory / CLIP_INDEX, json.dumps(index, indent=2).encode("utf-8"))
+        write_whole(directory / CLIP_INDEX, json.dumps(index, indent=2).encode("utf-8"))
         return directory
 
 
@@ -159,7 +159,7 @@ def clip_dir(root: Path, run_id: str, decision_id: str) -> Path:
     return root / run_id / "clips" / decision_id
 
 
-def _write_whole(path: Path, data: bytes) -> None:
+def write_whole(path: Path, data: bytes) -> None:
     """Write `data` to a temporary name, then rename it, so a failed write (a full disk) never
     leaves a cut-off file under the real name."""
     path.parent.mkdir(parents=True, exist_ok=True)
