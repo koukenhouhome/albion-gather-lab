@@ -34,6 +34,10 @@ raises, or no frame newer than `GUARD_BLIND_S`) it revokes the lease too, with `
 `guard_blind`. It only looks at the newest frame, so it never falls behind, and nothing it raises
 ends its thread.
 
+Recording (Issue #68): one `Recorder` takes lossless recordings from the same capture, so the web
+page, the MCP tools and the command line share it and only one recording runs at a time. Closing
+the workbench ends a running recording first, while frames still arrive.
+
 Watching (Issue #67): `peek_state` runs the same tree for the live page and changes nothing that
 input depends on: it pins no frame, keeps no snapshot and does not count its frame as seen, so the
 page can poll as often as it likes without pushing out the snapshots Claude's input names.
@@ -81,11 +85,14 @@ from agl_workbench.evidence import (
 )
 from agl_workbench.eyes import BACKEND, PINNED_FRAMES, Eyes
 from agl_workbench.hands import ActResult, DecisionReceipt, hint_for
+from agl_workbench.recorder import Recorder, RecordingParams, Via
 from agl_workbench.screenshot import ImageFormat, Region, Screenshot, ScreenshotError, take
 from agl_workbench.status import (
     CaptureStatus,
     GameStatus,
     InputStatus,
+    RecordingStatus,
+    Segment,
     ServiceStatus,
     WorkbenchStatus,
 )
@@ -141,15 +148,19 @@ class Workbench:
         decisions: DecisionSink,
         *,
         frames_dir: Path,
+        recordings_dir: Path,
         run_id: str | None = None,
         commit: str = "unknown",
         now_ns: Callable[[], int] = time.monotonic_ns,
         sleep: Callable[[float], None] = time.sleep,
         background: bool = True,
+        disk_free: Callable[[Path], int] | None = None,
     ) -> None:
         """`background=False` starts no watcher threads; tests drive those by hand.
 
-        `frames_dir` keeps the frames decisions cite, one directory per run (Issue #55)."""
+        `frames_dir` keeps the frames decisions cite, one directory per run (Issue #55);
+        `recordings_dir` the recordings (Issue #68); `disk_free` replaces the free-space probe
+        of the recorder in tests."""
         self._eyes = eyes
         self._sleep = sleep
         self._session = SessionClock(now_ns)
@@ -186,6 +197,16 @@ class Workbench:
         """The last look of `peek_state`, reused while the probe and the newest frame are the
         same, so several open pages do not run the tree several times on one frame."""
         self._peek_lock = threading.Lock()
+        self._recorder = Recorder(
+            recordings_dir,
+            eyes.latest,
+            run_id=self._run_id,
+            commit=commit,
+            capture_backend=BACKEND,
+            now_ns=now_ns,
+            background=background,
+            disk_free=disk_free,
+        )
 
     @property
     def run_id(self) -> str:
@@ -208,6 +229,8 @@ class Workbench:
             self._guard.start()
 
     def close(self) -> None:
+        with contextlib.suppress(Exception):  # nothing may keep the rest from shutting down
+            self._recorder.close()
         self._stop_sampling.set()
         self.wait_for_evidence()
         for thread in (self._sampler, self._guard):
@@ -357,6 +380,7 @@ class Workbench:
                 last_error=view.stats.last_error,
             ),
             input=self.input_status(),
+            recording=self._recorder.status(),
             service=ServiceStatus(
                 commit=self._commit,
                 uptime_s=round((now - self._started_ns) / 1e9, 1),
@@ -388,6 +412,24 @@ class Workbench:
         shot = take(frame, self._now_ns(), self._screenshot_dir, region, image_format, save_as)
         self._eyes.pin(frame)  # Claude may base an action on what it was shown
         return shot
+
+    # --- recording (Issue #68) ------------------------------------------------------------------
+
+    @property
+    def recorder(self) -> Recorder:
+        """The one recorder; tests drive it by hand, the web page lists its targets."""
+        return self._recorder
+
+    def start_recording(self, params: RecordingParams, via: Via) -> Segment:
+        """Start a recording; raises `RecordingError` saying why not. Sends no input."""
+        return self._recorder.start(params, via)
+
+    def stop_recording(self, via: Via) -> Segment:
+        """Stop the recording and wait for its files; raises `RecordingError` if none runs."""
+        return self._recorder.stop(via)
+
+    def recording_status(self) -> RecordingStatus:
+        return self._recorder.status()
 
     # --- state (Issue #44) ----------------------------------------------------------------------
 

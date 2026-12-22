@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import re
 import socket
 from pathlib import Path
 
@@ -150,9 +151,12 @@ def test_the_page_shows_the_lamps_and_offers_no_way_to_clear(
     for name, (_, text) in texts(rig).items():
         assert name in page
         assert text in page
-    assert page.count("<button") == 1
-    assert page.count("<form") == 1
+    # The stop button and the two recording buttons (Issue #68); none of them clears the stop.
+    assert page.count("<button") == 3
+    assert page.count("<form") == 2
     assert "紧急停止" in page
+    posts = set(re.findall(r'(?:hx-post|action)="([^"]+)"', page))
+    assert posts == {"/emergency-stop", "/recording/start", "/recording/stop"}
 
 
 def test_the_stop_button_answers_htmx_and_plain_forms(
@@ -175,12 +179,13 @@ def test_details_are_escaped(rig: WorkbenchRig, client: TestClient) -> None:
 # --- the tools (criterion 2) --------------------------------------------------------------------
 
 
-def test_get_status_returns_the_four_groups(rig: WorkbenchRig, client: TestClient) -> None:
+def test_get_status_returns_the_five_groups(rig: WorkbenchRig, client: TestClient) -> None:
     rig.see_game()
     rig.clock.advance(0.25)
     result = call_mcp(client, "tools/call", {"name": "get_status", "arguments": {}})
     status = result["structuredContent"]
-    assert set(status) == {"game", "capture", "input", "service"}
+    assert set(status) == {"game", "capture", "input", "recording", "service"}
+    assert status["recording"] == {"active": None, "last": None}
     assert status["game"]["client_area"]["origin"] == {"x": -1920, "y": 696, "space": "screen_px"}
     assert status["game"]["scale"] == 1.0
     assert status["capture"]["latest_frame_id"] == 0

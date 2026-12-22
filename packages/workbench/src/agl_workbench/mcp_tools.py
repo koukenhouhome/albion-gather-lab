@@ -1,5 +1,5 @@
 """The MCP tools Claude sees: look, take a screenshot, stop (Issue #7), act (Issue #27), read the
-state and record decisions (Issue #44).
+state and record decisions (Issue #44), and record the picture (Issue #68).
 
 The input tools only build requests for `Workbench.act`, which hands them to the input layer's
 `InputController`; nothing here sends input or calls Win32 (ADR 0004).
@@ -28,9 +28,23 @@ from agl_workbench.hands import (
     to_sequence,
     to_step_action,
 )
+from agl_workbench.recorder import (
+    DEFAULT_FPS,
+    DEFAULT_MAX_MINUTES,
+    DEFAULT_MIN_FREE_GB,
+    DEFAULT_SOURCE,
+    MAX_FPS,
+    MAX_MINUTES,
+    MAX_NOTE_CHARS,
+    NO_TARGET,
+    TARGETS,
+    RecordingError,
+    RecordingParams,
+    Via,
+)
 from agl_workbench.screenshot import MAX_IMAGE_BYTES, ImageFormat, Region, ScreenshotError, encode
 from agl_workbench.service import DecisionError, Workbench
-from agl_workbench.status import InputStatus, WorkbenchStatus
+from agl_workbench.status import InputStatus, RecordingStatus, WorkbenchStatus
 
 SERVER_NAME: Final = "workbench"
 
@@ -48,7 +62,8 @@ _INSTRUCTIONS: Final = (
     "Give the lease back with release_input when done. Every safety check is enforced by the "
     "input layer; a refusal comes back as outcome 'rejected' with a reason and a hint. If the "
     "user's own input or the emergency stop took the lease away, stop and ask the user before "
-    "acquiring it again."
+    "acquiring it again. start_recording and stop_recording record the picture as lossless PNGs "
+    "for research material; they send no input."
 )
 
 type SnapshotId = Annotated[
@@ -302,18 +317,91 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         except DecisionError as error:
             raise ToolError(str(error)) from error
 
+    def start_recording(
+        target: Annotated[
+            str,
+            Field(
+                description="What this recording is for, one thing at a time: a state path from "
+                f"the client layer down ({', '.join(TARGETS.states)}), a detection element "
+                f"({', '.join(TARGETS.elements)}), or '{NO_TARGET}' for a screen the tree has no "
+                "state for (then a note is required)."
+            ),
+        ],
+        session: Annotated[
+            str,
+            Field(
+                description="The game session, e.g. 's15' (lowercase letters, digits, - and _); "
+                "the recording goes to <source>/<session>-<NN>."
+            ),
+        ],
+        note: Annotated[
+            str | None,
+            Field(max_length=MAX_NOTE_CHARS, description="Optional: what is on screen, and why."),
+        ] = None,
+        source: Annotated[
+            str, Field(description="Collection the recording belongs to, e.g. 'i68'.")
+        ] = DEFAULT_SOURCE,
+        fps: Annotated[int, Field(ge=1, le=MAX_FPS, description="Frames per second.")] = (
+            DEFAULT_FPS
+        ),
+        max_minutes: Annotated[
+            float, Field(gt=0, le=MAX_MINUTES, description="Stops by itself after this long.")
+        ] = DEFAULT_MAX_MINUTES,
+        min_free_gb: Annotated[
+            float,
+            Field(ge=0, description="Refuse to start, or stop, below this much free disk space."),
+        ] = DEFAULT_MIN_FREE_GB,
+        via: Annotated[
+            Literal["mcp", "cli"],
+            Field(description="Leave the default; the command line says 'cli'."),
+        ] = "mcp",
+    ) -> RecordingStatus:
+        """Start a lossless recording of the game picture under AGL_DATA_ROOT/recordings.
+
+        Only one runs at a time; a second start is refused with the running one's name. Ask the
+        user before starting one: it fills the disk at about 0.7 GB a minute at 4 fps and 1080p."""
+        try:
+            params = RecordingParams(
+                target=target,
+                session=session,
+                note=note,
+                source=source,
+                fps=fps,
+                max_minutes=max_minutes,
+                min_free_gb=min_free_gb,
+            )
+            workbench.start_recording(params, Via(via))
+        except (ValidationError, RecordingError) as error:
+            raise ToolError(f"recording not started: {error}") from error
+        return workbench.recording_status()
+
+    def stop_recording(
+        via: Annotated[
+            Literal["mcp", "cli"],
+            Field(description="Leave the default; the command line says 'cli'."),
+        ] = "mcp",
+    ) -> RecordingStatus:
+        """Stop the recording, whoever started it, and wait until its files are complete.
+
+        The result's last segment has the directory, frame counts and stop reason."""
+        try:
+            workbench.stop_recording(Via(via))
+        except RecordingError as error:
+            raise ToolError(str(error)) from error
+        return workbench.recording_status()
+
     server = MCPServer(name=SERVER_NAME, instructions=_INSTRUCTIONS, log_level="WARNING")
     server.add_tool(
         get_status, annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False)
     )
-    # Not read-only: get_state pins a frame and keeps a snapshot; record_decision writes a file.
+    # Not read-only: get_state pins a frame and keeps a snapshot; the others write files.
     recording = ToolAnnotations(
         read_only_hint=False,
         destructive_hint=False,
         idempotent_hint=False,
         open_world_hint=False,
     )
-    for tool in (get_state, record_decision):
+    for tool in (get_state, record_decision, start_recording, stop_recording):
         server.add_tool(tool, annotations=recording)
     server.add_tool(
         screenshot,  # not read-only: it can save a file
