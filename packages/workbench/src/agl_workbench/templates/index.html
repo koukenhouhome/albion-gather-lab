@@ -15,6 +15,7 @@
   <body>
     <main>
       <h1>工作台</h1>
+      <p class="links"><a href="/live">实时检测：状态树每秒的判断</a></p>
       <p id="offline" role="alert" hidden>连不上工作台，下面是断开之前的状态。</p>
       <div id="status" hx-get="/status" hx-trigger="every 1s" hx-sync="this:drop">
         {% include "status.html" %}

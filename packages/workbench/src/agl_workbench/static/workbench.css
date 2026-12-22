@@ -130,3 +130,146 @@ button:focus-visible {
 .stale {
   opacity: 0.45;
 }
+
+/* The live page (Issue #67): wider, with tables of detection elements. */
+main.wide {
+  max-width: 64rem;
+}
+
+h1 .back {
+  margin-left: 1rem;
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.links {
+  margin: 0 0 1rem;
+  font-size: 0.875rem;
+}
+
+.links a {
+  color: var(--muted);
+}
+
+.live-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.live-summary {
+  flex: 1 1 20rem;
+}
+
+.path {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.thumb {
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.layer h2,
+.timeline h2 {
+  margin: 1.25rem 0 0.5rem;
+  font-size: 1rem;
+}
+
+.layer table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 0.875rem;
+}
+
+.layer th,
+.layer td {
+  padding: 0.25rem 0.5rem;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.c-state {
+  width: 10rem;
+}
+
+.c-element {
+  width: 12rem;
+}
+
+.c-threshold {
+  width: 16rem;
+}
+
+.c-passed {
+  width: 3rem;
+}
+
+.c-confidence {
+  width: 4.5rem;
+}
+
+.layer th,
+.layer td {
+  overflow-wrap: anywhere;
+}
+
+.layer thead th {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.layer tbody th {
+  font-weight: 400;
+}
+
+.layer tbody.held th {
+  font-weight: 600;
+}
+
+.layer tbody.chosen th,
+.held {
+  color: var(--on);
+  font-weight: 600;
+}
+
+.unknown {
+  color: var(--alert);
+  font-weight: 600;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.pass {
+  color: var(--on);
+}
+
+.fail {
+  color: var(--muted);
+}
+
+.timeline ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+}
+
+.timeline li {
+  display: grid;
+  grid-template-columns: 5rem 6rem 1fr;
+  gap: 0.75rem;
+}

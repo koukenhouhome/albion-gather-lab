@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="htmx-config"
+      content='{"includeIndicatorStyles": false, "allowEval": false, "timeout": 3000}'
+    />
+    <title>实时检测 · 工作台</title>
+    <link rel="stylesheet" href="/static/workbench.css" />
+    <script src="/static/htmx-2.0.11.min.js" defer></script>
+    <script src="/static/workbench.js" defer></script>
+  </head>
+  <body>
+    <main class="wide">
+      <h1>实时检测 <a class="back" href="/">回到状态页</a></h1>
+      <p class="note">
+        每秒看一次最新的一帧，显示状态树的判断。只读：不固定帧、不存快照，不影响 Claude 的 get_state
+        和 act。看到误判时记下帧编号和时间。
+      </p>
+      <p id="offline" role="alert" hidden>连不上工作台，下面是断开之前的判断。</p>
+      <div id="status" hx-get="/live/state" hx-trigger="every 1s" hx-sync="this:drop">
+        {% include "live_state.html" %}
+      </div>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,97 @@
+<div class="live-head">
+  <div class="live-summary">
+    <p class="path">{{ view.path }}</p>
+    <dl class="details">
+      <dt>帧</dt>
+      <dd>
+        {% if view.frame_id is not none %}#{{ view.frame_id }}，{{ view.frame_clock }}（{{
+        view.frame_age_ms }} 毫秒前） {% else %}没有画面 {% endif %}
+      </dd>
+      <dt>运行编号</dt>
+      <dd>{{ view.run_id }}</dd>
+      <dt>状态树版本</dt>
+      <dd>{{ view.tree_version }}</dd>
+      <dt>判断耗时</dt>
+      <dd>
+        {{ "%.2f" | format(view.tree_ms) }} 毫秒{% if view.thumb_ms is not none %}，缩略图 {{ "%.2f"
+        | format(view.thumb_ms) }} 毫秒{% endif %}
+      </dd>
+    </dl>
+  </div>
+  {% if view.frame_id is not none %}
+  <img
+    class="thumb"
+    src="/live/thumb.jpg?frame={{ view.frame_id }}"
+    width="480"
+    height="270"
+    alt="第 {{ view.frame_id }} 帧的缩略图"
+  />
+  {% endif %}
+</div>
+
+{% for layer in view.layers %}
+<section class="layer">
+  <h2>
+    {{ layer.name }} 层：{% if layer.state %}<span class="held">{{ layer.state }}</span>（置信度 {{
+    "%.2f" | format(layer.confidence) }}）{% else %}<span class="unknown">未知</span>（{% if
+    layer.matched %}同时成立：{{ layer.matched | join("、") }}{% else %}没有状态成立{% endif %}）{%
+    endif %}
+  </h2>
+  <table>
+    <colgroup>
+      <col class="c-state" />
+      <col class="c-element" />
+      <col />
+      <col class="c-threshold" />
+      <col class="c-passed" />
+      <col class="c-confidence" />
+    </colgroup>
+    <thead>
+      <tr>
+        <th>状态</th>
+        <th>检测要素</th>
+        <th>数值</th>
+        <th>阈值</th>
+        <th>成立</th>
+        <th>置信度</th>
+      </tr>
+    </thead>
+    {% for state in layer.states %}
+    <tbody class="{{ 'chosen' if state.chosen else ('held' if state.held else '') }}">
+      {% for element in state.elements %}
+      <tr>
+        {% if loop.first %}
+        <th scope="rowgroup" rowspan="{{ state.elements | length }}">
+          {{ state.name }}{% if state.held %} ✓{% endif %}
+        </th>
+        {% endif %}
+        <td>{{ element.name }}{% if not element.required %}（参考）{% endif %}</td>
+        <td class="num">{{ element.value }}</td>
+        <td class="num">{{ element.threshold }}</td>
+        <td class="{{ 'pass' if element.passed else 'fail' }}">
+          {{ "是" if element.passed else "否" }}
+        </td>
+        <td class="num">{{ "%.2f" | format(element.confidence) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    {% endfor %}
+  </table>
+</section>
+{% endfor %}
+
+<section class="timeline">
+  <h2>最近 60 秒的变化（从打开页面时开始记）</h2>
+  <ol>
+    {% for change in view.changes %}
+    <li>
+      <span class="num">{{ change.clock }}</span>
+      <span class="num"
+        >{% if change.frame_id is not none %}#{{ change.frame_id }}{% else %}没有画面{% endif
+        %}</span
+      >
+      <span>{{ change.path }}</span>
+    </li>
+    {% endfor %}
+  </ol>
+</section>
