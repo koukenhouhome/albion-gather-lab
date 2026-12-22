@@ -127,7 +127,9 @@ class LiveMonitor:
     def view(self) -> LiveView:
         """Look now (or reuse the last look of the same frame) and describe it."""
         peek = self._workbench.peek_state()
-        now_ns = peek.at_ns
+        # Age from now, not from the look: a reused look of a frame that stopped coming must
+        # show the frame growing old (capture stalled), not frozen at its first age.
+        now_ns = self._workbench.now_ns()
         with self._lock:
             if peek is not self._last:
                 self._note(peek)

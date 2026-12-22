@@ -192,6 +192,10 @@ class Workbench:
         """This run of the workbench; frame and snapshot ids are unique only within it."""
         return self._run_id
 
+    def now_ns(self) -> int:
+        """Now on the workbench's monotonic clock, the one frame timestamps use."""
+        return self._now_ns()
+
     def start(self) -> None:
         """Start watching. The emergency stop is tripped before anyone can call anything."""
         self._controller.start(watchdog=self._background)

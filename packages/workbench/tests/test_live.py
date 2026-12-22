@@ -111,6 +111,18 @@ def test_an_undecided_layer_reads_unknown(rig: WorkbenchRig) -> None:
     assert view.layers[1].state is None
 
 
+def test_a_frame_that_stops_coming_grows_old(rig: WorkbenchRig) -> None:
+    live = LiveMonitor(rig.workbench)
+    rig.see_game()
+    first = live.view()
+    rig.clock.advance(5)  # capture stalled: no new frame, the same look is reused
+    later = live.view()
+    assert later.frame_id == first.frame_id
+    assert first.frame_age_ms is not None
+    assert later.frame_age_ms is not None
+    assert later.frame_age_ms - first.frame_age_ms == 5000
+
+
 def test_the_page_is_local_only_like_the_others(client: TestClient) -> None:
     assert client.get("/live/state", headers={"host": "evil.example"}).status_code == 421
 
