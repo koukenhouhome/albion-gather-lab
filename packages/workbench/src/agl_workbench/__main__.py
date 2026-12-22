@@ -49,6 +49,7 @@ def open_workbench(config: WorkbenchConfig) -> Workbench:
         config.screenshot_dir,
         DecisionLog(config.decisions_dir),
         frames_dir=config.frames_dir,
+        recordings_dir=config.recordings_dir,
         commit=running_commit(),
     )
 

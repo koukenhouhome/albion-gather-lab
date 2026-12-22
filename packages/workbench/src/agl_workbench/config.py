@@ -53,6 +53,11 @@ class WorkbenchConfig:
         return self.data_root / "frames"
 
     @property
+    def recordings_dir(self) -> Path:
+        """Lossless recordings, one directory per source and segment (Issue #68)."""
+        return self.data_root / "recordings"
+
+    @property
     def hosts(self) -> tuple[str, ...]:
         """The `Host` values a local client sends; anything else is DNS rebinding."""
         return (f"{HOST}:{self.port}", f"localhost:{self.port}")

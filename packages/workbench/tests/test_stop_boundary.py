@@ -27,6 +27,9 @@ TOOL_CALLS: dict[str, dict[str, Any]] = {
     "act": {"action": _PAUSE_TAP, **_DECIDED},
     "act_sequence": {"steps": [{"at_ms": 0, "action": _PAUSE_TAP}], **_DECIDED},
     "record_decision": {"kind": "hand_back", **_DECIDED},
+    # Recording only captures (Issue #68); started and stopped again here.
+    "start_recording": {"target": "in_game", "session": "s1"},
+    "stop_recording": {},
 }
 REFUSED_WHILE_STOPPED = {"acquire_input"}
 """Tools that answer with an error while the stop is on; the others answer normally."""
@@ -37,6 +40,8 @@ ROUTES = {
     ("/live/state", "GET"),
     ("/live/thumb.jpg", "GET"),
     ("/emergency-stop", "POST"),
+    ("/recording/start", "POST"),  # Issue #68: needs the page token and our Origin
+    ("/recording/stop", "POST"),
     ("/mcp", "*"),
     ("/static", "*"),
 }
