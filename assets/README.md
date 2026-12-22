@@ -85,7 +85,7 @@ TOML，每项资产一个 `[[assets]]` 表。未知的键、错误的类型（�
 | `ignore`    | 否         | 工具会在目录里生成、不算资产的文件，fnmatch 模式（`*` 也匹配 `/`），例如 `labels/*.cache`     |
 | `purpose`   | 数据集必填 | `training`（训练或开发验证用过）或 `holdout_test`（从未用于训练或选模型的独立测试集）         |
 
-`holdout_test` 的数据集不能出现在任何模型的 `trained_on` 里，清单校验会拒绝。#35 收集的独立测试集登记为 `holdout_test`。
+`holdout_test` 的数据集不能出现在任何模型的 `trained_on` 里，清单校验会拒绝。#45 收集的独立测试集（`state_obs_holdout_v1`、`tin_ore_holdout_v1` 等）登记为 `holdout_test`。
 
 ### 文件明细和树哈希
 
