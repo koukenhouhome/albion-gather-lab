@@ -993,7 +993,7 @@ export function followUps(body) {
 
 /**
  * A process that may hold a worktree: its program or its command line names the worktree.
- * @typedef {{ pid: number, name: string, executable: string | null, commandLine: string | null }} ProcessInfo
+ * @typedef {{ pid: number, parent?: number, name: string, executable: string | null, commandLine: string | null }} ProcessInfo
  */
 
 /**
@@ -1008,15 +1008,16 @@ export function listProcesses() {
     [
       '-NoProfile',
       '-Command',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress',
+      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress',
     ],
     { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
   );
   if (result.status !== 0) return [];
-  /** @type {{ ProcessId: number, Name: string, ExecutablePath: string | null, CommandLine: string | null }[]} */
+  /** @type {{ ProcessId: number, ParentProcessId: number, Name: string, ExecutablePath: string | null, CommandLine: string | null }[]} */
   const raw = JSON.parse(result.stdout || '[]');
   return raw.map((entry) => ({
     pid: entry.ProcessId,
+    parent: entry.ParentProcessId,
     name: entry.Name,
     executable: entry.ExecutablePath,
     commandLine: entry.CommandLine,
@@ -1025,12 +1026,20 @@ export function listProcesses() {
 
 /**
  * The processes whose program or command line lies in the worktree. `albion-gather-lab-1` does not
- * match `albion-gather-lab-16`: the path must end there or go on with a separator.
+ * match `albion-gather-lab-16`: the path must end there or go on with a separator. This process
+ * and its ancestors (the shells that started it) are never holders: their command lines may name
+ * the worktree only because they run this check.
  * @param {string} path
  * @param {ProcessInfo[]} processes
- * @param {number} [self] this process, which is never a holder
+ * @param {number} [self] this process
  */
 export function holdersOf(path, processes, self = process.pid) {
+  const parents = new Map(processes.map((entry) => [entry.pid, entry.parent]));
+  const own = new Set();
+  for (let pid = /** @type {number | undefined} */ (self); pid !== undefined && !own.has(pid);) {
+    own.add(pid);
+    pid = parents.get(pid);
+  }
   const normalize = (/** @type {string} */ text) =>
     process.platform === 'win32' ? text.replace(/\//g, '\\').toLowerCase() : text;
   const target = normalize(resolve(path));
@@ -1038,7 +1047,7 @@ export function holdersOf(path, processes, self = process.pid) {
   const pattern = new RegExp(`${escaped}(?=[\\\\/"'\\s]|$)`);
   return processes.filter(
     (entry) =>
-      entry.pid !== self &&
+      !own.has(entry.pid) &&
       [entry.executable, entry.commandLine].some((text) => text && pattern.test(normalize(text))),
   );
 }

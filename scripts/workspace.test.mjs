@@ -734,6 +734,22 @@ describe('holdersOf', () => {
     );
   });
 
+  it('never lists the shells that started the check, even when their command line names the worktree', () => {
+    const found = holdersOf(
+      path,
+      [
+        { pid: 1, parent: 0, name: 'bash', executable: null, commandLine: `bash -c "cd ${path}"` },
+        { pid: 7, parent: 1, name: 'node', executable: null, commandLine: 'node workspace.mjs' },
+        { pid: 9, parent: 0, name: 'python', executable: join(path, 'python'), commandLine: null },
+      ],
+      7,
+    );
+    assert.deepStrictEqual(
+      found.map((entry) => entry.pid),
+      [9],
+    );
+  });
+
   it('never lists the running process itself', () => {
     assert.deepStrictEqual(holdersOf(path, [proc(7, join(path, 'node'))], 7), []);
   });
