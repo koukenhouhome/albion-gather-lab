@@ -195,3 +195,17 @@ files = 870
 size = 2065574390
 sha256 = "daf9c9d0839b1acaa4633749db2ac117e8932963686db569466aa85c6836bf22"
 file_list = "assets/datasets/node_done_tune_v1.files.tsv"
+
+# Issue #88, decision 2: the holdout set, recorded with #68 after the tracker was fixed
+# (2026-12-23, recordings/i88, Claude-driven gathering, workbench run 20261223-225927-e185).
+# Labelled by eye without running any detector or the tracker; evaluated once.
+[[assets]]
+id = "node_done_holdout_v1"
+kind = "dataset"
+description = "24 clips from 2 game sessions (s18, s19): 23 tin ore nodes gathered to 0/9 and one never gathered (unreachable), labelled per node; never used to tune the node-done tracker (#88)."
+purpose = "holdout_test"
+path = "datasets/node_done_holdout_v1"
+files = 2687
+size = 8264577147
+sha256 = "1cb82e9d135cf7445b0f208615966a0049368fdddb361242690430b42e20d4ad"
+file_list = "assets/datasets/node_done_holdout_v1.files.tsv"

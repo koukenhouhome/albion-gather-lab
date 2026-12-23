@@ -27,7 +27,7 @@
 ## 跨帧判定“节点采完”（#88，完成条件 3）
 
 - `agl_agent.node_done` 的 `NodeDoneTracker` 跟一个节点，从点击开始逐帧吃状态快照和节点观测：看到 `gathering`、回到 `operable`、角色附近（客户区约 (960, 470)，半径 180 px）持续 ≥ 0.5 秒且 ≥ 2 帧没有活节点，发出 `NodeDone`（依据帧、置信度）；附近还有活节点时发 `RoundEnded`。不读节点面板。事件类型只在 `agl_agent` 内部，落盘由 #89 写成 `DecisionRecord(node_done)`。
-- 评测命令 `uv run --group detect python -m agl_agent.node_done`：默认评测独立测试集 `node_done_holdout_v1`（还没录），对测试集拒绝参数覆盖；`--dataset node_done_tune_v1` 评测调整集。状态树和检测结果缓存在 `AGL_DATA_ROOT/cache/node_done/`。片段集的布局、标注规则、判对规则和调参结果见 `docs/datasets/node_done.md`。
+- 评测命令 `uv run --group detect python -m agl_agent.node_done`：默认评测独立测试集 `node_done_holdout_v1`（2026-12-24 评测一次：23/24 = 95.8%，达到完成条件 3；唯一的错误是两个节点挨着时漏判，见数据卡），对测试集拒绝参数覆盖；`--dataset node_done_tune_v1` 评测调整集。状态树和检测结果缓存在 `AGL_DATA_ROOT/cache/node_done/`。片段集的布局、标注规则、判对规则和调参结果见 `docs/datasets/node_done.md`。
 - 真实数据回归测试 `test_node_done_real.py` 读调整集和缓存，没有本机数据时跳过。
 
 ## `detect` 依赖组（#54，ADR 0009）
