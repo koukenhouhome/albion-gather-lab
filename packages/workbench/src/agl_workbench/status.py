@@ -5,7 +5,7 @@ Issue #77 (how the last lease ended, whether the audit log can be written, the f
 are here for the same reason.
 """
 
-from typing import Literal
+from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -70,12 +70,33 @@ class FocusStatus(_Status):
     ago_s: float
 
 
+class ConsentClearStatus(_Status):
+    """The last time Claude cleared the stop with the user's consent (Issue #101)."""
+
+    cause: str
+    """What had tripped the stop, e.g. `system/startup` or `claude/requested`."""
+    consent: str
+    """The user's words, as Claude passed them on."""
+    reason: str
+    ago_s: float
+
+
+PAUSE_ONLY: Final = "physical Pause key, pressed by the user"
+PAUSE_OR_CONSENT: Final = "physical Pause key, or clear_stop with the user's consent"
+
+
 class InputStatus(_Status):
     emergency_stopped: bool
-    clear_stop_with: Literal["physical Pause key, pressed by the user"] = (
-        "physical Pause key, pressed by the user"
-    )
-    """The only way to clear the stop. There is no tool, page or request that does it."""
+    clear_stop_with: Literal[
+        "physical Pause key, pressed by the user",
+        "physical Pause key, or clear_stop with the user's consent",
+    ] = PAUSE_ONLY
+    """How the stop that is on can be cleared. No MCP tool and no page does it (Issue #101)."""
+    stop_cause: str | None = None
+    """What tripped the stop while it is on, e.g. `system/startup`, `claude/requested`,
+    `user/hotkey`, `user/requested` (the web button)."""
+    last_consent_clear: ConsentClearStatus | None = None
+    """The last time the stop was cleared with the user's consent; None if never in this run."""
     lease_holder: Issuer | None
     """Who holds the input lease of this workbench process (leases do not cross processes)."""
     lease_left_s: float | None

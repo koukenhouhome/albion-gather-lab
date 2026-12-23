@@ -49,7 +49,7 @@ from agl_workbench.status import InputStatus, RecordingStatus, WorkbenchStatus
 
 SERVER_NAME: Final = "workbench"
 
-_INSTRUCTIONS: Final = (
+INSTRUCTIONS: Final = (
     "Development workbench for an Albion Online agent: observe the game, act in it, and stop. "
     "Coordinates are client-area pixels: (0, 0) is the top-left of the game picture. A whole "
     "screenshot's pixels are client pixels; for a screenshot of a region, add region.x and "
@@ -401,7 +401,7 @@ def build_mcp(workbench: Workbench) -> MCPServer:
             raise ToolError(str(error)) from error
         return workbench.recording_status()
 
-    server = MCPServer(name=SERVER_NAME, instructions=_INSTRUCTIONS, log_level="WARNING")
+    server = MCPServer(name=SERVER_NAME, instructions=INSTRUCTIONS, log_level="WARNING")
     server.add_tool(
         get_status, annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False)
     )

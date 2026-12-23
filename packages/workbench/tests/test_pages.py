@@ -56,7 +56,7 @@ def test_the_stop_button_works_from_the_live_page(rig: WorkbenchRig, client: Tes
     assert answer.status_code == 200
     assert "<html" not in answer.text
     assert "strip-items stopped" in answer.text
-    assert "已急停，按 Pause 解除" in answer.text
+    assert "已急停（网页“紧急停止”），按 Pause 解除" in answer.text
     assert rig.workbench.status().input.emergency_stopped
 
 

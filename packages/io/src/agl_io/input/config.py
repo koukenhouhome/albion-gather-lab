@@ -68,6 +68,9 @@ class SafetyConfig:
     focus_settle_s: float = 0.5
     """How long each way of focusing the game may take to make it the foreground window
     (Issue #39)."""
+    consent_quiet_s: float = 3.0
+    """Clearing the stop with the user's consent needs this long without human input, so the
+    user's hands are off the keyboard and mouse (Issue #101)."""
 
     def __post_init__(self) -> None:
         if not 0 < self.rate_per_s <= HARD_RATE_LIMIT_PER_S:
@@ -76,7 +79,7 @@ class SafetyConfig:
             raise ValueError(f"burst must be in [1, {HARD_RATE_LIMIT_PER_S}]")
         if not 0 < self.lease_s <= MAX_LEASE_S:
             raise ValueError(f"lease_s must be in (0, {MAX_LEASE_S}]")
-        if self.human_quiet_s < 0 or self.frame_max_age_s <= 0:
+        if self.human_quiet_s < 0 or self.consent_quiet_s < 0 or self.frame_max_age_s <= 0:
             raise ValueError("time limits must be positive")
         if not 0 < self.cursor_settle_s <= 1:
             raise ValueError("cursor_settle_s must be in (0, 1]")

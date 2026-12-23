@@ -1,10 +1,11 @@
 {
   "mcpServers": {
     "workbench": {
-      "type": "http",
-      "url": "http://127.0.0.1:18765/mcp",
-      "headers": {
-        "Authorization": "Bearer ${AGL_WORKBENCH_TOKEN}"
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--quiet", "python", "-m", "agl_workbench.mcp_proxy"],
+      "env": {
+        "AGL_WORKBENCH_TOKEN": "${AGL_WORKBENCH_TOKEN}"
       }
     }
   }

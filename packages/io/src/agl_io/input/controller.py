@@ -47,10 +47,18 @@ checks as an action (audit, stop, monitor, lease) and writes a `focus` record na
 It tries `SetForegroundWindow`, then once `AttachThreadInput` (see `WindowFocus`), and judges each
 by the foreground window afterwards; every action still checks the foreground itself.
 
-Clearing the emergency stop: no public method does it. Only a key-down of the stop key that the
-monitor saw without the injected flag clears it (decision 2). Python cannot hide attributes; the
-boundary that holds is that Claude reaches this library only through the workbench tools (#7),
-which expose no such call.
+Clearing the emergency stop: a key-down of the stop key that the monitor saw without the injected
+flag clears any stop (decision 2). An injected one never does. The one other way is
+`clear_with_consent` (Issue #101): it clears only a stop whose cause is on `CONSENT_CLEARABLE` (the
+workbench starting stopped, or Claude's own `emergency_stop`), only with the user's consent text,
+only while nobody touched the keyboard or mouse for `consent_quiet_s` (like the key, wherever the
+game window is: clearing sends nothing, and every action checks the foreground itself), and only if
+its audit record can be written first. A stop from the user (the key, the web button), an injected
+key or a silent monitor is never cleared that way, and a second such stop while stopped makes the
+stop not clearable either. Python cannot hide attributes; the boundary that holds is that Claude
+reaches this library only through the workbench (#7), whose MCP tools expose no clearing call; the
+workbench's one clearing route is a separate, token-only request its `clear_stop` command sends (ADR
+0011 decision 5).
 """
 
 import atexit
@@ -166,6 +174,60 @@ class Reason(StrEnum):
     ENGAGED = "engaged"
     GUARD_ERROR = "guard_error"
     GUARD_BLIND = "guard_blind"
+    # The emergency stop's causes and clearing it with consent (Issue #101).
+    STARTUP = "startup"
+    CONSENT = "consent"
+    NO_CONSENT = "no_consent"
+    NOT_STOPPED = "not_stopped"
+    NOT_CLEARABLE = "not_clearable"
+
+
+@dataclass(frozen=True, slots=True)
+class StopCause:
+    """What tripped the emergency stop (Issue #101)."""
+
+    actor: Actor
+    reason: Reason
+    detail: str
+
+    def __str__(self) -> str:
+        return f"{self.actor}/{self.reason}"
+
+
+CONSENT_CLEARABLE: Final = frozenset(
+    {(Actor.SYSTEM, Reason.STARTUP), (Actor.CLAUDE, Reason.REQUESTED)}
+)
+"""The stop causes `clear_with_consent` may clear: the workbench starting stopped and Claude's own
+`emergency_stop`. Every other cause, one added later included, needs the physical key."""
+MAX_CONSENT_CHARS: Final = 500
+
+
+@dataclass(frozen=True, slots=True)
+class ConsentClear:
+    """The last time the stop was cleared with the user's consent (Issue #101)."""
+
+    actor: Actor
+    cause: StopCause
+    consent: str
+    reason: str
+    at_ns: int
+    """On the controller's clock."""
+
+
+@dataclass(frozen=True, slots=True)
+class ClearResult:
+    """What `clear_with_consent` did; on refusal the stop is unchanged."""
+
+    outcome: AuditOutcome
+    """CLEARED or DENIED; DENIED without a record when the audit log cannot take one."""
+    reason: Reason
+    detail: str
+    cause: StopCause | None
+    """The cause of the stop that was cleared or refused; None if there was no stop."""
+
+    @property
+    def ok(self) -> bool:
+        return self.outcome is AuditOutcome.CLEARED
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,6 +307,13 @@ class ControllerStatus:
     since_human_input_s: float | None
     last_lease_end: LeaseEnd | None = None
     since_lease_end_s: float | None = None
+    stop_cause: StopCause | None = None
+    """What tripped the stop while it is on (the first cause, or the user's if one came later)."""
+    stop_consent_clearable: bool = False
+    """Whether `clear_with_consent` may clear the stop that is on now."""
+    last_consent_clear: ConsentClear | None = None
+    """How the stop was last cleared, if with consent; None after the physical key cleared it."""
+    since_consent_clear_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,6 +402,9 @@ class InputController:
         self._bucket = TokenBucket(self._config.rate_per_s, self._config.burst, now)
         self._cap = HardRateCap()
         self._stopped = False
+        self._stop_cause: StopCause | None = None
+        self._consent_clearable = False
+        self._consent_clear: ConsentClear | None = None
         self._closed = False
         self._lease: _LeaseState | None = None
         self._last_human_ns: int | None = None
@@ -416,6 +488,12 @@ class InputController:
                 since_lease_end_s=(
                     None if self._lease_end is None else (now - self._lease_end.at_ns) / _S
                 ),
+                stop_cause=self._stop_cause if self._stopped else None,
+                stop_consent_clearable=self._stopped and self._consent_clearable,
+                last_consent_clear=self._consent_clear,
+                since_consent_clear_s=(
+                    None if self._consent_clear is None else (now - self._consent_clear.at_ns) / _S
+                ),
             )
 
     def audit_problem(self) -> str | None:
@@ -430,11 +508,91 @@ class InputController:
 
     # --- emergency stop ----------------------------------------------------------------------
 
-    def emergency_stop(self, actor: Actor, detail: str = "") -> None:
-        """Trip the emergency stop. Anyone may; only the user's physical key clears it."""
+    def emergency_stop(self, actor: Actor, detail: str = "", *, startup: bool = False) -> None:
+        """Trip the emergency stop. Anyone may; the user's physical key clears it, and
+        `clear_with_consent` clears it only for the causes on `CONSENT_CLEARABLE`.
+
+        `startup` marks the stop a service trips on itself as it starts (the workbench)."""
         with self._lock:
             self._drain()
-            self._trip(actor, Reason.REQUESTED, detail)
+            if startup and actor is not Actor.SYSTEM:
+                raise ValueError("only the system starts stopped")
+            self._trip(actor, Reason.STARTUP if startup else Reason.REQUESTED, detail)
+
+    def clear_with_consent(self, consent: str, reason: str) -> ClearResult:
+        """Clear the stop for Claude, with the user's consent given in the session (Issue #101).
+
+        `consent` is the user's own words, recorded as they are; `reason` is why Claude asks.
+        Refused (outcome DENIED, the stop unchanged) unless the stop is on and its cause is on
+        `CONSENT_CLEARABLE`, the consent is given, the input monitor runs, and nobody touched
+        the keyboard or mouse for `consent_quiet_s` (the game window may be behind, as for the
+        physical key: the user decided so in Issue #101). Every
+        refusal and the clearing are recorded; a refusal because the audit log cannot take records
+        is returned without one. The clearing is recorded before it happens: if that record cannot
+        be written, the stop stays on and `OSError` is raised.
+        """
+        actor = Actor.CLAUDE
+        consent = consent.strip()
+        reason = reason.strip()
+        with self._lock:
+            self._drain()
+            now = self._clock.now_ns()
+            self._tick(now)
+            cause = self._stop_cause if self._stopped else None
+            try:
+                self._check_audit()
+            except OSError as error:  # cannot be recorded: the record would not be readable
+                return ClearResult(AuditOutcome.DENIED, Reason.AUDIT_UNAVAILABLE, str(error), cause)
+            try:
+                self._check_consent_clear(consent, now)
+            except _Refusal as refusal:
+                detail = _clear_detail(refusal.detail, cause, consent, reason)
+                self._note(
+                    AuditKind.EMERGENCY_STOP,
+                    AuditOutcome.DENIED,
+                    actor,
+                    reason=refusal.reason,
+                    detail=detail,
+                )
+                return ClearResult(AuditOutcome.DENIED, refusal.reason, refusal.detail, cause)
+            assert cause is not None  # checked above
+            consent = consent[:MAX_CONSENT_CHARS]
+            reason = reason[:MAX_CONSENT_CHARS]
+            # Record first: a clearing that cannot be read back must not happen (Issue #50).
+            self._audit(
+                AuditKind.EMERGENCY_STOP,
+                AuditOutcome.CLEARED,
+                actor,
+                reason=Reason.CONSENT,
+                detail=_clear_detail("cleared with the user's consent", cause, consent, reason),
+            )
+            self._stopped = False
+            self._stop_cause = None
+            self._consent_clearable = False
+            self._consent_clear = ConsentClear(actor, cause, consent, reason, now)
+            return ClearResult(AuditOutcome.CLEARED, Reason.CONSENT, "cleared", cause)
+
+    def _check_consent_clear(self, consent: str, now: int) -> None:
+        if self._closed:
+            raise _Refusal(Reason.CLOSED)
+        if not self._stopped or self._stop_cause is None:
+            raise _Refusal(Reason.NOT_STOPPED, "the emergency stop is not on")
+        if not self._consent_clearable:
+            raise _Refusal(
+                Reason.NOT_CLEARABLE,
+                f"the stop came from {self._stop_cause}; only the physical Pause key clears it",
+            )
+        if not consent:
+            raise _Refusal(Reason.NO_CONSENT, "the user's consent is required, in their words")
+        if not self._monitor.alive:
+            raise _Refusal(Reason.MONITOR_DOWN, "no input monitor: human input would go unseen")
+        quiet_ns = round(self._config.consent_quiet_s * _S)
+        if self._last_human_ns is not None and now - self._last_human_ns < quiet_ns:
+            ago = (now - self._last_human_ns) / _S
+            raise _Refusal(
+                Reason.HUMAN_INPUT,
+                f"human input {ago:.2f} s ago; need {self._config.consent_quiet_s:g} s of quiet",
+            )
 
     # --- lease -------------------------------------------------------------------------------
 
@@ -761,7 +919,7 @@ class InputController:
         if self._closed:
             raise _Refusal(Reason.CLOSED)
         if self._stopped:
-            raise _Refusal(Reason.EMERGENCY_STOP, "only the user can clear the emergency stop")
+            raise _Refusal(Reason.EMERGENCY_STOP, "the emergency stop is on")
         if not self._monitor.alive:
             raise _Refusal(Reason.MONITOR_DOWN, "no input monitor: human input would go unseen")
         if not 0 < term_s <= MAX_LEASE_S:
@@ -1094,9 +1252,25 @@ class InputController:
         return None if frame is None else frame.meta.frame_id
 
     def _trip(self, actor: Actor, reason: Reason, detail: str) -> None:
+        clearable = (actor, reason) in CONSENT_CLEARABLE
         if self._stopped:
+            # A stop the consent route may not clear wins over one it may (Issue #101): after
+            # Claude's stop, the user's button keeps the stop until the user's key.
+            if self._consent_clearable and not clearable:
+                self._stop_cause = StopCause(actor, reason, detail)
+                self._consent_clearable = False
+                self._note(
+                    AuditKind.EMERGENCY_STOP,
+                    AuditOutcome.TRIPPED,
+                    actor,
+                    reason=reason,
+                    detail=(detail + "; " if detail else "")
+                    + "already stopped: now only the physical key clears it",
+                )
             return
         self._stopped = True
+        self._stop_cause = StopCause(actor, reason, detail)
+        self._consent_clearable = clearable
         self._wake.set()
         self._release_all(Reason.EMERGENCY_STOP, actor)
         if self._lease is not None:
@@ -1149,6 +1323,9 @@ class InputController:
             )
         else:
             self._stopped = False
+            self._stop_cause = None
+            self._consent_clearable = False
+            self._consent_clear = None
             self._note(
                 AuditKind.EMERGENCY_STOP,
                 AuditOutcome.CLEARED,
@@ -1266,6 +1443,14 @@ class InputController:
                 "the audit log is repaired and this process restarted"
             )
         self._audit_sink.check()
+
+
+def _clear_detail(what: str, cause: StopCause | None, consent: str, reason: str) -> str:
+    """The audit detail of a consent clearing or its refusal: cause, consent and reason."""
+    return (
+        f"{what}; cause={cause or 'none'}; consent={consent[:MAX_CONSENT_CHARS]!r}; "
+        f"reason={reason[:MAX_CONSENT_CHARS]!r}"
+    )
 
 
 def _raw(key: Key, down: bool) -> RawKey:

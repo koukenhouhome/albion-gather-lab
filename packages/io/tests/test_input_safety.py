@@ -433,13 +433,14 @@ def test_emergency_stop_releases_everything_and_refuses_input(rig: InputRig) -> 
     assert denied.value.reason is Reason.EMERGENCY_STOP
 
 
-def test_emergency_stop_tool_trips_but_nothing_public_clears_it(rig: InputRig) -> None:
+def test_emergency_stop_tool_trips_and_only_the_consent_route_clears_it(rig: InputRig) -> None:
     rig.controller.emergency_stop(Actor.CLAUDE, "test")
 
     public = {name for name in dir(InputController) if not name.startswith("_")}
     assert public == {
         "acquire_lease",
         "audit_problem",  # Issue #77: read only
+        "clear_with_consent",  # Issue #101: tested in test_input_consent_clear.py
         "close",
         "emergency_stop",
         "execute",

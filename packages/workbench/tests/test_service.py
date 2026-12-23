@@ -223,10 +223,13 @@ def test_a_long_stop_reason_is_cut(rig: WorkbenchRig, client: TestClient) -> Non
 
 def test_the_project_registers_the_workbench_without_a_secret() -> None:
     server = json.loads((REPO / ".mcp.json").read_text("utf-8"))["mcpServers"]["workbench"]
+    # Issue #101: a stdio proxy Claude Code starts with every session, so the tools connect
+    # even when the workbench starts later; it forwards to the workbench with the token.
     assert server == {
-        "type": "http",
-        "url": f"{BASE_URL}/mcp",
-        "headers": {"Authorization": f"Bearer ${{{TOKEN_ENV}}}"},
+        "type": "stdio",
+        "command": "uv",
+        "args": ["run", "--quiet", "python", "-m", "agl_workbench.mcp_proxy"],
+        "env": {TOKEN_ENV: f"${{{TOKEN_ENV}}}"},
     }
 
 
