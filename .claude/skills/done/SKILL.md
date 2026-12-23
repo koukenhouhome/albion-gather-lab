@@ -18,7 +18,7 @@ disable-model-invocation: true
 ## 1. 试运行（预检查）
 
 ```powershell
-$before = git rev-parse HEAD            # to report tooling changes the fast-forward brings
+git rev-parse HEAD                      # note this commit: pass it to --since in section 3
 git pull --ff-only                      # run the latest script: the merged PR may have changed it
 node scripts/workspace.mjs done <编号>... --dry-run
 ```
@@ -57,7 +57,7 @@ node scripts/workspace.mjs done <编号>... --dry-run
 然后在主目录一次运行所有编号：
 
 ```powershell
-node scripts/workspace.mjs done <编号>... --since $before
+node scripts/workspace.mjs done <编号>... --since <第 1 节记下的提交号>
 ```
 
 - 脚本对每个编号重新做一遍试运行的检查，通过才删除；一个编号失败不影响后面的编号，最后以退出码 1 结束。
@@ -65,7 +65,7 @@ node scripts/workspace.mjs done <编号>... --since $before
 - 被别的进程占用、删不掉的 `.venv`、`node_modules` 里的文件（uv 的硬链接 `.pyd` 常见），脚本移到主目录同级的回收目录 `.agl-trash\`，下次 `start`、`done` 时清空；其他位置的文件删不掉时只报告。
 - 目录删不掉时（输出“目录没有删掉”并附原因），把原因转告用户，请用户关闭对应的终端或程序后重新运行 `/done <编号>`；不要自己删。
 - 删除后，主目录位于 `main` 且没有改动时快进到最新的 `origin/main`；否则只提示。
-- `--since $before`：脚本比较第 1 节 `git pull` 之前和最后的提交，`.claude/`、`scripts/`、`.githooks/` 有变化时输出“建议新开一个调度会话”。
+- `--since`：写第 1 节 `git rev-parse HEAD` 打印出来的提交号本身，不写 PowerShell 变量（每条命令在新的 shell 里运行，变量传不过来）；值是空的或不是提交时，脚本什么都不删就拒绝。脚本比较 `git pull` 之前和最后的提交，`.claude/`、`scripts/`、`.githooks/` 有变化时输出“建议新开一个调度会话”。
 
 工作树里的 `.work\`（截图原件和草稿）、`.venv` 被 `.gitignore` 忽略，不算未提交的改动，随工作树一起删除；截图已经上传到 Issue 和 PR，`.venv` 可以用 `uv sync` 重建。
 

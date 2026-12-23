@@ -1051,6 +1051,17 @@ describe('command line', () => {
     );
   });
 
+  it('refuses --since without a commit before deleting anything (#16 标准 5)', () => {
+    const { path } = startIssue();
+    const empty = cli(primary, 'done', '7', '--since');
+    assert.strictEqual(empty.code, 1);
+    assert.match(empty.stderr, /--since 后面要写提交号/);
+    const wrong = cli(primary, 'done', '7', '--since', 'not-a-commit');
+    assert.strictEqual(wrong.code, 1);
+    assert.match(wrong.stderr, /不是这个仓库里的提交：not-a-commit/);
+    assert.ok(existsSync(path));
+  });
+
   each([[[]], [['start', '7']], [['unknown', '7']]])('exits 2 with usage for %j', (args) => {
     const result = cli(primary, ...args);
     assert.strictEqual(result.code, 2);

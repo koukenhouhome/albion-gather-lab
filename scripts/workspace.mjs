@@ -1177,7 +1177,8 @@ function parseArgs(argv) {
   let since;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i] ?? '';
-    if (arg === '--since') since = argv[++i];
+    // An empty value is kept, so mainDone can refuse it instead of silently comparing from HEAD.
+    if (arg === '--since') since = argv[++i] ?? '';
     else if (arg.startsWith('--')) flags.add(arg);
     else positional.push(arg);
   }
@@ -1191,6 +1192,18 @@ function parseArgs(argv) {
  * @param {string | undefined} since
  */
 function mainDone(cwd, issues, flags, since) {
+  if (since !== undefined) {
+    // Checked before anything is deleted: a missing value (a shell variable that was lost between
+    // two commands) or a wrong one would otherwise hide the tooling report or fail at the end.
+    if (!since || since.startsWith('--')) {
+      throw new WorkspaceError(
+        '--since 后面要写提交号（git pull 之前的 git rev-parse HEAD），实际是空的；没有删除任何东西',
+      );
+    }
+    if (!git(primaryRoot(cwd), ['rev-parse', '--verify', '--quiet', `${since}^{commit}`]).ok) {
+      throw new WorkspaceError(`--since 的值不是这个仓库里的提交：${since}；没有删除任何东西`);
+    }
+  }
   if (flags.has('--dry-run')) {
     const reports = issues.map((issue) => {
       try {
