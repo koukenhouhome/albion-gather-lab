@@ -129,3 +129,25 @@ def test_exit_codes(rig: WorkbenchRig, client: TestClient, monkeypatch: pytest.M
     assert ready.main(args, through(client), sleep, lambda: clock[0]) == 0
     monkeypatch.delenv(TOKEN_ENV)
     assert ready.main(args, through(client), sleep, lambda: clock[0]) == 2
+
+
+def test_quiet_only_does_not_wait_for_the_stop(rig: WorkbenchRig, client: TestClient) -> None:
+    """Before clear_stop retries after `human_input`: the stop is still on (review of #101)."""
+    rig.monitor.human()
+    waiter = Waiter(rig, client)
+
+    ready.wait(
+        waiter.post,
+        TOKEN,
+        timeout_s=180.0,
+        interval_s=2.0,
+        quiet_s=3.0,
+        quiet_only=True,
+        now=waiter.now,
+        sleep=waiter.sleep,
+        say=waiter.lines.append,
+    )
+
+    assert waiter.lines[-1] == "ready: the keyboard and mouse are quiet"
+    assert waiter.slept == 4.0
+    assert rig.workbench.status().input.emergency_stopped

@@ -42,15 +42,21 @@ class Unreachable(RuntimeError):  # noqa: N818 - a state, not an error raised by
     """The workbench is not running, or did not answer as an MCP server."""
 
 
+class TimedOut(Unreachable):
+    """The workbench took the request but gave no answer in time; the call may still run."""
+
+
 class Refused(RuntimeError):  # noqa: N818
     """The workbench answered with a tool error; the message is its reason."""
 
 
-def post_http(body: bytes, headers: dict[str, str]) -> bytes:
+def post_http(body: bytes, headers: dict[str, str], timeout_s: float = _TIMEOUT_S) -> bytes:
     request = urllib.request.Request(URL, data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=_TIMEOUT_S) as response:
+        with urllib.request.urlopen(request, timeout=timeout_s) as response:
             data: bytes = response.read()
+    except TimeoutError as error:
+        raise TimedOut(f"the workbench gave no answer within {timeout_s:g} s") from error
     except urllib.error.HTTPError as error:
         raise Unreachable(f"the workbench answered HTTP {error.code} ({error.reason})") from error
     except (urllib.error.URLError, OSError) as error:

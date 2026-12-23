@@ -7,8 +7,9 @@ from fastapi.testclient import TestClient
 from mcp import Client
 from mcp_types import CallToolResult, TextContent
 
-from agl_workbench.mcp_proxy import build_proxy, workbench_tools
-from agl_workbench.record import Post, Unreachable
+from agl_contracts import MAX_SEQUENCE_MS
+from agl_workbench.mcp_proxy import CALL_TIMEOUT_S, build_proxy, workbench_tools
+from agl_workbench.record import Post, TimedOut, Unreachable
 from agl_workbench.testing import TOKEN, WorkbenchRig, call_mcp
 
 from .test_stop_boundary import TOOL_CALLS
@@ -85,3 +86,18 @@ def test_without_a_token_nothing_is_sent() -> None:
     assert result.is_error
     assert "AGL_WORKBENCH_TOKEN" in text(result)
     assert sent == []
+
+
+def test_a_call_without_an_answer_in_time_is_not_called_not_running() -> None:
+    def slow(body: bytes, headers: dict[str, str]) -> bytes:
+        raise TimedOut("no answer within 180 s")
+
+    result = call(slow, "act_sequence", {})
+
+    assert result.is_error
+    assert "may still be running" in text(result)
+    assert "not running" not in text(result)
+
+
+def test_the_proxy_waits_longer_than_the_longest_sequence() -> None:
+    assert CALL_TIMEOUT_S > MAX_SEQUENCE_MS / 1000 + 30

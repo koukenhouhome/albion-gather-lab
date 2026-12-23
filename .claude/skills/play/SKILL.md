@@ -30,7 +30,7 @@ argument-hint: [要做什么，例如：录锡矿采集]
    - 急停中，用户已经在本会话里为这一次同意解除，并且 `input.clear_stop_with` 里有 `clear_stop`：告诉用户要运行的命令，然后运行
      `uv run python -m agl_workbench.clear_stop --consent "<用户同意的原话>" --reason "<这次要做的事>"`。
      - 退出码 0：调用 `get_status`，确认 `emergency_stopped` 为 `false`，再继续。
-     - 退出码 1、原因是 `human_input`：先做第 4 步，然后再运行一次（同一次同意，只重试这一次）。
+     - 退出码 1、原因是 `human_input`：运行 `uv run python -m agl_workbench.ready --quiet-only --timeout 180`（只等用户松手 3 秒，不等急停解除），退出码 0 后再运行一次 `clear_stop`（同一次同意，只重试这一次）。
      - 退出码 1、其他原因（例如 `not_clearable`）：按下面“没有同意”处理。
      - 退出码 2：停下，把输出告诉用户。
    - 急停中，用户没有同意（或者急停只能用 `Pause` 解除）：**只提示一次**：“请按 Pause 解除急停（或者回复‘同意解除急停’，由我执行脚本解除），然后松开键盘和鼠标。”可以用脚本解除时才提后半句。然后做第 4 步，不再追问。

@@ -33,9 +33,16 @@ from mcp_types import (
 
 from agl_workbench.config import TOKEN_ENV
 from agl_workbench.mcp_tools import INSTRUCTIONS, SERVER_NAME, build_mcp
-from agl_workbench.record import URL, Post, Unreachable, post_http, tool_result
+from agl_workbench.record import URL, Post, TimedOut, Unreachable, post_http, tool_result
 from agl_workbench.service import Workbench
 
+CALL_TIMEOUT_S: Final = 180.0
+"""Longer than any tool takes: a sequence runs up to 30 s, `observe_ms` and `node_done` add a few,
+and a sequence waits its turn behind a running action."""
+NO_ANSWER: Final = (
+    "The workbench gave no answer within {timeout:g} s; the call may still be running. Call "
+    "get_status before trying again, and do not repeat an input call blindly."
+)
 NOT_RUNNING: Final = (
     "The workbench is not running ({error}). Start it (the /play skill does: preview_start "
     "'workbench' in the browser pane, or `uv run python -m agl_workbench` in a terminal) and call "
@@ -49,7 +56,11 @@ async def workbench_tools() -> list[Tool]:
     return await build_mcp(cast(Workbench, None)).list_tools()
 
 
-def build_proxy(tools: list[Tool], post: Post = post_http, token: str | None = None) -> Server:
+def _post_long(body: bytes, headers: dict[str, str]) -> bytes:
+    return post_http(body, headers, CALL_TIMEOUT_S)
+
+
+def build_proxy(tools: list[Tool], post: Post = _post_long, token: str | None = None) -> Server:
     """A server that lists `tools` and forwards each call to the workbench through `post`.
 
     `token` defaults to `AGL_WORKBENCH_TOKEN`, read at each call."""
@@ -72,6 +83,8 @@ def build_proxy(tools: list[Tool], post: Post = post_http, token: str | None = N
             result = await anyio.to_thread.run_sync(
                 tool_result, post, secret, params.name, arguments
             )
+        except TimedOut:
+            return _error(NO_ANSWER.format(timeout=CALL_TIMEOUT_S))
         except Unreachable as error:
             return _error(NOT_RUNNING.format(error=error))
         try:

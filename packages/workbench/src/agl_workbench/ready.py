@@ -32,15 +32,16 @@ class NotReady(RuntimeError):  # noqa: N818 - a state, not a failure of this com
     """The workbench will not become ready by waiting; the message says why."""
 
 
-def waiting_for(control: InputStatus, quiet_s: float) -> str | None:
+def waiting_for(control: InputStatus, quiet_s: float, *, quiet_only: bool = False) -> str | None:
     """What keeps Claude from taking the lease now, or None if nothing does.
 
-    Raises `NotReady` for what waiting cannot fix."""
+    With `quiet_only`, only the user's hands count: the stop may stay on (before `clear_stop`,
+    which needs the same quiet). Raises `NotReady` for what waiting cannot fix."""
     if not control.monitor_alive:
         raise NotReady("the input monitor is not running: restart the workbench")
     if control.audit_problem is not None:
         raise NotReady(f"the input audit log cannot be written: {control.audit_problem}")
-    if control.emergency_stopped:
+    if control.emergency_stopped and not quiet_only:
         how = (
             "press Pause, or consent to clear_stop"
             if control.clear_stop_with != PAUSE_ONLY
@@ -50,7 +51,11 @@ def waiting_for(control: InputStatus, quiet_s: float) -> str | None:
     human = control.since_human_input_s
     if human is not None and human < quiet_s:
         return f"hands off the keyboard and mouse ({human:.1f} s since the last input)"
-    if control.lease_holder is not None and control.lease_holder.value != "claude":
+    if (
+        not quiet_only
+        and control.lease_holder is not None
+        and control.lease_holder.value != "claude"
+    ):
         return f"the lease is held by {control.lease_holder.value}"
     return None
 
@@ -62,6 +67,7 @@ def wait(
     timeout_s: float,
     interval_s: float,
     quiet_s: float,
+    quiet_only: bool = False,
     now: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     say: Callable[[str], None] = print,
@@ -74,9 +80,15 @@ def wait(
             status: dict[str, Any] = call_tool(post, token, "get_status", {})
         except Refused as error:
             raise Unreachable(f"get_status was refused: {error}") from error
-        reason = waiting_for(InputStatus.model_validate(status.get("input")), quiet_s)
+        reason = waiting_for(
+            InputStatus.model_validate(status.get("input")), quiet_s, quiet_only=quiet_only
+        )
         if reason is None:
-            say("ready: the stop is off and the keyboard and mouse are quiet")
+            say(
+                "ready: the keyboard and mouse are quiet"
+                if quiet_only
+                else "ready: the stop is off and the keyboard and mouse are quiet"
+            )
             return
         if reason.split(" (")[0] != (last or "").split(" (")[0]:
             say(f"waiting: {reason}")
@@ -94,6 +106,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help="seconds")
     parser.add_argument("--interval", type=float, default=DEFAULT_INTERVAL_S, help="seconds")
     parser.add_argument("--quiet-s", type=float, default=DEFAULT_QUIET_S, help="seconds")
+    parser.add_argument(
+        "--quiet-only",
+        action="store_true",
+        help="wait only for the user's hands, not for the stop (before clear_stop)",
+    )
     return parser
 
 
@@ -115,6 +132,7 @@ def main(
             timeout_s=args.timeout,
             interval_s=args.interval,
             quiet_s=args.quiet_s,
+            quiet_only=args.quiet_only,
             now=now,
             sleep=sleep,
             say=lambda line: print(line, flush=True),

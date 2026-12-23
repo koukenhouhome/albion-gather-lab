@@ -40,6 +40,7 @@ uv run python -m agl_workbench
 
   `--consent` 是你的原话，写进审计日志。它只能解除两种急停：**工作台启动时的急停**和 **Claude 调用 `emergency_stop` 造成的急停**。你按的 `Pause`、网页“紧急停止”、程序注入的 `Pause`、按键监视无响应造成的急停只能用物理 `Pause` 解除；Claude 急停之后你又点了“紧急停止”，也变成只能用 `Pause` 解除。另外要求 3 秒内没有人类输入、审计日志能写；和物理 `Pause` 一样不要求游戏在前台（你是在 Claude 的窗口里打的“同意”）。退出码：0 已解除，1 被拒绝（打印原因，例如 `not_clearable`、`human_input`），2 连不上工作台、令牌不对或解除记不进审计日志（这时急停保持不变）。
 
+- 等待命令 `uv run python -m agl_workbench.ready --timeout 180`：每 2 秒查一次，等急停解除、3 秒内没有人类输入（加 `--quiet-only` 时只等松手，不等急停，用在 `clear_stop` 因 `human_input` 被拒之后）。退出码：0 可以开始，1 超时或等不来（按键监视没运行、审计日志写不进去），2 连不上工作台。`/play` 用它代替反复询问。
 - 成功和拒绝都写进审计日志：`kind` 是 `emergency_stop`，发起方 `claude`，成功是 `cleared` / `consent`，拒绝是 `denied` 加原因；`detail` 里有急停来源（`cause=system/startup` 等）、同意原文和理由。
 - 它走的是单独的 HTTP 请求 `POST /control/clear-stop`：要 `AGL_WORKBENCH_TOKEN`，带 `Origin` 的请求（浏览器）一律拒绝，所以网页上没有、也做不出解除按钮。
 - `get_status` 的 `input.stop_cause` 是急停来源，`input.clear_stop_with` 说明现在的急停能怎么解除，`input.last_consent_clear` 是上一次经同意的解除（之后你用 `Pause` 解除过就清空）。
@@ -313,6 +314,7 @@ uv run python -m agl_workbench.reconcile --from 2026-12-18 --to 2026-12-19
 
 - 代理用所在工作树的代码列出工具，每次调用带 `AGL_WORKBENCH_TOKEN` 转发到 `http://127.0.0.1:18765/mcp`，原样返回工作台的结果。
 - 工作台没运行时，调用返回工具错误“The workbench is not running …”，启动工作台以后下一次调用就通。
+- 一次调用最多等 180 秒（比最长的 `act_sequence` 还长）；超时返回“The workbench gave no answer …, the call may still be running”，这时先 `get_status`，不要盲目重发输入。
 - 令牌没设置时，调用返回 `AGL_WORKBENCH_TOKEN is not set …`；令牌不对时返回工作台的 401。
 - 工具列表来自会话所在工作树的代码；正在运行的工作台可能是别的工作树启动的，两边工具不一致时以工作台的回答为准（例如“Unknown tool”）。
 - 第一次在某个目录里使用时，Claude Code 可能会先请你批准这个 MCP 服务。
