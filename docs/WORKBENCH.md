@@ -24,7 +24,8 @@ uv run python -m agl_workbench
 - 实时检测页面：<http://127.0.0.1:18765/live>（见下面“实时检测页面”）
 - 在 Claude 桌面应用的浏览器面板里：`.claude/launch.json` 有两项，`workbench` 启动工作台并打开页面，`workbench-running` 只打开已经在运行的工作台。
 - 要录像或让 Claude 操作游戏时，在会话里调用 `/play`（`.claude/skills/play/SKILL.md`）：Claude 查工作台、没运行就在浏览器面板启动并打开状态页，再查急停和人类输入，等到可以开始；结束时交还租约并放回急停。
-- 同一时间只能运行一个工作台，第二个会报错退出，端口也不能改：两个工作台各有一份急停状态，按一次 `Pause` 会让一个急停、另一个解除。
+- 同一时间只能运行一个工作台，第二个会报错退出，端口也不能改。整台机器只能有一个输入控制器（ADR 0013）：工作台运行时 `python -m agl_io input-trial` 会被拒绝，反过来也一样，错误里写着占用输入的进程号和程序名。上一个持有者被强行结束过时，工作台启动时会先松开 Windows 认为还按着的键和鼠标键，审计里记一条 `previous_owner_crashed`。
+- agent 在工作台进程里作为托管任务运行（`AgentHost`，ADR 0013），和 Claude 共用急停、租约和审计：agent 持有租约时 Claude 的 `acquire_input` 被拒绝（`lease_held_by_other`）；agent 失去租约（急停、人类输入、过期、被收回）就结束，解除急停后不会自己恢复。启动和停止的入口（网页、MCP）随 #89 加入。
 - 游戏窗口出现后自动开始截屏，消失后自动停止。截屏期间游戏四周有黄框，Windows 10 上关不掉（ADR 0010）。
 
 ## 急停

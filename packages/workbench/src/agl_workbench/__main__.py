@@ -42,7 +42,9 @@ def bind(port: int) -> socket.socket:
 def open_workbench(config: WorkbenchConfig) -> Workbench:
     """The real workbench: Win32 windows, WGC capture, input hooks, audit and decision logs."""
     eyes = Eyes(default_system())
-    controller = open_input_controller(eyes, audit=AuditLog(config.audit_dir))
+    controller = open_input_controller(
+        eyes, audit=AuditLog(config.audit_dir), owner_marker=config.owner_marker
+    )
     return Workbench(
         eyes,
         controller,

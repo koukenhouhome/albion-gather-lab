@@ -18,13 +18,22 @@ Limits worth knowing:
   without telling anyone. The callbacks here only queue a signal; the controller additionally
   trips the stop if our own input stops coming back through the hook (decision 8).
 - Nothing can release keys if the process is killed outright (`TerminateProcess`); the hold
-  limits and the watchdog keep that window short while the process lives.
+  limits and the watchdog keep that window short while the process lives. The next controller
+  to start notices (`Win32InputOwnership`) and sends an up for everything Windows reports down
+  (`Win32InputSystem.pressed`, Issue #29).
+- `Win32InputOwnership` is a named mutex in the `Global\\` namespace: one input controller per
+  machine (ADR 0013). Windows closes a dead process's handles, so the mutex never outlives its
+  owner; the marker file next to it is what says the owner did not release cleanly.
 """
 
+import contextlib
 import ctypes
+import json
+import os
 import sys
 import threading
 from ctypes import wintypes
+from pathlib import Path
 from typing import Any, Final
 
 from agl_contracts import MouseButton, ScreenPoint
@@ -35,6 +44,8 @@ from agl_io.input.system import (
     AuditSink,
     FrameLookup,
     InputListener,
+    InputOwnedError,
+    InputOwner,
     InputSendError,
     RawButton,
     RawInput,
@@ -77,8 +88,21 @@ LLMHF_INJECTED: Final = 0x01
 LLMHF_LOWER_IL_INJECTED: Final = 0x02
 WM_KEYDOWN: Final = 0x0100
 WM_SYSKEYDOWN: Final = 0x0104
+VK_SHIFT: Final = 0x10
 VK_CONTROL: Final = 0x11
 VK_MENU: Final = 0x12
+_VK_BUTTONS: Final = {
+    0x01: MouseButton.LEFT,
+    0x02: MouseButton.RIGHT,
+    0x04: MouseButton.MIDDLE,
+}
+_VK_SKIPPED: Final = frozenset({0x01, 0x02, 0x03, 0x04, 0x05, 0x06, VK_SHIFT, VK_CONTROL, VK_MENU})
+"""Mouse buttons (read separately) and the generic modifiers, which Windows also reports through
+their left and right keys (0xA0-0xA5)."""
+_MAPVK_VK_TO_VSC_EX: Final = 4
+_ERROR_ALREADY_EXISTS: Final = 183
+INPUT_MUTEX: Final = "Global\\agl-input-controller"
+"""The machine-wide name of input ownership (ADR 0013)."""
 
 _WH_KEYBOARD_LL: Final = 13
 _WH_MOUSE_LL: Final = 14
@@ -212,6 +236,14 @@ def _declare() -> None:
         (_kernel32, "GetCurrentThreadId", wintypes.DWORD, []),
         (_kernel32, "GetModuleHandleW", wintypes.HMODULE, [wintypes.LPCWSTR]),
         (_kernel32, "GetTickCount", wintypes.DWORD, []),
+        (_user32, "MapVirtualKeyW", wintypes.UINT, [wintypes.UINT, wintypes.UINT]),
+        (
+            _kernel32,
+            "CreateMutexW",
+            wintypes.HANDLE,
+            [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR],
+        ),
+        (_kernel32, "CloseHandle", wintypes.BOOL, [wintypes.HANDLE]),
     ]
     for dll, name, restype, argtypes in signatures:
         function = getattr(dll, name)
@@ -303,6 +335,98 @@ class Win32InputSystem:
         if not _user32.GetCursorPos(ctypes.byref(point)):
             raise ctypes.WinError(ctypes.get_last_error())
         return ScreenPoint(x=point.x, y=point.y)
+
+    def pressed(self) -> tuple[RawKey | RawButton, ...]:
+        """Keys and buttons `GetAsyncKeyState` reports down, keys as scan codes."""
+        down: list[RawKey | RawButton] = [
+            RawButton(button, True)
+            for vk, button in _VK_BUTTONS.items()
+            if _user32.GetAsyncKeyState(vk) & 0x8000
+        ]
+        seen: set[tuple[int, bool]] = set()
+        for vk in range(0x07, 0xFF):
+            if vk in _VK_SKIPPED or not _user32.GetAsyncKeyState(vk) & 0x8000:
+                continue
+            code = int(_user32.MapVirtualKeyW(vk, _MAPVK_VK_TO_VSC_EX))
+            scan, prefix = code & 0xFF, code >> 8
+            if scan == 0 or prefix not in (0, 0xE0) or (scan, prefix == 0xE0) in seen:
+                continue  # no scan code, or Pause's E1 sequence
+            seen.add((scan, prefix == 0xE0))
+            down.append(RawKey(scan, prefix == 0xE0, True))
+        return tuple(down)
+
+
+class Win32InputOwnership:
+    """The real `InputOwnership`: the named mutex `INPUT_MUTEX` and a marker file.
+
+    The mutex is created without taking it (no thread owns it, so any thread may close it); a
+    second process creating it gets `ERROR_ALREADY_EXISTS`. Windows closes the handle when the
+    process dies however it dies, so the name is free again. The marker, written once the mutex
+    is ours and deleted on `release`, names the owner for the refusal message, and a marker left
+    behind while the mutex is free means the owner did not release cleanly.
+    """
+
+    def __init__(self, marker: Path, program: str, *, name: str = INPUT_MUTEX) -> None:
+        self._marker = marker
+        self._me = InputOwner(os.getpid(), program)
+        self._name = name
+        self._handle: int | None = None
+        self._lock = threading.Lock()
+
+    def acquire(self) -> InputOwner | None:
+        with self._lock:
+            if self._handle is not None:
+                return None
+            handle = _kernel32.CreateMutexW(None, False, self._name)
+            error = ctypes.get_last_error()
+            if not handle:
+                raise ctypes.WinError(error)
+            if error == _ERROR_ALREADY_EXISTS:
+                _kernel32.CloseHandle(handle)
+                raise InputOwnedError(read_owner(self._marker))
+            try:
+                crashed = read_owner(self._marker) if self._marker.exists() else None
+                self._marker.parent.mkdir(parents=True, exist_ok=True)
+                self._marker.write_text(
+                    json.dumps({"pid": self._me.pid, "program": self._me.program}),
+                    encoding="utf-8",
+                )
+            except OSError:
+                _kernel32.CloseHandle(handle)
+                raise
+            self._handle = int(handle)
+            return crashed
+
+    def release(self) -> None:
+        with self._lock:
+            if self._handle is None:
+                return
+            with contextlib.suppress(OSError):
+                self._marker.unlink(missing_ok=True)
+            _kernel32.CloseHandle(self._handle)
+            self._handle = None
+
+
+def read_owner(marker: Path) -> InputOwner | None:
+    """The owner a marker file names; an unreadable marker names an unknown owner."""
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        return InputOwner(int(data["pid"]), str(data["program"]))
+    except FileNotFoundError:
+        return None
+    except OSError, ValueError, KeyError, TypeError:
+        return InputOwner(0, "unknown: unreadable marker")
+
+
+def program_name() -> str:
+    """This program, for the owner marker: the package of `python -m <package>`, else the script."""
+    path = Path(sys.argv[0]) if sys.argv and sys.argv[0] else Path("python")
+    return path.parent.name if path.name == "__main__.py" else path.name
+
+
+def default_owner_marker() -> Path:
+    """`AGL_DATA_ROOT/input-owner.json`, next to the audit directory (ADR 0008)."""
+    return default_audit_dir().parent / "input-owner.json"
 
 
 class Win32WindowFocus:
@@ -492,8 +616,10 @@ def open_input_controller(
     audit: AuditSink | None = None,
     monitor: Win32InputMonitor | None = None,
     exe_name: str = ALBION_EXE,
+    owner_marker: Path | None = None,
 ) -> InputController:
-    """The real controller: Win32 input and hooks, audit under `AGL_DATA_ROOT`. Call `start()`."""
+    """The real controller: Win32 input and hooks, audit under `AGL_DATA_ROOT`. Call `start()`,
+    which raises `InputOwnedError` while another process's controller runs (ADR 0013)."""
     # Imported here so that the window module's Win32 binding stays lazy, as in agl_io.window.
     from agl_io.window import default_system
 
@@ -508,4 +634,5 @@ def open_input_controller(
         config=config,
         exe_name=exe_name,
         focus=Win32WindowFocus(),
+        ownership=Win32InputOwnership(owner_marker or default_owner_marker(), program_name()),
     )

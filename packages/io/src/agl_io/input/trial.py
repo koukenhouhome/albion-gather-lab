@@ -6,6 +6,7 @@
   and must only run with the user watching.
 """
 
+import contextlib
 import threading
 import time
 import uuid
@@ -27,6 +28,7 @@ from agl_io.capture import open_frame_source
 from agl_io.input.config import SafetyConfig
 from agl_io.input.controller import ExecutionResult, InputController, Lease, LeaseDeniedError
 from agl_io.input.frames import PinnedFrames
+from agl_io.input.system import InputOwnedError
 from agl_io.input.win32 import Win32InputMonitor, open_input_controller
 from agl_io.window import ALBION_EXE, default_system, probe_game
 
@@ -166,7 +168,12 @@ def trial(
     monitor.key_log = []
     controller = open_input_controller(frames, config=config, monitor=monitor, exe_name=exe_name)
     passed: dict[str, bool] = {}
-    with source, controller:
+    try:
+        controller.start()  # refused while the workbench owns input (Issue #29, ADR 0013)
+    except InputOwnedError as error:
+        say(f"error: {error}")
+        return False
+    with source, contextlib.closing(controller):
         run = _Trial(controller, frames, say)
         run.wait_for("the first frame", lambda: frames.latest() is not None, 5)
 

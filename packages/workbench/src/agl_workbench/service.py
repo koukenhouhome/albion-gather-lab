@@ -54,6 +54,11 @@ controller's own foreground check still decides. When Windows keeps another wind
 the game is minimized, it beeps, so the user notices even away from the conversation. The
 `focus_game` tool does the same on request. The last attempt shows in the status.
 
+The agent (Issue #29, ADR 0013): the rule agent runs here as a hosted task (`AgentHost`) on the
+same controller, so Claude and the agent share one emergency stop, one lease and one audit log.
+While the agent holds the lease Claude's `acquire_input` is refused (`lease_held_by_other`);
+closing the workbench stops the agent first.
+
 Watching (Issue #67): `peek_state` runs the same tree for the live page and changes nothing that
 input depends on: it pins no frame, keeps no snapshot and does not count its frame as seen, so the
 page can poll as often as it likes without pushing out the snapshots Claude's input names.
@@ -100,6 +105,7 @@ from agl_io.input import (
     Reason,
 )
 from agl_io.window import GameProbe
+from agl_workbench.agent_host import AgentHost
 from agl_workbench.change import changed_regions
 from agl_workbench.decisions import DecisionSink, new_run_id
 from agl_workbench.evidence import (
@@ -217,6 +223,7 @@ class Workbench:
         self._act_lock = threading.Lock()
         """One input call at a time, observation included, so changes are not mixed up."""
         self._controller = controller
+        self._agent = AgentHost(controller, now_ns=now_ns)
         self._screenshot_dir = screenshot_dir
         self._commit = commit
         self._now_ns = now_ns
@@ -281,8 +288,15 @@ class Workbench:
             self._guard = threading.Thread(target=self._guard_loop, name="agl-guard", daemon=True)
             self._guard.start()
 
+    @property
+    def agent(self) -> AgentHost:
+        """The host of the agent task (Issue #29); its entry points come with Issue #89."""
+        return self._agent
+
     def close(self) -> None:
         with contextlib.suppress(Exception):  # nothing may keep the rest from shutting down
+            self._agent.close()
+        with contextlib.suppress(Exception):
             self._recorder.close()
         self._stop_sampling.set()
         self.wait_for_evidence()

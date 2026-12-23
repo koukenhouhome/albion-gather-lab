@@ -5,7 +5,7 @@
 ## 现有内容
 
 - **v0 最小契约**（#4）：时间戳、带坐标系的点（`ScreenPoint`、`ClientPoint`）和换算、帧（像素属于客户区，`schema_version` 2）、事件、动作意图（ActionIntent）、JSONL 读写。
-- **输入审计**：`agl_io.input` 的审计记录用的版本当时为 3（#6）；切到前台加了审计类型 `focus`，`schema_version` 6（#39）。
+- **输入审计**：`agl_io.input` 的审计记录用的版本当时为 3（#6）；切到前台加了审计类型 `focus`，`schema_version` 6（#39）；审计记录加可选字段 `pid`（写记录的进程，ADR 0013），`schema_version` 7（#29），没有 `pid` 的旧记录照样能读。
 - **状态快照和决策记录**（#44，ADR 0012）：`agl_contracts.state`，`schema_version` 4，没改的记录类型仍能读 3。
 - **节点观测**（#87）：`agl_contracts.nodes` 的 `NodeObservations`，一帧的节点：客户区像素框 `ClientBox`、类别、置信度、模型名和权重哈希、帧编号；`schema_version` 5，其他记录类型仍能读 3、4。
 - **资产清单**（#8）：`agl_contracts.assets`。`assets/manifest.toml` 登记 `AGL_DATA_ROOT` 里的模型和数据集（V2 锡矿模型、`tin_ore_state_v2` 等），`npm run assets:verify` 校验，格式见 `assets/README.md`。
