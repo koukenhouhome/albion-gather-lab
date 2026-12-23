@@ -14,7 +14,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from agl_contracts._model import ContractModel, Identifier, PositiveInt
 from agl_contracts.clock import Timestamp
-from agl_contracts.records import SCHEMA_VERSION, FrameRef, Issuer
+from agl_contracts.records import SCHEMA_VERSION, CompatibleVersionSince4, FrameRef, Issuer
 
 type Confidence = Annotated[float, Field(ge=0.0, le=1.0)]
 """A confidence between 0 and 1."""
@@ -91,7 +91,7 @@ class StateSnapshot(ContractModel):
     """One run of the screen-state tree (ADR 0012, decision 1)."""
 
     record_type: Literal["state_snapshot"] = "state_snapshot"
-    schema_version: Literal[4, 5] = SCHEMA_VERSION
+    schema_version: CompatibleVersionSince4 = SCHEMA_VERSION
     snapshot_id: Identifier
     """`<run_id>/<n>`, n counting up from 0 within the run, so an id from an earlier run of the
     workbench never names a snapshot of a later one (Codex review of #44)."""
@@ -139,7 +139,7 @@ class DecisionRecord(ContractModel):
     """Snapshot -> decision -> reason, for one decision (ADR 0012, decision 6)."""
 
     record_type: Literal["decision"] = "decision"
-    schema_version: Literal[4, 5] = SCHEMA_VERSION
+    schema_version: CompatibleVersionSince4 = SCHEMA_VERSION
     decision_id: Identifier
     ts: Timestamp
     decider: Issuer

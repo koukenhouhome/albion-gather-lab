@@ -6,11 +6,18 @@ from typing import Annotated
 
 from pydantic import Field, TypeAdapter
 
+from agl_contracts.nodes import NodeObservations
 from agl_contracts.records import ActionIntent, Event, FrameMeta, InputAudit
 from agl_contracts.state import DecisionRecord, StateSnapshot
 
 type Record = Annotated[
-    FrameMeta | Event | ActionIntent | InputAudit | StateSnapshot | DecisionRecord,
+    FrameMeta
+    | Event
+    | ActionIntent
+    | InputAudit
+    | StateSnapshot
+    | DecisionRecord
+    | NodeObservations,
     Field(discriminator="record_type"),
 ]
 """Any record that can appear in a JSONL file."""

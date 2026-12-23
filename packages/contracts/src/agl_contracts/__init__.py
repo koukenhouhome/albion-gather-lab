@@ -1,5 +1,5 @@
 """Shared data contracts: frames, events, action intents, coordinates, timestamps (Issue #4),
-state snapshots and decision records (Issue #44).
+state snapshots and decision records (Issue #44), node observations (Issue #87).
 
 Bottom layer (ADR 0002): depends only on basic libraries such as Pydantic, never on other agl
 packages.
@@ -24,6 +24,7 @@ from agl_contracts.jsonl import (
     read_jsonl,
     write_jsonl,
 )
+from agl_contracts.nodes import ClientBox, ClientPx, DetectedNode, NodeObservations
 from agl_contracts.records import (
     MAX_DRAG_MS,
     MAX_HOLD_MS,
@@ -87,13 +88,16 @@ __all__ = [
     "Actor",
     "AuditKind",
     "AuditOutcome",
+    "ClientBox",
     "ClientGeometry",
     "ClientPoint",
+    "ClientPx",
     "Confidence",
     "CoordinateSpace",
     "CoordinateSpaceError",
     "DecisionKind",
     "DecisionRecord",
+    "DetectedNode",
     "ElementResult",
     "Event",
     "FrameMeta",
@@ -115,6 +119,7 @@ __all__ = [
     "MouseMove",
     "MouseUp",
     "MouseWheel",
+    "NodeObservations",
     "Observation",
     "OutsideClientAreaError",
     "Record",

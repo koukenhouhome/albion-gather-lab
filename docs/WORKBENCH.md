@@ -235,7 +235,7 @@ Issue #39（方案 A）：游戏不在前台时，输入库拒绝发送（`game_
 - **怎么切**：先调用 `SetForegroundWindow`，0.5 秒内游戏没到前台时，用 `AttachThreadInput` 再试一次（把工作台线程的输入挂到当前前台窗口的线程上，再 `SetForegroundWindow`、`BringWindowToTop`，然后解除）。成败只看之后游戏是不是前台窗口，不看函数的返回值。游戏最小化时不还原，返回 `game_minimized`。
 - **为什么安全**：切前台不发送任何键盘或鼠标事件，但会改变你的按键去哪里，所以和输入一样要持有租约、写审计日志：申请租约要求 2 秒内没有人类输入，持有期间你一动键盘或鼠标，租约就被收回，切换途中也会停下（`aborted`）。所以你打字时不会被抢走焦点。不用驱动级或硬件模拟的输入（ADR 0001）。
 - **提示**：Windows 不让切（`focus_failed`）或游戏最小化（`game_minimized`）时，工作台用系统提示音响一声，安全条的“焦点”一项标红。
-- **审计**：每次切换写一条 `kind` 为 `focus` 的审计记录（`schema_version` 5）：`outcome` 为 `executed`（`detail` 以 `method=set_foreground_window` 或 `method=attach_thread_input` 开头，或者是 `already in the foreground`）、`failed`（`focus_failed`，Windows 没让切）、`rejected`（没试，例如 `no_lease`）或 `aborted`。`detail` 写着每种方法 Windows 返回了什么、游戏有没有到前台。数 `method=set_foreground_window` 和 `method=attach_thread_input` 的条数，就知道单用 `SetForegroundWindow` 成功了多少次（Issue #39 标准 7）。
+- **审计**：每次切换写一条 `kind` 为 `focus` 的审计记录（`schema_version` 6）：`outcome` 为 `executed`（`detail` 以 `method=set_foreground_window` 或 `method=attach_thread_input` 开头，或者是 `already in the foreground`）、`failed`（`focus_failed`，Windows 没让切）、`rejected`（没试，例如 `no_lease`）或 `aborted`。`detail` 写着每种方法 Windows 返回了什么、游戏有没有到前台。数 `method=set_foreground_window` 和 `method=attach_thread_input` 的条数，就知道单用 `SetForegroundWindow` 成功了多少次（Issue #39 标准 7）。
 - 自动切换在动作之前做，不重试同一个意图，所以每个意图仍然只有一条动作记录，对账不受影响。
 - 审计日志写不进去时什么都不发送（ADR 0004 第 5 条，Issue #50）：`acquire_input` 以 `audit_unavailable` 拒绝，`act`、`act_sequence` 返回 `rejected`、`audit_unavailable`，`detail` 里是原因和修法。这种拒绝没有审计记录，但决策记录已经写了，所以对账会把它列为“只在决策记录里有”。原因有三种：审计文件最后一行不完整（上次写到一半磁盘满了）、文件不能写（例如只读）、这次运行中已经有一条记录写失败。前两种在工作台启动时写急停记录就会失败，工作台起不来；第三种之后工作台照常运行（急停、收回租约照样生效），但不再发租约和输入。修法：先腾出磁盘空间或去掉只读；最后一行不完整时，把 `input-YYYYMMDD.jsonl` 最后一个换行之后的残留文字剪切到别的文件里留作检查；然后重启工作台。Claude 遇到这种拒绝要告诉用户，不要自己改审计文件。
 
@@ -291,7 +291,7 @@ uv run python -m agl_workbench.reconcile --from 2026-12-18 --to 2026-12-19
 - `--to` 省略时只看 `--from` 那一天；数据目录默认取 `AGL_DATA_ROOT`，也可以用 `--data-root` 指定。
 - 退出码：0 两边一致，1 有对不上的条目，2 数据目录不存在、文件读不了或参数错误。
 - 两份日志都按本地日期分文件。午夜前后的一次调用可能把决策记录写在前一天、审计记录写在后一天，范围的边界落在那里时把相邻的一天也包括进来。
-- 能读 `schema_version` 为 3、4 的旧审计日志（Issue #44 决定第 4 条；5 只加了 `focus` 类记录，Issue #39）。
+- 能读 `schema_version` 为 3、4、5 的旧审计日志（Issue #44 决定第 4 条；5 只加了节点观测记录，Issue #87；6 只加了 `focus` 类记录，Issue #39）。
 
 ### 连接
 
