@@ -13,7 +13,7 @@ from agl_contracts._model import ContractModel, Identifier, NonNegativeInt
 from agl_contracts.clock import Timestamp
 from agl_contracts.coords import ClientGeometry, ClientPoint, CoordinateSpace
 
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 """Bump when a record changes incompatibly; readers reject versions they do not know.
 
 Writers always write the newest version. A record type whose shape did not change in a bump still
@@ -23,10 +23,15 @@ History: 1 (Issue #4) first version; 2 (Issue #5) `FrameMeta` declares its coord
 carries the client-area geometry instead of a bare width and height; 3 (Issue #6) the full set of
 input actions, timed sequences and the input audit record; 4 (Issue #44) the state snapshot and
 the decision record (`agl_contracts.state`); frames, events, intents and audit records are
-unchanged and still read version 3."""
+unchanged and still read version 3; 5 (Issue #87) the node observations record
+(`agl_contracts.nodes`); every older record type is unchanged and still reads its earlier
+versions."""
 
-type CompatibleVersion = Literal[3, 4]
+type CompatibleVersion = Literal[3, 4, 5]
 """The versions a record type unchanged since version 3 reads."""
+
+type CompatibleVersionSince4 = Literal[4, 5]
+"""The versions a record type unchanged since version 4 reads."""
 
 
 class FrameRef(ContractModel):

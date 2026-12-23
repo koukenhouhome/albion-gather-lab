@@ -50,9 +50,9 @@ def decision(**overrides: Any) -> DecisionRecord:
 
 
 def test_new_records_carry_type_and_the_current_version() -> None:
-    assert SCHEMA_VERSION == 4
-    assert (snapshot().record_type, snapshot().schema_version) == ("state_snapshot", 4)
-    assert (decision().record_type, decision().schema_version) == ("decision", 4)
+    assert SCHEMA_VERSION == 5
+    assert (snapshot().record_type, snapshot().schema_version) == ("state_snapshot", 5)
+    assert (decision().record_type, decision().schema_version) == ("decision", 5)
 
 
 def test_a_layer_is_decided_by_exactly_one_matching_state() -> None:

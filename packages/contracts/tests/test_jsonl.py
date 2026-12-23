@@ -12,10 +12,12 @@ from agl_contracts import (
     Actor,
     AuditKind,
     AuditOutcome,
+    ClientBox,
     ClientGeometry,
     ClientPoint,
     DecisionKind,
     DecisionRecord,
+    DetectedNode,
     ElementResult,
     Event,
     FrameMeta,
@@ -37,6 +39,7 @@ from agl_contracts import (
     MouseMove,
     MouseUp,
     MouseWheel,
+    NodeObservations,
     Observation,
     Record,
     ScreenPoint,
@@ -172,7 +175,36 @@ RECORDS: list[Record] = [
         reason="The node sprite is gone in both frames.",
         frames=(FrameRef(frame_id=40), FRAME),
     ),
+    NodeObservations(
+        ts=TS,
+        frame=FRAME,
+        width=1920,
+        height=1080,
+        model="tin_ore_v2",
+        model_version="sha256:b6952cec960e",
+        min_confidence=0.25,
+        inference_ms=8.5,
+        nodes=(
+            DetectedNode(
+                label="ore_t3_tin_available",
+                box=ClientBox(x1=100.25, y1=200.5, x2=151.0, y2=256.75),
+                confidence=0.875,
+            ),
+            DetectedNode(
+                label="ore_t3_tin_after",
+                box=ClientBox(x1=0.0, y1=0.0, x2=1920.0, y2=1080.0),
+                confidence=0.25,
+            ),
+        ),
+    ),
 ]
+
+# Record types per version that introduced them (records.py, SCHEMA_VERSION history).
+SINCE_3 = [
+    r for r in RECORDS if r.record_type in {"frame", "event", "action_intent", "input_audit"}
+]
+SINCE_4 = [r for r in RECORDS if r.record_type in {"state_snapshot", "decision"}]
+SINCE_5 = [r for r in RECORDS if r.record_type == "node_observations"]
 
 
 @pytest.mark.parametrize("record", RECORDS, ids=lambda r: f"{r.record_type}")
@@ -204,6 +236,7 @@ def test_mixed_file_round_trip(tmp_path: Path) -> None:
             "input_audit",
             "state_snapshot",
             "decision",
+            "node_observations",
         }
 
 
@@ -227,7 +260,7 @@ def test_blank_lines_are_skipped(tmp_path: Path) -> None:
     "line",
     [
         '{"record_type": "unknown"}',
-        dump_record(RECORDS[0]).replace('"schema_version":4', '"schema_version":5'),
+        dump_record(RECORDS[0]).replace('"schema_version":5', '"schema_version":6'),
         "not json",
     ],
     ids=["unknown-type", "future-version", "not-json"],
@@ -249,17 +282,32 @@ def test_undecodable_line_reports_file_and_line(tmp_path: Path) -> None:
         read_jsonl(path)
 
 
-@pytest.mark.parametrize("record", RECORDS[:-3], ids=lambda r: f"{r.record_type}")
-def test_unchanged_record_types_still_read_version_3(record: Record) -> None:
-    """Version 4 only added record types (Issue #44): older audit logs stay readable."""
-    line = dump_record(record).replace('"schema_version":4', '"schema_version":3')
-
-    assert load_record(line).schema_version == 3
+def with_version(record: Record, version: int) -> str:
+    return dump_record(record).replace(
+        f'"schema_version":{SCHEMA_VERSION}', f'"schema_version":{version}'
+    )
 
 
-@pytest.mark.parametrize("record", RECORDS[-3:], ids=lambda r: f"{r.record_type}")
-def test_new_record_types_read_only_version_4(record: Record) -> None:
-    line = dump_record(record).replace('"schema_version":4', '"schema_version":3')
+@pytest.mark.parametrize("record", SINCE_3, ids=lambda r: f"{r.record_type}")
+@pytest.mark.parametrize("version", [3, 4])
+def test_record_types_unchanged_since_3_read_older_versions(record: Record, version: int) -> None:
+    """Versions 4 and 5 only added record types (#44, #87): older audit logs stay readable."""
+    assert load_record(with_version(record, version)).schema_version == version
 
+
+@pytest.mark.parametrize("record", SINCE_4, ids=lambda r: f"{r.record_type}")
+def test_record_types_since_4_read_version_4_not_3(record: Record) -> None:
+    assert load_record(with_version(record, 4)).schema_version == 4
     with pytest.raises(ValueError, match="schema_version"):
-        load_record(line)
+        load_record(with_version(record, 3))
+
+
+@pytest.mark.parametrize("record", SINCE_5, ids=lambda r: f"{r.record_type}")
+@pytest.mark.parametrize("version", [3, 4])
+def test_node_observations_read_only_version_5(record: Record, version: int) -> None:
+    with pytest.raises(ValueError, match="schema_version"):
+        load_record(with_version(record, version))
+
+
+def test_every_record_type_is_in_one_version_group() -> None:
+    assert len(SINCE_3) + len(SINCE_4) + len(SINCE_5) == len(RECORDS)
