@@ -47,6 +47,14 @@ checks as an action (audit, stop, monitor, lease) and writes a `focus` record na
 It tries `SetForegroundWindow`, then once `AttachThreadInput` (see `WindowFocus`), and judges each
 by the foreground window afterwards; every action still checks the foreground itself.
 
+One controller per machine (Issue #29, ADR 0013): `start` takes the machine's input ownership
+first, so a second process (another workbench, `input-trial`) cannot start a controller and keep
+an emergency stop or a lease of its own; it gets `InputOwnedError` naming the owner. When the
+previous owner died without giving ownership back, it may have died holding keys or buttons
+down: `start` sends an up for everything the system reports down and writes a `release` record
+(`previous_owner_crashed`). Every audit record names this process (`pid`). The agent runs inside
+the workbench as a hosted task (`agl_workbench.agent_host`) and shares this one controller.
+
 Clearing the emergency stop: no public method does it. Only a key-down of the stop key that the
 monitor saw without the injected flag clears it (decision 2). Python cannot hide attributes; the
 boundary that holds is that Claude reaches this library only through the workbench tools (#7),
@@ -56,6 +64,7 @@ which expose no such call.
 import atexit
 import contextlib
 import itertools
+import os
 import queue
 import threading
 import uuid
@@ -106,6 +115,8 @@ from agl_io.input.system import (
     FocusMethod,
     FrameLookup,
     InputMonitor,
+    InputOwner,
+    InputOwnership,
     InputSystem,
     MonotonicClock,
     RawButton,
@@ -138,6 +149,7 @@ class Reason(StrEnum):
     LEASE_TOO_LONG = "lease_too_long"
     ISSUER_MISMATCH = "issuer_mismatch"
     HUMAN_INPUT = "human_input"
+    PREVIOUS_OWNER_CRASHED = "previous_owner_crashed"
     HOTKEY_RESERVED = "hotkey_reserved"
     NOT_HELD = "not_held"
     GAME_NOT_FOUND = "game_not_found"
@@ -295,7 +307,8 @@ class _Listener:
 
 
 class InputController:
-    """Checks, sends and audits all game input for one process (agent or workbench)."""
+    """Checks, sends and audits all game input; one per machine (ADR 0013), shared by the
+    agent and Claude inside the workbench."""
 
     def __init__(
         self,
@@ -309,8 +322,14 @@ class InputController:
         config: SafetyConfig | None = None,
         exe_name: str = ALBION_EXE,
         focus: WindowFocus | None = None,
+        ownership: InputOwnership | None = None,
     ) -> None:
+        """`ownership` makes this the machine's only controller (the real factory always passes
+        one); without it (fakes in tests) nothing stops a second controller."""
         self._system = system
+        self._ownership = ownership
+        self._owned = False
+        self._pid = os.getpid()
         self._focus = focus
         self._windows = windows
         self._frames = frames
@@ -354,7 +373,14 @@ class InputController:
     # --- lifecycle ---------------------------------------------------------------------------
 
     def start(self, *, watchdog: bool = True) -> None:
-        """Start the input monitor and, unless told not to (tests), the watchdog thread."""
+        """Take the machine's input, then start the monitor and, unless told not to (tests),
+        the watchdog thread. Raises `InputOwnedError` when another process owns input."""
+        if self._ownership is not None and not self._owned:
+            crashed = self._ownership.acquire()
+            self._owned = True
+            if crashed is not None:
+                with self._lock:
+                    self._release_stuck(crashed)
         self._monitor.start(self._listener)
         atexit.register(self.close)
         if watchdog:
@@ -377,6 +403,9 @@ class InputController:
             self._watchdog.join(timeout=2)
         self._monitor.stop()
         atexit.unregister(self.close)
+        if self._ownership is not None and self._owned:
+            self._owned = False
+            self._ownership.release()
 
     def __enter__(self) -> Self:
         self.start()
@@ -1035,6 +1064,37 @@ class InputController:
             outcome = f"failed to release {what}: {exc}"
         self._note(AuditKind.RELEASE, AuditOutcome.RELEASED, actor, reason=reason, detail=outcome)
 
+    def _release_stuck(self, crashed: InputOwner) -> None:
+        """Send an up for every key and button the system reports down. Never raises.
+
+        The previous owner died without releasing; whatever it held stays down in Windows until
+        someone sends the up. Keys the user holds at this moment get an up too: harmless next
+        to a key stuck down while the game is in the foreground."""
+        try:
+            pressed = self._system.pressed()
+            ups = tuple(
+                RawKey(e.scan_code, e.extended, False)
+                if isinstance(e, RawKey)
+                else RawButton(e.button, False)
+                for e in pressed
+            )
+            if ups:
+                self._system.send(ups)
+            what = ", ".join(
+                f"key {e.scan_code:#x}" if isinstance(e, RawKey) else f"{e.button} button"
+                for e in pressed
+            )
+            outcome = f"released {what}" if what else "nothing was down"
+        except Exception as exc:
+            outcome = f"failed to release what was down: {exc}"
+        self._note(
+            AuditKind.RELEASE,
+            AuditOutcome.RELEASED,
+            Actor.SYSTEM,
+            reason=Reason.PREVIOUS_OWNER_CRASHED,
+            detail=f"{crashed} did not exit cleanly; {outcome}",
+        )
+
     # --- state changes -----------------------------------------------------------------------
 
     def _current(self, lease: Lease) -> _LeaseState | None:
@@ -1237,6 +1297,7 @@ class InputController:
             steps_done=steps_done,
             reason=None if reason is None else reason.value,
             detail=detail,
+            pid=self._pid,
         )
         try:
             self._audit_sink.append(record)

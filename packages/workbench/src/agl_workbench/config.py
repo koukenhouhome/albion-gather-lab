@@ -44,6 +44,11 @@ class WorkbenchConfig:
         return self.data_root / "audit"
 
     @property
+    def owner_marker(self) -> Path:
+        """Names the process owning game input (Issue #29, ADR 0013)."""
+        return self.data_root / "input-owner.json"
+
+    @property
     def decisions_dir(self) -> Path:
         return self.data_root / "decisions"
 
