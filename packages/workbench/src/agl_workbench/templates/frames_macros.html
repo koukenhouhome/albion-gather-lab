@@ -1,0 +1,30 @@
+{#- Frame browsing, shared by every page that shows frames (Issue #78; #81 reuses it). -#} {#-
+`frame_link`: a frame id as a link to its frame page. -#} {% macro frame_link(run_id, frame_id,
+text=none) -%}
+<a class="frame-link num" href="/frames/{{ run_id }}/{{ frame_id }}"
+  >{{ text or ("#" ~ frame_id) }}</a
+>
+{%- endmacro %} {#- `frame_thumb`: a saved frame's thumbnail, or a note when it is not saved. -#} {%
+macro frame_thumb(run_id, frame_id, saved) -%} {% if saved %}<a
+  href="/frames/{{ run_id }}/{{ frame_id }}"
+  ><img
+    class="frame-thumb"
+    src="/frames/{{ run_id }}/{{ frame_id }}/thumb.jpg"
+    width="240"
+    height="135"
+    loading="lazy"
+    alt="第 {{ frame_id }} 帧的缩略图" /></a
+>{% else %}<span class="frame-thumb missing">#{{ frame_id }} 没有存盘</span>{% endif %} {%- endmacro
+%} {#- `frame_nav`: previous / next links among saved frames (SavedFrame or none), with a label. -#}
+{% macro frame_nav(run_id, previous, following, label="存盘的帧") -%}
+<nav class="frame-nav" aria-label="{{ label }}">
+  <span class="frame-nav-label">{{ label }}</span>
+  {% if previous %}<a rel="prev" href="/frames/{{ run_id }}/{{ previous.frame_id }}"
+    >← 上一帧 #{{ previous.frame_id }}</a
+  >{% else %}<span class="frame-nav-end">没有更早的</span>{% endif %} {% if following %}<a
+    rel="next"
+    href="/frames/{{ run_id }}/{{ following.frame_id }}"
+    >下一帧 #{{ following.frame_id }} →</a
+  >{% else %}<span class="frame-nav-end">没有更晚的</span>{% endif %}
+</nav>
+{%- endmacro %}

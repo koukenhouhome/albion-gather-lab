@@ -21,8 +21,7 @@ from agl_agent.nodes import (
     model_version_from_sha256,
     observe_frame,
 )
-from agl_agent.state import GAME_TREE
-from agl_agent.state_eval.classify import classify_frame, load_frame
+from agl_agent.state import GAME_TREE, classify_frame, load_frame
 from agl_contracts import (
     NodeObservations,
     SessionClock,

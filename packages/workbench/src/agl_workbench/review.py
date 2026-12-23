@@ -11,7 +11,6 @@ when everything is there, 1 when something is missing, 2 when the files cannot b
 
 import argparse
 import datetime
-import json
 import os
 import sys
 from collections.abc import Sequence
@@ -21,6 +20,7 @@ from pathlib import Path
 from agl_contracts import DecisionKind, DecisionRecord, read_jsonl
 from agl_workbench import decisions
 from agl_workbench.evidence import CLIP_INDEX, clip_dir, frame_path
+from agl_workbench.frames import read_clip_index
 from agl_workbench.reconcile import days
 
 
@@ -64,11 +64,13 @@ def review(
                 continue
             if not every_kind and record.kind is not DecisionKind.NODE_DONE:
                 continue
-            entries.append(Entry(record, _files(frames_root, record)))
+            entries.append(Entry(record, saved_files(frames_root, record)))
     return entries
 
 
-def _files(root: Path, record: DecisionRecord) -> tuple[SavedFile, ...]:
+def saved_files(root: Path, record: DecisionRecord) -> tuple[SavedFile, ...]:
+    """The snapshot's frame, the cited frames and, for `node_done`, the clip, under the frames
+    root `root`; shared with the decisions page (Issue #78)."""
     run_id = record.snapshot.run_id
     files: list[SavedFile] = []
     if record.snapshot.frame is not None:
@@ -85,35 +87,15 @@ def _clip(directory: Path) -> SavedFile:
     index = directory / CLIP_INDEX
     if not index.exists():
         return SavedFile("clip", directory, False)
-    entries = _clip_entries(index)
+    entries = read_clip_index(index)
     if not entries:
         return SavedFile("clip", directory, False, "no frames")
-    absent = [name for name, _ in entries if not (directory / name).is_file()]
-    offsets = [offset for _, offset in entries]
+    absent = [e.file for e in entries if not (directory / e.file).is_file()]
+    offsets = [e.offset_ms for e in entries]
     note = f"{len(entries)} frames, {min(offsets) / 1000:+.1f} s .. {max(offsets) / 1000:+.1f} s"
     if absent:
         note += f"; missing files: {', '.join(absent)}"
     return SavedFile("clip", directory, not absent, note)
-
-
-def _clip_entries(index: Path) -> list[tuple[str, int]]:
-    """(file name, offset in ms) of every frame in a clip index; `ValueError` if malformed."""
-    try:
-        clip = json.loads(index.read_text(encoding="utf-8"))
-        entries: list[tuple[str, int]] = []
-        for entry in clip["frames"]:
-            name, offset = entry["file"], entry["offset_ms"]
-            if (
-                not isinstance(name, str)
-                or not isinstance(offset, int)
-                or "/" in name
-                or "\\" in name
-            ):
-                raise TypeError(f"bad entry {entry!r}")
-            entries.append((name, offset))
-    except (KeyError, TypeError, json.JSONDecodeError) as error:
-        raise ValueError(f"{index} is not a valid clip index: {error}") from error
-    return entries
 
 
 def _frame(root: Path, run_id: str, label: str, frame_id: int) -> SavedFile:

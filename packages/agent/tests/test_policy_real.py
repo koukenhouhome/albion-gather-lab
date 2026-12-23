@@ -30,7 +30,7 @@ from agl_agent.policy import (
     Sight,
     WorldPoint,
 )
-from agl_agent.state_eval.classify import classify_frame, load_frame
+from agl_agent.state import classify_frame, load_frame
 from agl_contracts import (
     ClientBox,
     ClientPoint,

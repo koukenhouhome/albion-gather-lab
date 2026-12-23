@@ -37,7 +37,7 @@ from typing import Any, Final, Literal
 from urllib.parse import parse_qsl
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from mcp.server.transport_security import TransportSecuritySettings
@@ -47,9 +47,13 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from agl_contracts import Actor
+from agl_contracts import Actor, DecisionKind, Issuer
 from agl_workbench.agent_host import AgentBusyError
+from agl_workbench.browse import Thumbnails, clip_link, frame_view, select
 from agl_workbench.config import HOST, WorkbenchConfig
+from agl_workbench.evidence import frame_path
+from agl_workbench.frames import SavedFrame, check_id, scan_run
+from agl_workbench.ledger import Filters, LedgerReader
 from agl_workbench.live import LiveMonitor, path_text
 from agl_workbench.mcp_tools import build_mcp
 from agl_workbench.recorder import (
@@ -85,6 +89,8 @@ TOKEN_HEADER: Final = "x-agl-csrf"
 _MAX_FORM_BYTES: Final = 4096
 _HERE: Final = Path(__file__).parent
 _GB: Final = 10**9
+_SAVED_FOREVER: Final = {"cache-control": "private, max-age=31536000, immutable"}
+"""Saved frames never change (`FrameStore` writes each once), so browsers may keep them."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,7 +99,7 @@ class NavItem:
     label: str
 
 
-NAV: Final = (NavItem("/", "总览"), NavItem("/live", "实时检测"))
+NAV: Final = (NavItem("/", "总览"), NavItem("/live", "实时检测"), NavItem("/decisions", "决策"))
 """The top navigation of every page; a new page adds its item here."""
 
 
@@ -264,6 +270,8 @@ class Row:
     name: str
     text: str
     alert: bool = False
+    href: str | None = None
+    """Where the row links to, e.g. the frame page of its frame (Issue #78)."""
 
 
 _REASONS: Final = {
@@ -277,16 +285,30 @@ _REASONS: Final = {
 }
 
 
-def diagnosis(status: WorkbenchStatus, wall: datetime.datetime, min_free_gb: float) -> list[Row]:
-    """Why Claude may have stopped: human input, the last lease taken away, disk, audit log."""
+def diagnosis(
+    status: WorkbenchStatus,
+    wall: datetime.datetime,
+    min_free_gb: float,
+    run_id: str | None = None,
+) -> list[Row]:
+    """Why Claude may have stopped: human input, the last lease taken away, disk, audit log.
+
+    With `run_id`, the last lease taken away links to the frame page of its frame (#78)."""
     control = status.input
+    end = control.last_lease_end
     human = control.since_human_input_s
     storage = status.storage
     frames = storage.frames_bytes
     free = storage.disk_free_bytes
     return [
         Row("人类输入", "这次运行还没有" if human is None else f"{human:.0f} 秒前"),
-        Row("上次收回租约", _lease_end_text(control.last_lease_end, wall)),
+        Row(
+            "上次收回租约",
+            _lease_end_text(end, wall),
+            href=None
+            if run_id is None or end is None or end.frame_id is None
+            else frame_url(run_id, end.frame_id),
+        ),
         Row(
             "急停解除",
             _consent_clear_text(control) or "没有由 Claude 解除过",
@@ -328,6 +350,11 @@ def _lease_end_text(end: LeaseEndStatus | None, wall: datetime.datetime) -> str:
     reason = _REASONS.get(end.reason, end.reason)
     when = f"{clock}（{end.ago_s:.0f} 秒前）"
     return f"{end.holder.value} 的租约：{reason}（{end.reason}），{when}，{frame}"
+
+
+def frame_url(run_id: str, frame_id: int) -> str:
+    """The frame page of one frame (Issue #78)."""
+    return f"/frames/{run_id}/{frame_id}"
 
 
 def recording_text(status: WorkbenchStatus) -> str:
@@ -407,6 +434,8 @@ def create_routes(
     page_token = secrets.token_urlsafe(32)
     """The synchronizer token of this start; a page from an earlier start has a stale one."""
     live = LiveMonitor(workbench, wall=wall)
+    ledger_reader = LedgerReader(config.data_root)
+    thumbnails = Thumbnails()
     mcp = build_mcp(workbench)
     # Stateless: a restarted workbench serves clients that connected to the previous one.
     mcp_app = mcp.streamable_http_app(
@@ -439,7 +468,7 @@ def create_routes(
         return {
             "status": status,
             "lamps": lamps(status),
-            "diagnosis": diagnosis(status, wall(), DEFAULT_MIN_FREE_GB),
+            "diagnosis": diagnosis(status, wall(), DEFAULT_MIN_FREE_GB, workbench.run_id),
             "recording": recording_text(status),
             "agent": agent_text(status),
         }
@@ -580,6 +609,88 @@ def create_routes(
         frame_id, jpeg = thumb
         return Response(jpeg, media_type="image/jpeg", headers={"x-frame-id": str(frame_id)})
 
+    def filters_of(request: Request) -> tuple[Filters, list[str]]:
+        return Filters.parse(dict(request.query_params), wall().date())
+
+    def decisions_context(request: Request) -> dict[str, Any]:
+        """What the decisions page and its polled list show (Issue #78)."""
+        filters, errors = filters_of(request)
+        try:
+            ledger = ledger_reader.ledger(filters)
+            error = None
+        except (ValueError, OSError) as failure:
+            ledger, error = None, str(failure)
+        return {
+            "filters": filters,
+            "errors": errors,
+            "ledger": ledger,
+            "read_error": error,
+            "live": filters.includes(wall().date()),
+            "kind_select": select(
+                "kind", [k.value for k in DecisionKind], filters.kind and filters.kind.value
+            ),
+            "decider_select": select(
+                "decider", [i.value for i in Issuer], filters.decider and filters.decider.value
+            ),
+            "current_run": workbench.run_id,
+            "clip_link": clip_link,
+            "path_text": path_text,
+        }
+
+    def decisions_page(request: Request) -> Response:
+        context = {**shell(request, workbench.status()), **decisions_context(request)}
+        return templates.TemplateResponse(request, "decisions.html", context)
+
+    def decisions_rows(request: Request) -> Response:
+        return templates.TemplateResponse(request, "decision_rows.html", decisions_context(request))
+
+    def frame_page(request: Request, run_id: str, frame_id: int) -> Response:
+        try:
+            check_id(run_id)
+        except ValueError:
+            return Response("not a run id", status_code=404, media_type="text/plain")
+        try:
+            mentions = ledger_reader.mentions(run_id, frame_id, wall().date())
+            error = None
+        except (ValueError, OSError) as failure:
+            mentions, error = [], str(failure)
+        view = frame_view(config.frames_dir, run_id, frame_id, mentions)
+        context = {
+            **shell(request, workbench.status()),
+            "view": view,
+            "read_error": error,
+            "current_run": workbench.run_id,
+            "today": wall().date().isoformat(),
+        }
+        return templates.TemplateResponse(request, "frame.html", context)
+
+    def saved_frame(run_id: str, frame_id: int) -> SavedFrame | None:
+        try:
+            check_id(run_id)
+        except ValueError:
+            return None
+        png = frame_path(config.frames_dir, run_id, frame_id)
+        if png.is_file():  # most pictures asked for: no need to list the run's directory
+            return SavedFrame(frame_id, png, "png")
+        return scan_run(config.frames_dir, run_id).find(frame_id)
+
+    def frame_image(run_id: str, frame_id: int) -> Response:
+        saved = saved_frame(run_id, frame_id)
+        if saved is None:
+            return Response("frame not saved", status_code=404, media_type="text/plain")
+        media = "image/png" if saved.image_format == "png" else "image/jpeg"
+        return FileResponse(saved.path, media_type=media, headers=_SAVED_FOREVER)
+
+    def frame_thumb(run_id: str, frame_id: int) -> Response:
+        saved = saved_frame(run_id, frame_id)
+        if saved is None:
+            return Response("frame not saved", status_code=404, media_type="text/plain")
+        try:
+            jpeg = thumbnails.get(saved.path)
+        except (ValueError, OSError) as failure:
+            return Response(str(failure), status_code=500, media_type="text/plain")
+        return Response(jpeg, media_type="image/jpeg", headers=_SAVED_FOREVER)
+
     # No OpenAPI pages: they would load scripts from a CDN.
     app = FastAPI(title="agl workbench", lifespan=lifespan, openapi_url=None)
     app.add_api_route("/", page, methods=["GET"], response_model=None)
@@ -593,6 +704,17 @@ def create_routes(
     app.add_api_route("/live", live_page, methods=["GET"], response_model=None)
     app.add_api_route("/live/state", live_fragment, methods=["GET"], response_model=None)
     app.add_api_route("/live/thumb.jpg", live_thumb, methods=["GET"], response_model=None)
+    app.add_api_route("/decisions", decisions_page, methods=["GET"], response_model=None)
+    app.add_api_route("/decisions/rows", decisions_rows, methods=["GET"], response_model=None)
+    app.add_api_route(
+        "/frames/{run_id}/{frame_id}", frame_page, methods=["GET"], response_model=None
+    )
+    app.add_api_route(
+        "/frames/{run_id}/{frame_id}/image", frame_image, methods=["GET"], response_model=None
+    )
+    app.add_api_route(
+        "/frames/{run_id}/{frame_id}/thumb.jpg", frame_thumb, methods=["GET"], response_model=None
+    )
     app.router.routes.append(Route(MCP_PATH, endpoint=BearerToken(mcp_app, config.token)))
     app.router.routes.append(
         Route(CLEAR_STOP_PATH, endpoint=BearerToken(clear_stop_app(workbench), config.token))

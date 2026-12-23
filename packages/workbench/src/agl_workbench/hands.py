@@ -204,6 +204,10 @@ _HINTS: Final[dict[str, str]] = {
     "it with the user's consent instead. Stop and ask the user; never clear it without their "
     "consent in this session.",
     Reason.MONITOR_DOWN: "The input hooks are not running; tell the user.",
+    Reason.AUDIT_UNAVAILABLE: "The input audit log cannot be written (get_status: "
+    "input.audit_problem), so no lease and no input until it can. Stop and tell the user the "
+    "detail; never edit, move or delete audit files yourself. The user fixes it as "
+    "docs/WORKBENCH.md (troubleshooting, audit_unavailable) says and restarts the workbench.",
     Reason.HUMAN_INPUT: "The user is using the mouse or keyboard: stop and ask the user.",
     Reason.GAME_NOT_FOUND: "The game is not running; ask the user to start it.",
     Reason.GAME_NOT_FOREGROUND: "The workbench tries to bring the game to the front before "

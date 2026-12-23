@@ -5,8 +5,8 @@
 Every input request Claude made (an `act` or `act_sequence` call, refused ones included) is one
 `InputAudit` line of kind `action` whose intent was issued by `claude`, and has exactly one input
 `DecisionRecord` with the same `intent_id` (Issue #44, criterion 7). The rule agent's clicks are
-the same with `agent` on both sides (Issue #89, criterion 3). By default both are matched; an
-intent issued by one and decided by the other is a mismatch too. This lists what is on one side
+the same with `agent` on both sides (Issue #89, criterion 3). The command matches both by default;
+an intent issued by one and decided by the other is a mismatch too. This lists what is on one side
 only, and intent ids that appear more than once. Exit status: 0 when both sides match, 1 when they
 do not, 2 when the files cannot be read.
 
@@ -19,7 +19,7 @@ import datetime
 import os
 import sys
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,7 +38,8 @@ class Reconciliation:
     duplicates: tuple[str, ...]
     """Intent ids found more than once on either side."""
     wrong_decider: tuple[str, ...]
-    """Intent ids issued by one (`claude`, `agent`) and recorded as decided by the other."""
+    """Intent ids issued by one party (`claude`, `agent`) and recorded as decided by the other
+    (Issue #89); only seen when both parties are matched (`decider=None`)."""
     other_decisions: int
     """Decisions without input (wait, node_done, ...); they have no audit line to match."""
 
@@ -54,17 +55,14 @@ def days(first: datetime.date, last: datetime.date) -> Iterator[datetime.date]:
         day += datetime.timedelta(days=1)
 
 
-ALL_ISSUERS = (Issuer.CLAUDE, Issuer.AGENT)
-
-
 def reconcile(
     data_root: Path,
     first: datetime.date,
     last: datetime.date,
-    issuers: Sequence[Issuer] = ALL_ISSUERS,
+    *,
+    decider: Issuer | None = Issuer.CLAUDE,
 ) -> Reconciliation:
-    """Match the two logs over the days from `first` to `last`, both included, for the inputs
-    of `issuers` (issued in the audit log, the decider in the decision log).
+    """Match the two logs over the days from `first` to `last`, both included.
 
     Raises `ValueError` when the directory is missing or a log line cannot be read (naming the
     file and line), and `OSError` when a log file cannot be opened. A missing day file is empty."""
@@ -73,35 +71,49 @@ def reconcile(
     if not data_root.is_dir():
         raise ValueError(f"the data directory {data_root} does not exist")
     audit_log = AuditLog(data_root / "audit")
+    audits: list[Record] = []
+    records: list[Record] = []
+    for day in days(first, last):
+        audits.extend(_read(audit_log.path_for(day)))
+        records.extend(_read(decisions.path_for(data_root / "decisions", day)))
+    return match(audits, records, decider=decider)
+
+
+def match(
+    audits: Iterable[Record], records: Iterable[Record], *, decider: Issuer | None = Issuer.CLAUDE
+) -> Reconciliation:
+    """Match input requests with input decisions by `intent_id` (the rule `reconcile` applies).
+
+    `decider` keeps the requests that party issued and the decisions it made; None keeps both
+    parties (the decisions page, Issue #78). Records of other types are ignored."""
     requests: list[InputAudit] = []
     inputs: list[DecisionRecord] = []
     other = 0
-    for day in days(first, last):
-        for record in _read(audit_log.path_for(day)):
-            if (
-                isinstance(record, InputAudit)
-                and record.kind is AuditKind.ACTION
-                and record.intent is not None
-                and record.intent.issuer in issuers
-            ):
-                requests.append(record)
-        for record in _read(decisions.path_for(data_root / "decisions", day)):
-            if isinstance(record, DecisionRecord) and record.decider in issuers:
-                if record.intent_id is None:
-                    other += 1
-                else:
-                    inputs.append(record)
-    audit_ids = Counter(_intent_id(record) for record in requests)
+    for record in audits:
+        if (
+            isinstance(record, InputAudit)
+            and record.kind is AuditKind.ACTION
+            and record.intent is not None
+            and (decider is None or record.intent.issuer is decider)
+        ):
+            requests.append(record)
+    for record in records:
+        if isinstance(record, DecisionRecord) and (decider is None or record.decider is decider):
+            if record.intent_id is None:
+                other += 1
+            else:
+                inputs.append(record)
+    audit_ids = Counter(intent_id_of(record) for record in requests)
     decision_ids = Counter(r.intent_id for r in inputs if r.intent_id is not None)
     duplicates = sorted(
         {i for i, n in audit_ids.items() if n > 1} | {i for i, n in decision_ids.items() if n > 1}
     )
-    issued = {_intent_id(r): r.intent.issuer for r in requests if r.intent is not None}
+    issued = {intent_id_of(r): r.intent.issuer for r in requests if r.intent is not None}
     decided = {r.intent_id: r.decider for r in inputs if r.intent_id is not None}
     wrong = sorted(i for i in set(issued) & set(decided) if issued[i] is not decided[i])
     return Reconciliation(
         matched=len(set(audit_ids) & set(decision_ids)),
-        audit_only=tuple(r for r in requests if _intent_id(r) not in decision_ids),
+        audit_only=tuple(r for r in requests if intent_id_of(r) not in decision_ids),
         decisions_only=tuple(r for r in inputs if r.intent_id not in audit_ids),
         duplicates=tuple(duplicates),
         wrong_decider=tuple(wrong),
@@ -109,7 +121,8 @@ def reconcile(
     )
 
 
-def _intent_id(record: InputAudit) -> str:
+def intent_id_of(record: InputAudit) -> str:
+    """The intent id of an input request collected by `match`."""
     assert record.intent is not None  # only action records with an intent are collected
     return record.intent.intent_id
 
@@ -182,8 +195,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     first: datetime.date = args.first
     last: datetime.date = args.last or first
     try:
-        issuers = ALL_ISSUERS if args.issuer == "all" else (Issuer(args.issuer),)
-        result = reconcile(root, first, last, issuers)
+        decider = None if args.issuer == "all" else Issuer(args.issuer)
+        result = reconcile(root, first, last, decider=decider)
     except (ValueError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

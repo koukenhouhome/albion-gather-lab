@@ -134,7 +134,7 @@ def test_the_agent_clicks_the_node_with_a_record_per_input(
     for decision in ready.decisions.records:
         decisions.append(decision)
     today = datetime.date.today()
-    result = reconcile(tmp_path, today, today)
+    result = reconcile(tmp_path, today, today, decider=Issuer.AGENT)
     assert result.clean
     assert result.matched == 1
 
