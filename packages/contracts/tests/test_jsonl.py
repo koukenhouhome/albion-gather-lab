@@ -260,7 +260,9 @@ def test_blank_lines_are_skipped(tmp_path: Path) -> None:
     "line",
     [
         '{"record_type": "unknown"}',
-        dump_record(RECORDS[0]).replace('"schema_version":5', '"schema_version":6'),
+        dump_record(RECORDS[0]).replace(
+            f'"schema_version":{SCHEMA_VERSION}', f'"schema_version":{SCHEMA_VERSION + 1}'
+        ),
         "not json",
     ],
     ids=["unknown-type", "future-version", "not-json"],
@@ -289,22 +291,25 @@ def with_version(record: Record, version: int) -> str:
 
 
 @pytest.mark.parametrize("record", SINCE_3, ids=lambda r: f"{r.record_type}")
-@pytest.mark.parametrize("version", [3, 4])
+@pytest.mark.parametrize("version", [3, 4, 5])
 def test_record_types_unchanged_since_3_read_older_versions(record: Record, version: int) -> None:
-    """Versions 4 and 5 only added record types (#44, #87): older audit logs stay readable."""
+    """Versions 4 to 6 only added record types (#44, #87) and an audit kind and outcome (#39):
+    older audit logs stay readable."""
     assert load_record(with_version(record, version)).schema_version == version
 
 
 @pytest.mark.parametrize("record", SINCE_4, ids=lambda r: f"{r.record_type}")
 def test_record_types_since_4_read_version_4_not_3(record: Record) -> None:
     assert load_record(with_version(record, 4)).schema_version == 4
+    assert load_record(with_version(record, 5)).schema_version == 5
     with pytest.raises(ValueError, match="schema_version"):
         load_record(with_version(record, 3))
 
 
 @pytest.mark.parametrize("record", SINCE_5, ids=lambda r: f"{r.record_type}")
 @pytest.mark.parametrize("version", [3, 4])
-def test_node_observations_read_only_version_5(record: Record, version: int) -> None:
+def test_node_observations_read_only_version_5_on(record: Record, version: int) -> None:
+    assert load_record(with_version(record, 5)).schema_version == 5
     with pytest.raises(ValueError, match="schema_version"):
         load_record(with_version(record, version))
 

@@ -194,6 +194,21 @@ def _declare() -> None:
             wintypes.BOOL,
             [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM],
         ),
+        (_user32, "GetForegroundWindow", wintypes.HWND, []),
+        (
+            _user32,
+            "GetWindowThreadProcessId",
+            wintypes.DWORD,
+            [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)],
+        ),
+        (
+            _user32,
+            "AttachThreadInput",
+            wintypes.BOOL,
+            [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL],
+        ),
+        (_user32, "SetForegroundWindow", wintypes.BOOL, [wintypes.HWND]),
+        (_user32, "BringWindowToTop", wintypes.BOOL, [wintypes.HWND]),
         (_kernel32, "GetCurrentThreadId", wintypes.DWORD, []),
         (_kernel32, "GetModuleHandleW", wintypes.HMODULE, [wintypes.LPCWSTR]),
         (_kernel32, "GetTickCount", wintypes.DWORD, []),
@@ -288,6 +303,33 @@ class Win32InputSystem:
         if not _user32.GetCursorPos(ctypes.byref(point)):
             raise ctypes.WinError(ctypes.get_last_error())
         return ScreenPoint(x=point.x, y=point.y)
+
+
+class Win32WindowFocus:
+    """The real `WindowFocus` (Issue #39): `SetForegroundWindow`, and once with `AttachThreadInput`.
+
+    Attaching this thread's input state to the foreground window's thread makes Windows treat the
+    call as coming from the foreground, so the foreground lock lets it through. This is what
+    AutoHotkey's `WinActivate` and pywinauto's `set_focus` do. It is a way around a focus rule,
+    not around anti-cheat detection (ADR 0001 decision 6), and it runs only for a lease holder,
+    which the user's own input takes away (ADR 0004 decision 5).
+    """
+
+    def set_foreground(self, hwnd: int) -> bool:
+        return bool(_user32.SetForegroundWindow(hwnd))
+
+    def attach_and_set_foreground(self, hwnd: int) -> bool:
+        ours = int(_kernel32.GetCurrentThreadId())
+        foreground = _user32.GetForegroundWindow()
+        theirs = 0 if not foreground else int(_user32.GetWindowThreadProcessId(foreground, None))
+        attached = theirs not in (0, ours) and bool(_user32.AttachThreadInput(ours, theirs, True))
+        try:
+            done = bool(_user32.SetForegroundWindow(hwnd))
+            _user32.BringWindowToTop(hwnd)
+            return done
+        finally:
+            if attached:
+                _user32.AttachThreadInput(ours, theirs, False)
 
 
 # --- monitoring -----------------------------------------------------------------------------
@@ -465,4 +507,5 @@ def open_input_controller(
         audit=audit or AuditLog(default_audit_dir()),
         config=config,
         exe_name=exe_name,
+        focus=Win32WindowFocus(),
     )

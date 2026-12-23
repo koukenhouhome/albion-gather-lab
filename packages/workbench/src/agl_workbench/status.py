@@ -55,6 +55,21 @@ class LeaseEndStatus(_Status):
     """The frame the guard judged, else the newest frame at that moment."""
 
 
+class FocusStatus(_Status):
+    """The last time this workbench brought the game to the foreground, or tried (Issue #39)."""
+
+    outcome: str
+    """`executed` (the game is in front), `rejected`, `failed` (Windows kept another window in
+    front) or `aborted`."""
+    reason: str | None
+    method: str | None
+    """`set_foreground_window` or `attach_thread_input`; None if it was in front already."""
+    automatic: bool
+    """Whether `act` did it on its own, rather than the `focus_game` tool."""
+    detail: str
+    ago_s: float
+
+
 class InputStatus(_Status):
     emergency_stopped: bool
     clear_stop_with: Literal["physical Pause key, pressed by the user"] = (
@@ -72,6 +87,8 @@ class InputStatus(_Status):
     audit_problem: str | None
     """Why the input audit log cannot be written; None when it can. While set, no lease and no
     input until the log is repaired and the workbench restarted (Issue #50)."""
+    last_focus: FocusStatus | None = None
+    """The last attempt to bring the game to the foreground; None before the first."""
 
 
 class StorageStatus(_Status):

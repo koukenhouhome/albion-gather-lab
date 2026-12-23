@@ -41,6 +41,12 @@ its holder did not give it back (revoked, paused by human input, expired), with 
 at that moment or the one the revoking caller names, so a status page can say why input stopped.
 `audit_problem` says whether the audit log can take records now, for the same page.
 
+Focusing the game (Issue #39): `focus_game` brings the game window to the foreground for the lease
+holder. It sends no input events, but it changes where the user's keys go, so it takes the same
+checks as an action (audit, stop, monitor, lease) and writes a `focus` record naming the method.
+It tries `SetForegroundWindow`, then once `AttachThreadInput` (see `WindowFocus`), and judges each
+by the foreground window afterwards; every action still checks the foreground itself.
+
 Clearing the emergency stop: no public method does it. Only a key-down of the stop key that the
 monitor saw without the injected flag clears it (decision 2). Python cannot hide attributes; the
 boundary that holds is that Claude reaches this library only through the workbench tools (#7),
@@ -97,6 +103,7 @@ from agl_io.input.rate import HardRateCap, TokenBucket
 from agl_io.input.system import (
     AuditSink,
     Clock,
+    FocusMethod,
     FrameLookup,
     InputMonitor,
     InputSystem,
@@ -106,6 +113,7 @@ from agl_io.input.system import (
     RawKey,
     RawMove,
     RawWheel,
+    WindowFocus,
 )
 from agl_io.window import ALBION_EXE, GameWindow, WindowSystem, describe_window, probe_game
 
@@ -113,6 +121,7 @@ _S: Final = 1_000_000_000
 _WATCHDOG_INTERVAL_S: Final = 0.05
 _AFTER_FRAME_TIMEOUT_S: Final = 0.2
 _POLL_NS: Final = 1_000_000
+_FOCUS_POLL_NS: Final = 10_000_000
 
 
 class Reason(StrEnum):
@@ -151,6 +160,8 @@ class Reason(StrEnum):
     INJECTED_HOTKEY = "injected_hotkey"
     INTERRUPTED = "interrupted"
     AUDIT_UNAVAILABLE = "audit_unavailable"
+    FOCUS_FAILED = "focus_failed"
+    FOCUS_UNAVAILABLE = "focus_unavailable"
     # Given by a caller's own monitor when it revokes the lease (the workbench guard, Issue #56).
     ENGAGED = "engaged"
     GUARD_ERROR = "guard_error"
@@ -182,6 +193,25 @@ class ExecutionResult:
     before: FrameRef | None
     after: FrameRef | None
     steps_done: int
+
+    @property
+    def ok(self) -> bool:
+        return self.outcome is AuditOutcome.EXECUTED
+
+
+@dataclass(frozen=True, slots=True)
+class FocusResult:
+    """What `focus_game` did (Issue #39)."""
+
+    outcome: AuditOutcome
+    """EXECUTED (the game is in the foreground), REJECTED (nothing tried), FAILED (tried, Windows
+    kept another window in front) or ABORTED (the lease or the stop ended it part-way)."""
+    reason: Reason | None
+    detail: str
+    method: FocusMethod | None
+    """The way that brought the game to the foreground; None if it already was, or on failure."""
+    tried: tuple[FocusMethod, ...]
+    """The ways tried, in order."""
 
     @property
     def ok(self) -> bool:
@@ -278,8 +308,10 @@ class InputController:
         clock: Clock | None = None,
         config: SafetyConfig | None = None,
         exe_name: str = ALBION_EXE,
+        focus: WindowFocus | None = None,
     ) -> None:
         self._system = system
+        self._focus = focus
         self._windows = windows
         self._frames = frames
         self._monitor = monitor
@@ -547,6 +579,118 @@ class InputController:
         finally:
             self._exec_lock.release()
 
+    def focus_game(self, lease: Lease) -> FocusResult:
+        """Bring the game window to the foreground for the lease holder (Issue #39).
+
+        Never raises for a refusal or a failure: the result says why. Like `execute`, it raises
+        `OSError` only if its audit record cannot be written after the check passed.
+        """
+        actor = Actor(lease.holder.value)
+        try:
+            with self._lock:
+                self._check_audit()
+        except OSError as error:  # refuse without a record: it could not be read back
+            return FocusResult(
+                AuditOutcome.REJECTED, Reason.AUDIT_UNAVAILABLE, str(error), None, ()
+            )
+        if not self._exec_lock.acquire(blocking=False):
+            return self._focus_done(actor, AuditOutcome.REJECTED, Reason.BUSY, "an action runs")
+        tried: list[FocusMethod] = []
+        notes: list[str] = []
+        try:
+            with self._lock:
+                self._drain()
+                self._tick(self._clock.now_ns())
+                self._check_lease(lease)
+                window = self._game_window()
+                if window is None:
+                    raise _Refusal(Reason.GAME_NOT_FOUND, f"no {self._exe_name} window")
+                if window.minimized or window.geometry is None:
+                    raise _Refusal(Reason.GAME_MINIMIZED, "the game window is minimized")
+                if window.foreground:
+                    return self._focus_done(
+                        actor, AuditOutcome.EXECUTED, None, "already in the foreground"
+                    )
+                if self._focus is None:
+                    raise _Refusal(Reason.FOCUS_UNAVAILABLE, "no way to focus windows was given")
+                focus = self._focus
+            for method in FocusMethod:
+                tried.append(method)
+                said = self._call_focus(focus, method, window.hwnd)
+                arrived = self._wait_foreground(window.hwnd, lease)
+                settle = self._config.focus_settle_s
+                notes.append(
+                    f"{method}: Windows said {said}, "
+                    + (
+                        "in the foreground"
+                        if arrived
+                        else f"not in the foreground after {settle:g} s"
+                    )
+                )
+                if arrived:
+                    return self._focus_done(
+                        actor,
+                        AuditOutcome.EXECUTED,
+                        None,
+                        f"method={method}; " + "; ".join(notes),
+                        method,
+                        tuple(tried),
+                    )
+            return self._focus_done(
+                actor,
+                AuditOutcome.FAILED,
+                Reason.FOCUS_FAILED,
+                "; ".join(notes),
+                None,
+                tuple(tried),
+            )
+        except _Refusal as refusal:
+            outcome = AuditOutcome.ABORTED if tried else AuditOutcome.REJECTED
+            detail = "; ".join([*notes, refusal.detail]) if refusal.detail else "; ".join(notes)
+            return self._focus_done(actor, outcome, refusal.reason, detail, None, tuple(tried))
+        finally:
+            self._exec_lock.release()
+
+    @staticmethod
+    def _call_focus(focus: WindowFocus, method: FocusMethod, hwnd: int) -> bool | str:
+        """Call one way of focusing; an exception is reported, not raised (the check decides)."""
+        try:
+            match method:
+                case FocusMethod.SET_FOREGROUND_WINDOW:
+                    return focus.set_foreground(hwnd)
+                case FocusMethod.ATTACH_THREAD_INPUT:
+                    return focus.attach_and_set_foreground(hwnd)
+        except Exception as exc:
+            return f"{type(exc).__name__}: {exc}"
+
+    def _wait_foreground(self, hwnd: int, lease: Lease) -> bool:
+        """Wait up to `focus_settle_s` for `hwnd` to be the foreground window, checking the lease
+        and the stop meanwhile (`_Refusal` if they end)."""
+        deadline = self._clock.now_ns() + round(self._config.focus_settle_s * _S)
+        while True:
+            with self._lock:
+                self._drain()
+                now = self._clock.now_ns()
+                self._tick(now)
+                self._check_lease(lease)
+                if self._windows.foreground_window() == hwnd:
+                    return True
+            if now >= deadline:
+                return False
+            self._clock.sleep_until(min(deadline, now + _FOCUS_POLL_NS), self._wake)
+
+    def _focus_done(
+        self,
+        actor: Actor,
+        outcome: AuditOutcome,
+        reason: Reason | None,
+        detail: str,
+        method: FocusMethod | None = None,
+        tried: tuple[FocusMethod, ...] = (),
+    ) -> FocusResult:
+        self._audit(AuditKind.FOCUS, outcome, actor, reason=reason, detail=detail)
+        return FocusResult(outcome, reason, detail, method, tried)
+
     def _run(
         self,
         intent: ActionIntent,
@@ -634,6 +778,12 @@ class InputController:
 
     def _check_running(self, intent: ActionIntent, lease: Lease) -> None:
         """The checks that can change while an action runs."""
+        self._check_lease(lease)
+        if lease.holder is not intent.issuer:
+            raise _Refusal(Reason.ISSUER_MISMATCH, f"lease of {lease.holder}")
+
+    def _check_lease(self, lease: Lease) -> None:
+        """Open, not stopped, monitor running, and `lease` is the lease held now."""
         if self._closed:
             raise _Refusal(Reason.CLOSED)
         if self._stopped:
@@ -645,8 +795,6 @@ class InputController:
             if revoked is not None and revoked[0] == lease:
                 raise _Refusal(revoked[1], f"the lease was revoked: {revoked[2]}")
             raise _Refusal(Reason.NO_LEASE, "the lease was revoked, released or expired")
-        if lease.holder is not intent.issuer:
-            raise _Refusal(Reason.ISSUER_MISMATCH, f"lease of {lease.holder}")
 
     def _preflight(self, intent: ActionIntent, lease: Lease, ops: list[Op], now: int) -> None:
         self._check_running(intent, lease)

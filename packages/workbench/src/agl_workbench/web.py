@@ -60,6 +60,7 @@ from agl_workbench.security import BearerToken, LocalOnly
 from agl_workbench.service import Workbench
 from agl_workbench.status import (
     CaptureStatus,
+    FocusStatus,
     GameStatus,
     InputStatus,
     LeaseEndStatus,
@@ -155,6 +156,13 @@ class Strip:
     capture: str
     path: str
     recording: str
+    focus: str = "还没切过"
+    focus_failed: bool = False
+    """The last attempt to bring the game to the front failed: the user has to click it."""
+
+
+FOCUS_SHOWN_S: Final = 600
+"""How long the strip shows the last focus attempt (Issue #39)."""
 
 
 def strip(status: WorkbenchStatus, path: str) -> Strip:
@@ -179,6 +187,7 @@ def strip(status: WorkbenchStatus, path: str) -> Strip:
     recording = (
         "没有在录" if active is None else f"正在录 {active.target}，{active.frames_written} 帧"
     )
+    focus, focus_failed = _focus_text(control.last_focus)
     return Strip(
         stopped=control.emergency_stopped or not control.monitor_alive,
         stop=stop,
@@ -186,7 +195,27 @@ def strip(status: WorkbenchStatus, path: str) -> Strip:
         capture=capture,
         path=path,
         recording=recording,
+        focus=focus,
+        focus_failed=focus_failed,
     )
+
+
+def _focus_text(last: FocusStatus | None) -> tuple[str, bool]:
+    """The strip's focus item, and whether it asks the user to click the game (Issue #39)."""
+    if last is None or last.ago_s > FOCUS_SHOWN_S:
+        return "还没切过" if last is None else "最近没有切换", False
+    ago = f"{last.ago_s:.0f} 秒前"
+    if last.outcome == "executed":
+        how = {
+            "set_foreground_window": "SetForegroundWindow",
+            "attach_thread_input": "AttachThreadInput",
+        }.get(last.method or "", "已在前台")
+        return f"{ago}切到游戏（{how}）", False
+    if last.reason == "focus_failed":
+        return f"{ago}切不过去，请点一下游戏窗口", True
+    if last.reason == "game_minimized":
+        return f"{ago}游戏最小化了，请还原窗口", True
+    return f"{ago}没有切（{last.reason}）", False
 
 
 @dataclass(frozen=True, slots=True)
