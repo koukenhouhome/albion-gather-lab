@@ -152,6 +152,7 @@ RECORDS: list[Record] = [
         before=FRAME,
         reason="rate_limited",
         detail="needs 3 tokens, 1 left",
+        pid=4242,
     ),
     SNAPSHOT,
     DecisionRecord(
@@ -291,10 +292,10 @@ def with_version(record: Record, version: int) -> str:
 
 
 @pytest.mark.parametrize("record", SINCE_3, ids=lambda r: f"{r.record_type}")
-@pytest.mark.parametrize("version", [3, 4, 5])
+@pytest.mark.parametrize("version", [3, 4, 5, 6])
 def test_record_types_unchanged_since_3_read_older_versions(record: Record, version: int) -> None:
-    """Versions 4 to 6 only added record types (#44, #87) and an audit kind and outcome (#39):
-    older audit logs stay readable."""
+    """Versions 4 to 7 only added record types (#44, #87), an audit kind and outcome (#39) and
+    the optional audit `pid` (#29): older audit logs stay readable."""
     assert load_record(with_version(record, version)).schema_version == version
 
 
@@ -316,3 +317,14 @@ def test_node_observations_read_only_version_5_on(record: Record, version: int) 
 
 def test_every_record_type_is_in_one_version_group() -> None:
     assert len(SINCE_3) + len(SINCE_4) + len(SINCE_5) == len(RECORDS)
+
+
+def test_audit_records_without_a_pid_still_read() -> None:
+    """Audit logs written before version 7 have no `pid` (Issue #29)."""
+    audit = next(r for r in RECORDS if r.record_type == "input_audit")
+    line = with_version(audit, 6).replace(',"pid":4242', "")
+
+    restored = load_record(line)
+
+    assert isinstance(restored, InputAudit)
+    assert restored.pid is None

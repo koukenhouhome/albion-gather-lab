@@ -30,6 +30,15 @@
 - 评测命令 `uv run --group detect python -m agl_agent.node_done`：默认评测独立测试集 `node_done_holdout_v1`（2026-12-24 评测一次：23/24 = 95.8%，达到完成条件 3；唯一的错误是两个节点挨着时漏判，见数据卡），对测试集拒绝参数覆盖；`--dataset node_done_tune_v1` 评测调整集。状态树和检测结果缓存在 `AGL_DATA_ROOT/cache/node_done/`。片段集的布局、标注规则、判对规则和调参结果见 `docs/datasets/node_done.md`。
 - 真实数据回归测试 `test_node_done_real.py` 读调整集和缓存，没有本机数据时跳过。
 
+## 过渡看门狗（#66，v0.2 完成条件 2）
+
+`agl_agent.watchdog` 的 `TransitionWatchdog` 计算画面停在过渡里多久。以下情况都算过渡：任何一层判成“未知”、客户端层是 `loading`、窗口层没有画面、没有新帧。
+
+- 连续超过 15 秒（`DEFAULT_TIMEOUT_S`，参数可调）就返回一次超时。默认值依据 `recordings/i46/s6-06` 的实测：自己恢复的重连判“未知” 6.3 秒，黑屏卡住 20.3 秒（`docs/game/client.md`）。
+- 超时能生成决策方为 `agent` 的 `hand_back` 决策记录。触发一次后，要等画面在新的一帧上恢复成确定状态才会再次触发。
+- 时间由调用方传入（单调时钟）：每个新快照调用 `observe`，每轮调用 `check`。接进主循环、写决策日志归 #89。
+- `test_watchdog_real.py` 用 `s6-06` 回放，本机没有录像时跳过。
+
 ## `detect` 依赖组（#54，ADR 0009）
 
 Ultralytics（AGPL-3.0，精确固定版本，Dependabot 忽略）和 torch cu132 只在可选依赖组 `detect` 里，CI 和 `uv sync` 不装（`uv sync` 还会把它卸掉，再用 `--group detect` 时重新安装）。只有 `agl_agent.baseline_eval.runner` 在运行时导入 Ultralytics（`agl_agent.nodes.ultralytics_detector` 通过它拿模型）。

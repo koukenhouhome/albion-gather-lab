@@ -13,7 +13,7 @@ from agl_contracts._model import ContractModel, Identifier, NonNegativeInt
 from agl_contracts.clock import Timestamp
 from agl_contracts.coords import ClientGeometry, ClientPoint, CoordinateSpace
 
-SCHEMA_VERSION: Final = 6
+SCHEMA_VERSION: Final = 7
 """Bump when a record changes incompatibly; readers reject versions they do not know.
 
 Writers always write the newest version. A record type whose shape did not change in a bump still
@@ -25,16 +25,17 @@ input actions, timed sequences and the input audit record; 4 (Issue #44) the sta
 the decision record (`agl_contracts.state`); frames, events, intents and audit records are
 unchanged and still read version 3; 5 (Issue #87) the node observations record
 (`agl_contracts.nodes`); 6 (Issue #39) the audit kind `focus` and the outcome `failed` (bringing
-the game window to the foreground). No record type changed shape in 5 or 6, so each still reads
-every version since it was added."""
+the game window to the foreground); 7 (Issue #29) the input audit record names the process that
+wrote it (`pid`, optional so older audit logs still read). No record type changed shape
+incompatibly in 5 to 7, so each still reads every version since it was added."""
 
-type CompatibleVersion = Literal[3, 4, 5, 6]
+type CompatibleVersion = Literal[3, 4, 5, 6, 7]
 """The versions a record type unchanged since version 3 reads."""
 
-type CompatibleVersionSince4 = Literal[4, 5, 6]
+type CompatibleVersionSince4 = Literal[4, 5, 6, 7]
 """The versions a record type unchanged since version 4 reads."""
 
-type CompatibleVersionSince5 = Literal[5, 6]
+type CompatibleVersionSince5 = Literal[5, 6, 7]
 """The versions a record type unchanged since version 5 reads."""
 
 
@@ -376,3 +377,8 @@ class InputAudit(ContractModel):
     """Machine-readable cause of a rejection, abort, denial or release, e.g. "rate_limited"."""
     detail: str = ""
     """Human-readable explanation."""
+    pid: Annotated[int, Field(ge=1)] | None = None
+    """The process whose input controller wrote the record (Issue #29); absent before version 7.
+
+    One controller per machine at a time (ADR 0013), so with `actor` and the intent's issuer it
+    says which program and which party caused the record."""

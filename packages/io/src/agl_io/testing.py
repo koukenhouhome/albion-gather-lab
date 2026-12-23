@@ -31,7 +31,17 @@ from agl_io.capture import Frame, FrameSourceBase, Pixels
 from agl_io.input.audit import MemoryAudit
 from agl_io.input.config import SafetyConfig
 from agl_io.input.controller import ExecutionResult, InputController, Lease
-from agl_io.input.system import FocusMethod, InputListener, InputSendError, RawInput, RawMove
+from agl_io.input.system import (
+    FocusMethod,
+    InputListener,
+    InputOwnedError,
+    InputOwner,
+    InputSendError,
+    RawButton,
+    RawInput,
+    RawKey,
+    RawMove,
+)
 from agl_io.window import ALBION_EXE, Monitor, Rect
 
 
@@ -254,6 +264,8 @@ class FakeInput:
     clock: FakeClock | None = None
     sent_ns: list[int] = field(default_factory=list[int])
     """When each batch was sent, if a clock is linked."""
+    down: list[RawKey | RawButton] = field(default_factory=list[RawKey | RawButton])
+    """What `pressed` reports as down (keys left down by a process that died, Issue #29)."""
 
     @property
     def events(self) -> list[RawInput]:
@@ -272,6 +284,9 @@ class FakeInput:
                 self.cursor = event.to.offset(*self.cursor_drift)
         if self.monitor is not None and self.monitor.echo and self.monitor.listener is not None:
             self.monitor.listener.own_input()
+
+    def pressed(self) -> tuple[RawKey | RawButton, ...]:
+        return tuple(self.down)
 
     def cursor_position(self) -> ScreenPoint:
         if self._stale_reads > 0 and self._old_cursor is not None:
@@ -334,10 +349,46 @@ GEOMETRY = ClientGeometry(origin=ScreenPoint(x=-1920, y=696), width=1920, height
 CLIENT = Rect(-1920, 696, 0, 1776)
 
 
+@dataclass
+class FakeMachine:
+    """The machine-wide input ownership several `FakeOwnership`s share, as processes would."""
+
+    owner: InputOwner | None = None
+    """Who holds the named mutex; None when it is free."""
+    marker: InputOwner | None = None
+    """What the marker file names; left behind when its owner dies."""
+
+
+@dataclass
+class FakeOwnership:
+    """One process's `InputOwnership` on a `FakeMachine` (Issue #29)."""
+
+    machine: FakeMachine
+    me: InputOwner
+
+    def acquire(self) -> InputOwner | None:
+        if self.machine.owner is not None:
+            raise InputOwnedError(self.machine.marker)
+        crashed = self.machine.marker
+        self.machine.owner = self.machine.marker = self.me
+        return crashed
+
+    def release(self) -> None:
+        if self.machine.owner == self.me:
+            self.machine.owner = self.machine.marker = None
+
+    def die(self) -> None:
+        """The process is killed: Windows frees the mutex, the marker stays."""
+        if self.machine.owner == self.me:
+            self.machine.owner = None
+
+
 class InputRig:
     """An `InputController` wired to fakes, with builders for frames, intents and leases."""
 
-    def __init__(self, config: SafetyConfig | None = None) -> None:
+    def __init__(
+        self, config: SafetyConfig | None = None, ownership: FakeOwnership | None = None
+    ) -> None:
         self.clock = FakeClock()
         self.monitor = FakeMonitor()
         self.input = FakeInput(monitor=self.monitor, clock=self.clock)
@@ -358,6 +409,7 @@ class InputRig:
             clock=self.clock,
             config=config,
             focus=self.focus,
+            ownership=ownership,
         )
         self._frame_ids = itertools.count(1)
         self._intent_ids = itertools.count(1)
