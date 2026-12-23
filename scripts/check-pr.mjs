@@ -5,10 +5,15 @@
 //                                      numbering + acceptance code blocks that read a
 //                                      $env:AGL_* variable they do not set
 //
+// A docs-only PR (Issue #95, scripts/change-scope.mjs) may instead use the light body: 关联 Issue,
+// 改动说明 and one “## 验证（轻量通道）” section that gives the verify:docs result and the
+// cross-reference check. The light body is accepted only when PR_SCOPE is `docs`; CI sets it from
+// change-scope.mjs, so a PR that changes code cannot use it.
+//
 // Whether the acceptance boxes are ticked is not checked: acceptance is the owner's own step, and
 // GitHub's PR list already shows the task progress (Wakarito ADR 0031, adopted by ADR 0003).
 //
-// The title and body come from the PR_TITLE and PR_BODY environment variables. The workflow
+// The title, body and scope come from the PR_TITLE, PR_BODY and PR_SCOPE environment variables. The workflow
 // passes them through `env:` rather than inline `${{ }}` expressions, so PR text can never be
 // executed as shell code (script injection).
 import { pathToFileURL } from 'node:url';
@@ -33,6 +38,11 @@ export const SUBSECTIONS = {
   [SECTIONS.evidence]: ['自动检查', 'AI 审查', '前后对比', '验收标准对照'],
   [SECTIONS.risks]: ['未验证', '后续'],
 };
+
+/** The one section that replaces 验证与证据, 用户验收 and 风险与后续 on the light track. */
+export const LIGHT_SECTION = '验证（轻量通道）';
+/** What the light section must report (Issue #95, 做法 4). */
+const LIGHT_MENTIONS = ['verify:docs', '交叉引用'];
 
 const REQUIRED = [SECTIONS.issue, SECTIONS.change, SECTIONS.evidence];
 const OPTIONAL = [SECTIONS.acceptance, SECTIONS.risks];
@@ -90,10 +100,11 @@ function splitByHeading(text, pattern) {
 }
 
 /**
- * @param {{ title: string, body: string }} pr
+ * @param {{ title: string, body: string, scope?: string }} pr scope is change-scope.mjs's verdict;
+ *   anything but `docs` (including none) means the full track
  * @returns {string[]} problems; empty when the PR is well-formed
  */
-export function checkFormat({ title, body }) {
+export function checkFormat({ title, body, scope = 'full' }) {
   const problems = [];
   if (!TITLE_PATTERN.test(title.trim())) {
     problems.push(
@@ -101,6 +112,15 @@ export function checkFormat({ title, body }) {
     );
   }
   const sections = parseSections(body);
+  if (sections.has(LIGHT_SECTION)) {
+    if (scope !== 'docs') {
+      problems.push(
+        `“## ${LIGHT_SECTION}”只用于只改文档的 PR；scripts/change-scope.mjs 判定这个 PR 为 full，请按完整模板写`,
+      );
+      return problems;
+    }
+    return [...problems, ...checkLight(sections)];
+  }
   for (const name of [...REQUIRED, ...OPTIONAL]) {
     if (!sections.has(name)) problems.push(`缺少小节“## ${name}”`);
   }
@@ -136,6 +156,36 @@ export function checkFormat({ title, body }) {
   const numbering = checkNumbering(acceptance);
   if (numbering) problems.push(numbering);
   problems.push(...checkEnvReads(acceptance));
+  return problems;
+}
+
+/**
+ * The light body of a docs-only PR: 关联 Issue, 改动说明 and the light section are required; the
+ * full track's other sections are not.
+ * @param {Map<string, string>} sections
+ * @returns {string[]}
+ */
+function checkLight(sections) {
+  const problems = [];
+  for (const name of [SECTIONS.issue, SECTIONS.change, LIGHT_SECTION]) {
+    const content = sections.get(name);
+    if (content === undefined) problems.push(`缺少小节“## ${name}”`);
+    else if (!content || content.startsWith('无')) {
+      problems.push(`必填小节“${name}”不能为空或写“无”`);
+    }
+  }
+  const issue = sections.get(SECTIONS.issue);
+  if (issue && !CLOSING_KEYWORD.test(issue)) {
+    problems.push(`“${SECTIONS.issue}”需要写成 Closes #编号`);
+  }
+  const light = sections.get(LIGHT_SECTION);
+  if (light) {
+    for (const mention of LIGHT_MENTIONS) {
+      if (!light.includes(mention)) {
+        problems.push(`“${LIGHT_SECTION}”要写出 ${mention} 的结果（docs/WORKFLOW.md 第 3 节）`);
+      }
+    }
+  }
   return problems;
 }
 
@@ -256,8 +306,9 @@ function main() {
   const mode = process.argv[2];
   const title = process.env['PR_TITLE'] ?? '';
   const body = process.env['PR_BODY'] ?? '';
+  const scope = process.env['PR_SCOPE'] ?? 'full';
   if (mode === 'format') {
-    const problems = checkFormat({ title, body });
+    const problems = checkFormat({ title, body, scope });
     for (const problem of problems) console.log(`::error::${escapeCommandData(problem)}`);
     if (problems.length === 0) console.log('PR 标题和正文格式正确');
     process.exitCode = problems.length === 0 ? 0 : 1;

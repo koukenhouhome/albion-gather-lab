@@ -15,19 +15,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Issue #95: decides whether the PR changes only documentation, with the same rule /pr uses
+  # locally (scripts/change-scope.mjs). Not a required check; the jobs below read its output so
+  # that a failure here makes them take the full track rather than be skipped (a skipped required
+  # check counts as passed).
+  changes:
+    name: 改动范围（只改文档时跳过 Python 检查）
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: scope
+        run: |
+          scope=$(node scripts/change-scope.mjs "$BASE_SHA" "$HEAD_SHA")
+          echo "Scope: $scope"
+          if [ "$scope" = docs ]; then docs_only=true; else docs_only=false; fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
   pr-format:
     name: PR 标题与正文格式
+    needs: changes
     # Dependabot PRs have no issue and do not follow the template (docs/WORKFLOW.md, 例外).
-    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    # !cancelled(): runs even when `changes` failed, then with an empty scope, i.e. the full rules.
+    if: ${{ !cancelled() && github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
       # A body edited after the last push is checked on the next push; /pr checks it locally first.
+      # PR_SCOPE=docs lets a docs-only PR use the light body (Issue #95).
       - run: node scripts/check-pr.mjs format
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
+          PR_SCOPE: ${{ needs.changes.outputs.docs_only == 'true' && 'docs' || 'full' }}
 
   checks:
     name: 格式、脚本单元测试
@@ -45,6 +73,11 @@ jobs:
 
   python:
     name: Python 检查（ruff、pyright、import-linter、pytest）
+    needs: changes
+    # Skipped only when `changes` says docs only (Issue #95); a skipped job counts as passed for the
+    # required check. If `changes` fails its output is empty, so this still runs (fail safe).
+    # Not paths-ignore on the workflow: that would leave the required check missing, not skipped.
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     # Windows, the only platform the project runs on (Issue #3): later dependencies such as dxcam
     # and windows-capture ship Windows wheels only.
     runs-on: windows-latest
