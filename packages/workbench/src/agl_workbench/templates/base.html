@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="htmx-config"
+      content='{"includeIndicatorStyles": false, "allowEval": false, "timeout": 3000, "responseHandling": [{"code": "204", "swap": false}, {"code": "[23]..", "swap": true}, {"code": "40[39]|41[3]|422", "swap": true, "error": false}, {"code": "...", "swap": false, "error": true}]}'
+    />
+    <title>{% block title %}工作台{% endblock %}</title>
+    <link rel="stylesheet" href="/static/workbench.css" />
+    <script src="/static/htmx-2.0.11.min.js" defer></script>
+    <script src="/static/workbench.js" defer></script>
+  </head>
+  <body hx-headers='{"X-AGL-CSRF": "{{ page_token }}"}'>
+    <header class="top">
+      <nav aria-label="页面">
+        <span class="brand">工作台</span>
+        <ul>
+          {% for item in nav %}
+          <li>
+            <a
+              href="{{ item.path }}"
+              aria-current="{{ 'page' if item.path == current else 'false' }}"
+              >{{ item.label }}</a
+            >
+          </li>
+          {% endfor %}
+        </ul>
+      </nav>
+      <div class="strip" role="region" aria-label="安全条">
+        <div
+          id="strip"
+          class="poll"
+          hx-get="/status/strip"
+          hx-trigger="every 1s"
+          hx-sync="this:drop"
+        >
+          {% include "strip.html" %}
+        </div>
+        <form method="post" action="/emergency-stop" hx-post="/emergency-stop" hx-target="#strip">
+          <button type="submit" class="stop-button">紧急停止</button>
+        </form>
+      </div>
+    </header>
+    <p id="offline" role="alert" hidden>连不上工作台，页面上是断开之前的状态。</p>
+    <main class="{% block main_class %}{% endblock %}">{% block content %}{% endblock %}</main>
+  </body>
+</html>

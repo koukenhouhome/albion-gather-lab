@@ -1,6 +1,8 @@
 """The status snapshot that `get_status` returns and the status page shows (Issue #7, decision 11).
 
-One model for both, so Claude and the user never see different answers.
+One model for both, so Claude and the user never see different answers. The diagnosis fields of
+Issue #77 (how the last lease ended, whether the audit log can be written, the frames' disk use)
+are here for the same reason.
 """
 
 from typing import Literal
@@ -38,6 +40,21 @@ class CaptureStatus(_Status):
     last_error: str | None
 
 
+class LeaseEndStatus(_Status):
+    """How the last lease ended without its holder giving it back (Issue #77)."""
+
+    holder: Issuer
+    outcome: str
+    """`revoked`, `paused` (human input) or `expired`."""
+    reason: str
+    """E.g. `engaged`, `guard_blind`, `human_input`, `emergency_stop`, `lease_expired`."""
+    actor: str
+    detail: str
+    ago_s: float
+    frame_id: int | None
+    """The frame the guard judged, else the newest frame at that moment."""
+
+
 class InputStatus(_Status):
     emergency_stopped: bool
     clear_stop_with: Literal["physical Pause key, pressed by the user"] = (
@@ -50,6 +67,26 @@ class InputStatus(_Status):
     monitor_alive: bool
     """Whether the keyboard and mouse hooks run; without them the Pause key goes unseen."""
     since_human_input_s: float | None
+    last_lease_end: LeaseEndStatus | None
+    """None while no lease of this run has been taken away."""
+    audit_problem: str | None
+    """Why the input audit log cannot be written; None when it can. While set, no lease and no
+    input until the log is repaired and the workbench restarted (Issue #50)."""
+
+
+class StorageStatus(_Status):
+    """Disk use of the frames decisions cite (Issue #55) and the room left (Issue #77)."""
+
+    frames_dir: str
+    frames_measured_ago_s: float | None
+    """When `frames_bytes` was measured; None before the first measurement has finished."""
+    frames_bytes: int | None
+    """Everything under the frames root; measured at most once a minute, off the request path.
+    None before the first measurement or when the root cannot be read."""
+    frames_limit_bytes: int
+    """Above this, old runs are deleted when the workbench starts."""
+    disk_free_bytes: int | None
+    """Free space on the drive of the frames root; None if it cannot be read."""
 
 
 class ServiceStatus(_Status):
@@ -92,4 +129,5 @@ class WorkbenchStatus(_Status):
     capture: CaptureStatus
     input: InputStatus
     recording: RecordingStatus
+    storage: StorageStatus
     service: ServiceStatus

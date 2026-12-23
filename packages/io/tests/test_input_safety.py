@@ -439,6 +439,7 @@ def test_emergency_stop_tool_trips_but_nothing_public_clears_it(rig: InputRig) -
     public = {name for name in dir(InputController) if not name.startswith("_")}
     assert public == {
         "acquire_lease",
+        "audit_problem",  # Issue #77: read only
         "close",
         "emergency_stop",
         "execute",
@@ -454,6 +455,7 @@ def test_emergency_stop_tool_trips_but_nothing_public_clears_it(rig: InputRig) -
     rig.controller.emergency_stop(Actor.CLAUDE, "again")
     rig.controller.revoke_lease(Actor.CLAUDE)
     rig.controller.poll()
+    rig.controller.audit_problem()
     with pytest.raises(LeaseDeniedError):
         rig.lease()
     assert rig.controller.status().emergency_stopped
@@ -767,3 +769,82 @@ def test_injected_stop_key_is_not_attributed_to_the_user(rig: InputRig) -> None:
 
     tripped = rig.audits(AuditKind.EMERGENCY_STOP)[-1]
     assert (tripped.outcome, tripped.actor) == (AuditOutcome.TRIPPED, Actor.SYSTEM)
+
+
+# --- how the last lease ended, for the status page (Issue #77) ----------------------------------
+
+
+def test_a_lease_given_back_leaves_no_lease_end(rig: InputRig) -> None:
+    rig.controller.release_lease(rig.lease())
+
+    assert rig.controller.status().last_lease_end is None
+
+
+def test_human_input_is_noted_as_the_lease_end_with_the_newest_frame(rig: InputRig) -> None:
+    rig.lease()
+    newest = rig.frame()
+    rig.clock.advance(1)
+
+    rig.monitor.human(keyboard=True, injected=False)
+    rig.clock.advance(2)
+    status = rig.controller.status()
+
+    end = status.last_lease_end
+    assert end is not None
+    assert (end.holder, end.outcome, end.reason, end.actor) == (
+        Issuer.CLAUDE,
+        AuditOutcome.PAUSED,
+        Reason.HUMAN_INPUT,
+        Actor.USER,
+    )
+    assert end.frame_id == newest.frame_id
+    assert status.since_lease_end_s == pytest.approx(2)
+
+
+def test_a_revoking_caller_names_the_frame_it_judged(rig: InputRig) -> None:
+    judged = rig.frame()
+    rig.frame()  # newer, but not the one the guard saw
+    lease = rig.lease()
+
+    assert rig.controller.revoke_lease(
+        Actor.SYSTEM, "target plate", reason=Reason.ENGAGED, lease=lease, frame=judged
+    )
+
+    end = rig.controller.status().last_lease_end
+    assert end is not None
+    assert (end.outcome, end.reason, end.detail, end.frame_id) == (
+        AuditOutcome.REVOKED,
+        Reason.ENGAGED,
+        "target plate",
+        judged.frame_id,
+    )
+
+
+def test_the_stop_and_expiry_are_noted_too(rig: InputRig) -> None:
+    rig.lease()
+    rig.controller.emergency_stop(Actor.CLAUDE, "test")
+    end = rig.controller.status().last_lease_end
+    assert end is not None
+    assert (end.reason, end.actor) == (Reason.EMERGENCY_STOP, Actor.CLAUDE)
+
+    rig.monitor.press_hotkey()
+    rig.clock.advance(3)
+    rig.lease()
+    rig.clock.advance(31)
+    end = rig.controller.status().last_lease_end
+    assert end is not None
+    assert (end.outcome, end.reason) == (AuditOutcome.EXPIRED, Reason.LEASE_EXPIRED)
+
+
+def test_audit_problem_says_when_records_cannot_be_written(rig: InputRig) -> None:
+    assert rig.controller.audit_problem() is None
+    rig.audit.fail = True
+    assert "No space left" in (rig.controller.audit_problem() or "")
+    rig.audit.fail = False
+    assert rig.controller.audit_problem() is None  # nothing failed to be written yet
+
+    rig.lease()
+    rig.audit.fail = True
+    rig.controller.emergency_stop(Actor.CLAUDE, "a record that fails")
+    rig.audit.fail = False
+    assert "restarted" in (rig.controller.audit_problem() or "")

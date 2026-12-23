@@ -1,0 +1,24 @@
+{% set active = status.recording.active %} {% set last = status.recording.last %}
+<!-- prettier-ignore -->
+<div id="recording-state" class="recording-state{% if active %} recording-active{% endif %}"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if active %}
+  <p class="recording-now">
+    正在录 {{ active.target }}（{{ active.source }}/{{ active.segment }}）
+  </p>
+  <progress max="{{ active.max_duration_s }}" value="{{ active.elapsed_s }}"></progress>
+  <dl class="details">
+    <dt>已录</dt>
+    <dd>
+      {{ "%.0f" | format(active.elapsed_s) }} 秒 / 最长 {{ active.max_duration_s // 60 }} 分钟
+    </dd>
+    <dt>帧数</dt>
+    <dd>{{ active.frames_written }} 帧，丢 {{ active.frames_dropped }} 帧</dd>
+    <dt>帧率</dt>
+    <dd>{{ active.fps }} 帧/秒</dd>
+  </dl>
+  {% elif last %}
+  <p class="note">没有在录。上一段：{{ recording }}</p>
+  {% else %}
+  <p class="note">没有在录。</p>
+  {% endif %}
+</div>

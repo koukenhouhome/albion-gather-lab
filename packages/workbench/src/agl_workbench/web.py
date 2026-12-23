@@ -13,14 +13,21 @@ sites cannot read our page, so they cannot know it. The request must also carry 
 must be ours: `LocalOnly` lets requests without one through, for programs that are not browsers,
 and those use the MCP tools instead. The stop button keeps needing neither: stopping is always
 safe, and must work from a page whose token went stale.
+
+Every page extends `base.html` (Issue #77): one `<head>`, the top navigation (`NAV`) and the
+safety strip, a fragment of its own (`/status/strip`) polled every second, with the stop button
+next to it. So every page shows whether the stop is on and can trip it, and every page carries the
+page token for its writes. The strip reads the state path with `peek_state`, which judges each
+frame once however many pages ask; `get_status` does not run the tree, so the path is not in it.
 """
 
+import datetime
 import secrets
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal
+from typing import Any, Final, Literal
 from urllib.parse import parse_qsl
 
 from fastapi import FastAPI, Request, Response
@@ -34,7 +41,7 @@ from starlette.routing import Route
 
 from agl_contracts import Actor
 from agl_workbench.config import HOST, WorkbenchConfig
-from agl_workbench.live import LiveMonitor
+from agl_workbench.live import LiveMonitor, path_text
 from agl_workbench.mcp_tools import build_mcp
 from agl_workbench.recorder import (
     DEFAULT_FPS,
@@ -51,13 +58,30 @@ from agl_workbench.recorder import (
 )
 from agl_workbench.security import BearerToken, LocalOnly
 from agl_workbench.service import Workbench
-from agl_workbench.status import CaptureStatus, GameStatus, InputStatus, WorkbenchStatus
+from agl_workbench.status import (
+    CaptureStatus,
+    GameStatus,
+    InputStatus,
+    LeaseEndStatus,
+    WorkbenchStatus,
+)
 
 MCP_PATH: Final = "/mcp"
 TOKEN_HEADER: Final = "x-agl-csrf"
 """Where our page sends its synchronizer token with every write request."""
 _MAX_FORM_BYTES: Final = 4096
 _HERE: Final = Path(__file__).parent
+_GB: Final = 10**9
+
+
+@dataclass(frozen=True, slots=True)
+class NavItem:
+    path: str
+    label: str
+
+
+NAV: Final = (NavItem("/", "总览"), NavItem("/live", "实时检测"))
+"""The top navigation of every page; a new page adds its item here."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +144,119 @@ def _stop_lamp(control: InputStatus) -> Lamp:
     return Lamp("急停", "on", "没有急停，按 Pause 可以急停")
 
 
+@dataclass(frozen=True, slots=True)
+class Strip:
+    """The safety strip at the top of every page (Issue #77)."""
+
+    stopped: bool
+    """The stop is on, or the key monitor is down so the stop key goes unseen: the strip is red."""
+    stop: str
+    lease: str
+    capture: str
+    path: str
+    recording: str
+
+
+def strip(status: WorkbenchStatus, path: str) -> Strip:
+    control = status.input
+    if not control.monitor_alive:
+        stop = "按键监视没有运行，Pause 键无效"
+    elif control.emergency_stopped:
+        stop = "已急停，按 Pause 解除"
+    else:
+        stop = "没有急停"
+    if control.lease_holder is None:
+        lease = "没有人持有"
+    else:
+        lease = f"{control.lease_holder.value}，还剩 {control.lease_left_s or 0.0:.0f} 秒"
+    fps = status.capture.fps
+    capture = (
+        "没有在截屏"
+        if not status.capture.running
+        else ("刚开始" if fps is None else f"{fps:.1f} FPS")
+    )
+    active = status.recording.active
+    recording = (
+        "没有在录" if active is None else f"正在录 {active.target}，{active.frames_written} 帧"
+    )
+    return Strip(
+        stopped=control.emergency_stopped or not control.monitor_alive,
+        stop=stop,
+        lease=lease,
+        capture=capture,
+        path=path,
+        recording=recording,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Row:
+    """One line of the diagnosis on the status page (Issue #77)."""
+
+    name: str
+    text: str
+    alert: bool = False
+
+
+_REASONS: Final = {
+    "engaged": "目标名牌出现（被攻击或选中了目标）",
+    "guard_blind": "守卫看不到画面",
+    "guard_error": "守卫出错",
+    "human_input": "你动了键盘或鼠标",
+    "emergency_stop": "急停",
+    "lease_expired": "租约到期",
+    "monitor_down": "按键监视停止",
+}
+
+
+def diagnosis(status: WorkbenchStatus, wall: datetime.datetime, min_free_gb: float) -> list[Row]:
+    """Why Claude may have stopped: human input, the last lease taken away, disk, audit log."""
+    control = status.input
+    human = control.since_human_input_s
+    storage = status.storage
+    frames = storage.frames_bytes
+    free = storage.disk_free_bytes
+    return [
+        Row("人类输入", "这次运行还没有" if human is None else f"{human:.0f} 秒前"),
+        Row("上次收回租约", _lease_end_text(control.last_lease_end, wall)),
+        Row(
+            "画面存档",
+            (
+                "正在测量"
+                if storage.frames_measured_ago_s is None
+                else "读不出大小"
+                if frames is None
+                else f"{frames / _GB:.1f} GB"
+            )
+            + f" / 上限 {storage.frames_limit_bytes / _GB:.0f} GB（{storage.frames_dir}）",
+            alert=(storage.frames_measured_ago_s is not None and frames is None)
+            or (frames is not None and frames > storage.frames_limit_bytes),
+        ),
+        Row(
+            "剩余磁盘",
+            "读不出来" if free is None else f"{free / _GB:.1f} GB",
+            alert=free is None or free < min_free_gb * _GB,
+        ),
+        Row(
+            "审计日志",
+            "能写"
+            if control.audit_problem is None
+            else f"写不了，不能给租约，也不能发送输入：{control.audit_problem}",
+            alert=control.audit_problem is not None,
+        ),
+    ]
+
+
+def _lease_end_text(end: LeaseEndStatus | None, wall: datetime.datetime) -> str:
+    if end is None:
+        return "这次运行还没有"
+    clock = (wall - datetime.timedelta(seconds=end.ago_s)).strftime("%H:%M:%S")
+    frame = "没有画面" if end.frame_id is None else f"帧 #{end.frame_id}"
+    reason = _REASONS.get(end.reason, end.reason)
+    when = f"{clock}（{end.ago_s:.0f} 秒前）"
+    return f"{end.holder.value} 的租约：{reason}（{end.reason}），{when}，{frame}"
+
+
 def recording_text(status: WorkbenchStatus) -> str:
     """One line on the status page about the recording, running or last."""
     recording = status.recording
@@ -137,18 +274,30 @@ def recording_text(status: WorkbenchStatus) -> str:
     return "没有在录"
 
 
-def create_app(workbench: Workbench, config: WorkbenchConfig) -> LocalOnly:
+def create_app(
+    workbench: Workbench,
+    config: WorkbenchConfig,
+    *,
+    wall: Callable[[], datetime.datetime] = datetime.datetime.now,
+) -> LocalOnly:
     """The whole service as one ASGI app. Its lifespan starts and closes the workbench."""
-    app = create_routes(workbench, config)
+    app = create_routes(workbench, config, wall=wall)
     return LocalOnly(app, config.hosts, config.origins)
 
 
-def create_routes(workbench: Workbench, config: WorkbenchConfig) -> FastAPI:
-    """The app without the `Host` and `Origin` checks; separate so tests can list its routes."""
+def create_routes(
+    workbench: Workbench,
+    config: WorkbenchConfig,
+    *,
+    wall: Callable[[], datetime.datetime] = datetime.datetime.now,
+) -> FastAPI:
+    """The app without the `Host` and `Origin` checks; separate so tests can list its routes.
+
+    `wall` is the wall clock the page shows times on; tests fix it."""
     templates = Jinja2Templates(directory=_HERE / "templates")
     page_token = secrets.token_urlsafe(32)
     """The synchronizer token of this start; a page from an earlier start has a stale one."""
-    live = LiveMonitor(workbench)
+    live = LiveMonitor(workbench, wall=wall)
     mcp = build_mcp(workbench)
     # Stateless: a restarted workbench serves clients that connected to the previous one.
     mcp_app = mcp.streamable_http_app(
@@ -170,20 +319,44 @@ def create_routes(workbench: Workbench, config: WorkbenchConfig) -> FastAPI:
         finally:
             workbench.close()
 
+    def peek_path() -> str:
+        try:
+            return path_text(workbench.peek_state().result.path)
+        except Exception as error:  # the strip must keep showing the stop
+            return f"状态树出错：{type(error).__name__}"
+
+    def status_context(status: WorkbenchStatus) -> dict[str, Any]:
+        """What `status.html` shows: the lamps, details, diagnosis and the recording's state."""
+        return {
+            "status": status,
+            "lamps": lamps(status),
+            "diagnosis": diagnosis(status, wall(), DEFAULT_MIN_FREE_GB),
+            "recording": recording_text(status),
+        }
+
+    def shell(request: Request, status: WorkbenchStatus) -> dict[str, Any]:
+        """What `base.html` needs on every page."""
+        return {
+            "nav": NAV,
+            "current": request.url.path,
+            "page_token": page_token,
+            "strip": strip(status, peek_path()),
+        }
+
     def render(request: Request, template: str) -> HTMLResponse:
-        status = workbench.status()
-        context = {"status": status, "lamps": lamps(status), "recording": recording_text(status)}
-        return templates.TemplateResponse(request, template, context)
+        return templates.TemplateResponse(request, template, status_context(workbench.status()))
+
+    def render_strip(request: Request) -> HTMLResponse:
+        context = {"strip": strip(workbench.status(), peek_path())}
+        return templates.TemplateResponse(request, "strip.html", context)
 
     # Plain `def`: Win32 calls and locks block, so FastAPI runs these in its thread pool.
     def page(request: Request) -> Response:
         status = workbench.status()
         last = workbench.recorder.last_session()
         context = {
-            "status": status,
-            "lamps": lamps(status),
-            "recording": recording_text(status),
-            "page_token": page_token,
+            **shell(request, status),
+            **status_context(status),
             "targets": workbench.recorder.targets,
             "no_target": NO_TARGET,
             "source": DEFAULT_SOURCE if last is None else last[0],
@@ -257,16 +430,21 @@ def create_routes(workbench: Workbench, config: WorkbenchConfig) -> FastAPI:
         )
 
     def fragment(request: Request) -> Response:
-        return render(request, "status.html")
+        # The recording's state goes along out of band: it sits in the other column.
+        return render(request, "status_fragment.html")
+
+    def strip_fragment(request: Request) -> Response:
+        return render_strip(request)
 
     def stop(request: Request) -> Response:
-        workbench.emergency_stop(Actor.USER, "button on the status page")
+        workbench.emergency_stop(Actor.USER, "button on the safety strip")
         if request.headers.get("hx-request") == "true":
-            return render(request, "status.html")
+            return render_strip(request)
         return RedirectResponse("/", status_code=303)
 
     def live_page(request: Request) -> Response:
-        return templates.TemplateResponse(request, "live.html", {"view": live.view()})
+        context = {**shell(request, workbench.status()), "view": live.view()}
+        return templates.TemplateResponse(request, "live.html", context)
 
     def live_fragment(request: Request) -> Response:
         return templates.TemplateResponse(request, "live_state.html", {"view": live.view()})
@@ -282,6 +460,7 @@ def create_routes(workbench: Workbench, config: WorkbenchConfig) -> FastAPI:
     app = FastAPI(title="agl workbench", lifespan=lifespan, openapi_url=None)
     app.add_api_route("/", page, methods=["GET"], response_model=None)
     app.add_api_route("/status", fragment, methods=["GET"], response_model=None)
+    app.add_api_route("/status/strip", strip_fragment, methods=["GET"], response_model=None)
     app.add_api_route("/emergency-stop", stop, methods=["POST"], response_model=None)
     app.add_api_route("/recording/start", start_recording, methods=["POST"], response_model=None)
     app.add_api_route("/recording/stop", stop_recording, methods=["POST"], response_model=None)

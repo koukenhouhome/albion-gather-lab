@@ -36,6 +36,7 @@ REFUSED_WHILE_STOPPED = {"acquire_input"}
 ROUTES = {
     ("/", "GET"),
     ("/status", "GET"),
+    ("/status/strip", "GET"),  # the safety strip on every page (Issue #77): read only
     ("/live", "GET"),  # the live page (Issue #67): read only
     ("/live/state", "GET"),
     ("/live/thumb.jpg", "GET"),
@@ -115,7 +116,7 @@ def test_both_stop_controls_trip_the_stop(rig: WorkbenchRig, client: TestClient)
     tripped = [r for r in rig.audit.records if r.outcome is AuditOutcome.TRIPPED]
     assert [(r.actor, r.detail) for r in tripped[1:]] == [
         (Actor.CLAUDE, "looks odd"),
-        (Actor.USER, "button on the status page"),
+        (Actor.USER, "button on the safety strip"),
     ]
 
 

@@ -36,6 +36,11 @@ Revoking with a reason (Issue #56): a caller's monitor may take the lease away a
 action it cuts short, and every later call presenting that lease, reports that reason instead of
 a bare `no_lease`.
 
+Lease ends for diagnosis (Issue #77): the controller also remembers how the last lease ended when
+its holder did not give it back (revoked, paused by human input, expired), with the frame newest
+at that moment or the one the revoking caller names, so a status page can say why input stopped.
+`audit_problem` says whether the audit log can take records now, for the same page.
+
 Clearing the emergency stop: no public method does it. Only a key-down of the stop key that the
 monitor saw without the injected flag clears it (decision 2). Python cannot hide attributes; the
 boundary that holds is that Claude reaches this library only through the workbench tools (#7),
@@ -184,6 +189,22 @@ class ExecutionResult:
 
 
 @dataclass(frozen=True, slots=True)
+class LeaseEnd:
+    """How the last lease ended without its holder giving it back (Issue #77)."""
+
+    holder: Issuer
+    outcome: AuditOutcome
+    """REVOKED, PAUSED (human input) or EXPIRED."""
+    reason: Reason
+    actor: Actor
+    detail: str
+    at_ns: int
+    """On the controller's clock."""
+    frame_id: int | None
+    """The frame the revoking caller named, else the newest frame then; None without one."""
+
+
+@dataclass(frozen=True, slots=True)
 class ControllerStatus:
     emergency_stopped: bool
     lease_holder: Issuer | None
@@ -192,6 +213,8 @@ class ControllerStatus:
     held_keys: int
     held_buttons: int
     since_human_input_s: float | None
+    last_lease_end: LeaseEnd | None = None
+    since_lease_end_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,6 +315,9 @@ class InputController:
         """Why a record could not be written; once set, no lease and no input until a restart."""
         self._revoked: tuple[Lease, Reason, str] | None = None
         """The last lease revoked with a reason, and why; refusals for that lease report it."""
+        self._lease_end: LeaseEnd | None = None
+        self._end_frame: FrameRef | None = None
+        """The frame `revoke_lease` was given, for the lease end it is about to note."""
 
     # --- lifecycle ---------------------------------------------------------------------------
 
@@ -354,7 +380,21 @@ class InputController:
                 since_human_input_s=(
                     None if self._last_human_ns is None else (now - self._last_human_ns) / _S
                 ),
+                last_lease_end=self._lease_end,
+                since_lease_end_s=(
+                    None if self._lease_end is None else (now - self._lease_end.at_ns) / _S
+                ),
             )
+
+    def audit_problem(self) -> str | None:
+        """Why the audit log cannot take records now, or None when it can (Issue #77).
+
+        Not under the controller's lock: the check opens the log file."""
+        try:
+            self._check_audit()
+        except OSError as error:
+            return str(error)
+        return None
 
     # --- emergency stop ----------------------------------------------------------------------
 
@@ -428,12 +468,15 @@ class InputController:
         *,
         reason: Reason | None = None,
         lease: Lease | None = None,
+        frame: FrameRef | None = None,
     ) -> bool:
         """Take the lease away from whoever holds it (the user may at any time, decision 4).
 
         With `lease`, only if that lease is still the one held, so a check made against an old
-        lease cannot end a newer one. With `reason`, refusals for this lease report it from now on
-        (a running action included) instead of `no_lease`. Returns whether a lease was revoked.
+        lease cannot end a newer one. With `reason`, refusals for this lease report it from now
+        on (a running action included) instead of `no_lease`. With `frame`, the lease end the
+        status reports names that frame (the one the caller judged) instead of the newest.
+        Returns whether a lease was revoked.
 
         It runs none of the watchdog checks: one that fails (a window probe, say) must not keep
         the lease from being revoked and held input from being released (Issue #56 review).
@@ -445,7 +488,11 @@ class InputController:
             revoked = self._lease.lease
             if reason is not None:
                 self._revoked = (revoked, reason, detail)
-            self._end_lease(AuditOutcome.REVOKED, actor, reason or Reason.REQUESTED, detail)
+            self._end_frame = frame
+            try:
+                self._end_lease(AuditOutcome.REVOKED, actor, reason or Reason.REQUESTED, detail)
+            finally:
+                self._end_frame = None
             return True
 
     def holds_lease(self, lease: Lease) -> bool:
@@ -854,13 +901,32 @@ class InputController:
         if self._lease is not None:
             self._lease.expires_ns = now + self._lease.term_ns
 
-    def _end_lease(self, outcome: AuditOutcome, actor: Actor, reason: Reason, detail: str) -> None:
+    def _end_lease(
+        self,
+        outcome: AuditOutcome,
+        actor: Actor,
+        reason: Reason,
+        detail: str,
+        *,
+        at_ns: int | None = None,
+    ) -> None:
+        """End the lease; `at_ns` is when its cause happened (a queued signal's time), else now."""
         self._release_all(reason, actor)
         if self._lease is None:
             return
         holder = self._lease.lease.holder
         self._lease = None
         self._wake.set()
+        if outcome is not AuditOutcome.RELEASED:
+            self._lease_end = LeaseEnd(
+                holder=holder,
+                outcome=outcome,
+                reason=reason,
+                actor=actor,
+                detail=detail,
+                at_ns=self._clock.now_ns() if at_ns is None else at_ns,
+                frame_id=self._frame_now(),
+            )
         self._note(
             AuditKind.LEASE,
             outcome,
@@ -868,6 +934,16 @@ class InputController:
             reason=reason,
             detail=f"lease of {holder}" + (f": {detail}" if detail else ""),
         )
+
+    def _frame_now(self) -> int | None:
+        """The frame a lease end is noted with. Never raises: the lease ends regardless."""
+        if self._end_frame is not None:
+            return self._end_frame.frame_id
+        try:
+            frame = self._frames.latest()
+        except Exception:
+            return None
+        return None if frame is None else frame.meta.frame_id
 
     def _trip(self, actor: Actor, reason: Reason, detail: str) -> None:
         if self._stopped:
@@ -905,6 +981,7 @@ class InputController:
                                 Actor.USER,
                                 Reason.HUMAN_INPUT,
                                 "injected by another program" if signal.injected else "",
+                                at_ns=signal.at_ns,
                             )
 
     def _on_hotkey(self, injected: bool) -> None:

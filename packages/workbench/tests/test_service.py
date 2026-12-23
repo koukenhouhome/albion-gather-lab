@@ -179,12 +179,12 @@ def test_details_are_escaped(rig: WorkbenchRig, client: TestClient) -> None:
 # --- the tools (criterion 2) --------------------------------------------------------------------
 
 
-def test_get_status_returns_the_five_groups(rig: WorkbenchRig, client: TestClient) -> None:
+def test_get_status_returns_the_six_groups(rig: WorkbenchRig, client: TestClient) -> None:
     rig.see_game()
     rig.clock.advance(0.25)
     result = call_mcp(client, "tools/call", {"name": "get_status", "arguments": {}})
     status = result["structuredContent"]
-    assert set(status) == {"game", "capture", "input", "recording", "service"}
+    assert set(status) == {"game", "capture", "input", "recording", "storage", "service"}
     assert status["recording"] == {"active": None, "last": None}
     assert status["game"]["client_area"]["origin"] == {"x": -1920, "y": 696, "space": "screen_px"}
     assert status["game"]["scale"] == 1.0
