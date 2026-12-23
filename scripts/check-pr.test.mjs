@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import {
+  LIGHT_SECTION,
   SECTIONS,
   SUBSECTIONS,
   checkEnvReads,
@@ -249,6 +250,56 @@ describe('checkFormat', () => {
   });
 });
 
+const LIGHT = [
+  '## 关联 Issue',
+  'Closes #86',
+  '## 改动说明',
+  '把 #86 的决定写进 ADR 0013。',
+  `## ${LIGHT_SECTION}`,
+  'npm run verify:docs 通过；交叉引用：grep “完成条件” 只有 ADR README 引用，已同步。',
+].join('\n');
+
+describe('light track for docs-only PRs (Issue #95, criterion 4)', () => {
+  it('accepts the light body when the change is docs only', () => {
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: LIGHT, scope: 'docs' }), []);
+  });
+
+  each([['full'], [undefined]])('rejects the light body when the scope is %s', (scope) => {
+    const problems = checkFormat({ title: TITLE, body: LIGHT, scope });
+    assertProblems(problems, ['只用于只改文档的 PR']);
+  });
+
+  it('still accepts the full body on a docs-only change', () => {
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: body(), scope: 'docs' }), []);
+  });
+
+  it('keeps the full rules for the full body', () => {
+    const problems = checkFormat({ title: TITLE, body: body({ risks: '' }), scope: 'docs' });
+    assert.ok(problems.some((problem) => problem.includes('风险与后续')));
+  });
+
+  it('requires the issue link, the change and both reports', () => {
+    const light = LIGHT.replace('Closes #86', '#86').replace('交叉引用', '引用');
+    assertProblems(checkFormat({ title: TITLE, body: light, scope: 'docs' }), [
+      'Closes #编号',
+      '交叉引用',
+    ]);
+    const empty = LIGHT.replace('把 #86 的决定写进 ADR 0013。', '无');
+    assertProblems(checkFormat({ title: TITLE, body: empty, scope: 'docs' }), ['改动说明']);
+  });
+
+  it('still checks the title', () => {
+    assertProblems(checkFormat({ title: 'docs: no summary', body: LIGHT, scope: 'docs' }), [
+      '标题',
+    ]);
+  });
+
+  it('reads the scope from PR_SCOPE on the command line', () => {
+    assert.strictEqual(runCli('format', { title: TITLE, body: LIGHT, scope: 'docs' }).code, 0);
+    assert.strictEqual(runCli('format', { title: TITLE, body: LIGHT }).code, 1);
+  });
+});
+
 describe('acceptance code blocks read only variables they set (Wakarito #126)', () => {
   /** @param {string[]} lines */
   const fenced = (lines) => ['  ```powershell', ...lines.map((l) => `  ${l}`), '  ```'].join('\n');
@@ -355,15 +406,17 @@ describe('escapeCommandData', () => {
  * Runs the script the way the PR workflow does: as its own Node process, with the PR text in
  * environment variables. `undefined` leaves a variable unset.
  * @param {string | undefined} mode
- * @param {{ title?: string, body?: string }} [pr]
+ * @param {{ title?: string, body?: string, scope?: string }} [pr]
  */
-function runCli(mode, { title, body: prBody } = {}) {
+function runCli(mode, { title, body: prBody, scope } = {}) {
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env };
   delete env['PR_TITLE'];
   delete env['PR_BODY'];
+  delete env['PR_SCOPE'];
   if (title !== undefined) env['PR_TITLE'] = title;
   if (prBody !== undefined) env['PR_BODY'] = prBody;
+  if (scope !== undefined) env['PR_SCOPE'] = scope;
   const result = spawnSync(process.execPath, mode === undefined ? [SCRIPT] : [SCRIPT, mode], {
     env,
     encoding: 'utf8',
