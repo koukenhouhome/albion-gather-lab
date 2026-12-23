@@ -189,6 +189,18 @@ def test_no_new_frame_fires_from_check() -> None:
     assert watchdog.check(at(30)) is None
 
 
+def test_the_old_frame_after_a_gap_without_picture_is_not_new() -> None:
+    watchdog = TransitionWatchdog(at(0))
+    feed = Feed()
+    assert watchdog.observe(feed.snapshot(1, OPERABLE_PATH, frame_id=7)) is None
+    assert watchdog.observe(feed.snapshot(5, MINIMIZED_PATH)) is None
+    # Restored, but the capture still hands out frame 7: no new frame since second 1.
+    expiry = watchdog.observe(feed.snapshot(16, OPERABLE_PATH, frame_id=7))
+    assert expiry is not None
+    assert expiry.cause is Cause.NO_FRAME
+    assert expiry.elapsed_s == pytest.approx(15)
+
+
 def test_no_frame_at_all_counts_from_the_start() -> None:
     watchdog = TransitionWatchdog(at(0))
     assert watchdog.check(at(14)) is None

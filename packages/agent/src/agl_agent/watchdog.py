@@ -133,8 +133,10 @@ class TransitionWatchdog:
 
     def observe(self, snapshot: StateSnapshot) -> Expiry | None:
         """Take a new snapshot of the tree and check the timers at its time."""
-        last = self._last
-        new_frame = snapshot.frame is not None and (last is None or snapshot.frame != last.frame)
+        # Compare with the last frame seen, not the last snapshot's: after a snapshot without a
+        # picture, the old frame shown again is not new.
+        seen = self._frame_snapshot
+        new_frame = snapshot.frame is not None and (seen is None or snapshot.frame != seen.frame)
         if new_frame:
             self._frame_ns = snapshot.ts.monotonic_ns
             self._frame_snapshot = snapshot
