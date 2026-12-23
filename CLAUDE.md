@@ -14,7 +14,7 @@
 
 ## 开发流程
 
-一个 Issue 一个工作树（`albion-gather-lab-<编号>`）一个 PR，主目录永远停在 `main`。完整规则见 `docs/WORKFLOW.md`；四个入口：`/issue` → `/start <编号>` → `/pr` → `/done <编号>`。
+一个 Issue 一个工作树（`albion-gather-lab-<编号>`）一个 PR，主目录永远停在 `main`。只改文档的 Issue 走轻量通道（不交接、不跑 `/code-review` 和 pytest，改做 `verify:docs` 和交叉引用检查，#95）。完整规则见 `docs/WORKFLOW.md`；四个入口：`/issue` → `/start <编号>` → `/pr` → `/done <编号>`。
 
 - `.githooks/`：拒绝在 `main` 上提交和向 `main` 推送；`npm ci` 时自动启用（`core.hooksPath`，所有工作树共用）。服务器端还有规则集 `protect-main`：合并必须经过 PR，CI 的四个任务必须通过，分支必须是最新的（`docs/WORKFLOW.md` 第 4 节）。
 - `.claude/settings.json` + `scripts/claude-hooks.mjs`：在工具调用前拒绝主目录里的编辑和分支操作、推送到 `main`、合并 PR、切换 GitHub 账号；会话开始时写明会话角色（调度会话，或某个 Issue 的专属会话）。
@@ -24,6 +24,8 @@
 
 ```bash
 npm run verify        # 完成任何改动前都要通过：钩子检查、格式检查、工作流检查、脚本测试、Python 检查（check:py）
+npm run verify:docs   # 只改文档时（轻量通道，#95）代替 verify：钩子检查、格式检查、工作流检查
+npm run --silent scope # 判定本分支相对 origin/main 是否只改文档：输出 docs 或 full（scripts/change-scope.mjs，CI 共用）
 npm run check:py      # 只跑 Python 检查：ruff 格式和代码检查、pyright（strict）、import-linter（ADR 0002 的依赖方向）、pytest（跳过 slow 标记的资产完整校验）
 npm run assets:verify # 资产完整校验（约 10 GB 的 SHA-256，几分钟）；新增或修改模型、数据集之后运行（assets/README.md）
 uv sync               # 按 uv.lock 安装工作区（/start 会调用）；解释器目录 UV_PYTHON_INSTALL_DIR 要在 AppData 之外（ADR 0009）

@@ -18,8 +18,14 @@ disable-model-invocation: true
 ## 1. 自检
 
 1. 确认位置：运行 `node scripts/workspace.mjs check <编号>`。它只在“当前目录是该 Issue 的工作树、分支属于该 Issue”时成功；失败就停下来告诉用户，不要绕过。
+   - **判定通道**（#95）：它比较的是已提交的内容：还有未提交的改动时先按第 2 节提交，再运行 `git fetch origin` 和 `npm run --silent scope`。输出 `docs` 时走**轻量通道**（本节末尾）；输出 `full` 时走下面的第 2、3 步和完整模板，即使 Issue 原本预计只改文档。
 2. 运行 `npm run verify`，全部通过后再继续；失败就先修复。它包含流程脚本的检查和 Python 的检查（`npm run check:py`：ruff、pyright、import-linter、pytest）。
 3. 运行 `/code-review` 审查本分支的改动。处理发现的问题，记录“发现了什么、怎么处理的”。
+
+**轻量通道**（只改文档，`docs/WORKFLOW.md` 第 2 节“轻量通道”）：第 2、3 步换成下面两步，第 3 节（收集证据）跳过，第 4 节只写轻量正文。
+
+- 运行 `npm run verify:docs`（钩子检查、Prettier、actionlint），通过后再继续。
+- **交叉引用检查**：列出改动的条目（ADR 编号和标题、小节标题、文件名、验收标准编号、术语），逐个用 `git grep -n "<词>"` 查其他文档、技能和 `CLAUDE.md` 里的引用，确认没有失效、没有说法矛盾，需要时一起改。记下查了哪些词、在哪里找到、怎么处理。
 
 ## 2. 提交
 
@@ -112,7 +118,27 @@ node scripts/workspace.mjs check <编号> && git add -A && git commit -F <提交
 7. **风险与后续**：两个 `###` 小节，没有内容时写“无（原因）”。
    - `### 未验证`：没有测到的情况和原因；用户验收里没有试跑的步骤（第 5 节），写明是哪几项、为什么没有试跑（例如“第 2、7 项启动程序，第 3～6 项是游戏里的操作”）。
    - `### 后续`：新发现的问题（另开 Issue 并链接）、合并后要做的检查（`/done` 会照着做）。
-8. **本地自查格式**：把标题和正文放进环境变量 `PR_TITLE`、`PR_BODY`，运行 `node scripts/check-pr.mjs format`，通过后再创建。
+8. **本地自查格式**：把标题和正文放进环境变量 `PR_TITLE`、`PR_BODY`，运行 `node scripts/check-pr.mjs format`，通过后再创建。轻量正文还要设置 `PR_SCOPE=docs`（CI 用 `change-scope.mjs` 的判定设置同一个变量）。
+
+**轻量正文**（第 1 节判定为 `docs` 时）：只写三节，不保留模板的其他小节；标题照常（类型通常是 `docs`）。
+
+```markdown
+## 关联 Issue
+
+Closes #<编号>
+
+## 改动说明
+
+改了什么、为什么；方案链接到 Issue 的“决定”。
+
+## 验证（轻量通道）
+
+- `npm run verify:docs`：通过。
+- 交叉引用：`<词>` → 在 `<文件>` 找到 N 处，已同步 / 不需要改（原因）；……
+- 验收标准：1 → `<文件>` 第 N 节；……
+```
+
+`check-pr.mjs format` 要求这一节写出 `verify:docs` 和“交叉引用”。用户读过 PR 再合并，不写验收清单。
 
 ## 5. 推送并创建
 
