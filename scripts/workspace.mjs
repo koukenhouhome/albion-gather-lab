@@ -2,18 +2,32 @@
 // One issue = one branch = one worktree next to the primary checkout (Wakarito ADR 0016, adopted by ADR 0003).
 // The primary checkout stays on main and is never edited; all work happens in the issue's worktree.
 //
-//   node scripts/workspace.mjs start <issue> <type> <slug>   new branch and worktree from origin/main, its .work/
-//                                                            scratch folders, then npm ci (and uv sync if the project has a pyproject.toml)
-//   node scripts/workspace.mjs check <issue>                 exit 0 only inside that issue's worktree, on its branch
-//   node scripts/workspace.mjs done <issue>                  after the PR is merged: remove the worktree and branch,
-//                                                            then fast-forward the primary checkout
+//   node scripts/workspace.mjs start <issue> <type> <slug> [--allow-milestone] [--allow-pending]
+//        checks the GitHub account and the issue, then creates the branch and the worktree from
+//        origin/main with its .work/ scratch folders, runs npm ci and uv sync side by side, and
+//        assigns the issue; prints how long each step took (#82)
+//   node scripts/workspace.mjs check <issue>
+//        exit 0 only inside that issue's worktree, on its branch
+//   node scripts/workspace.mjs done <issue>... [--dry-run] [--since <commit>]
+//        after the PR is merged: remove the worktree and branch, then fast-forward the primary
+//        checkout. --dry-run only checks and prints JSON; a run that stopped half way can be
+//        repeated and finishes the job (#16)
 //
 // For issue 41 of a repository at D:\src\albion-gather-lab, `start 41 chore worktree-guards` creates the
 // branch chore/41-worktree-guards in D:\src\albion-gather-lab-41. Every command works from any worktree.
-import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parseSections, parseSubsections } from './check-pr.mjs';
 
 export const TYPES = ['feat', 'fix', 'docs', 'refactor', 'test', 'chore', 'build', 'ci', 'perf'];
 
@@ -23,6 +37,24 @@ export const TYPES = ['feat', 'fix', 'docs', 'refactor', 'test', 'chore', 'build
  * comments. Ignored files do not stop `git worktree remove`, so they go away with the worktree.
  */
 export const WORK_DIRS = ['evidence/before', 'evidence/after', 'drafts'];
+
+/**
+ * The recycle folder next to the primary checkout (#16, 做法 9). uv installs packages as hard links
+ * to its cache, so one `.pyd` is the same file in every worktree's `.venv`; a Python process of
+ * another worktree that loaded it keeps it from being deleted from any of them. Windows does allow
+ * moving a loaded file, so such files are moved here (same volume, as a sibling of the worktrees)
+ * and the folder is emptied on the next `start` or `done`. It is outside every checkout.
+ */
+export const TRASH_DIR = '.agl-trash';
+
+/** Top-level folders of a worktree whose files may be moved to the recycle folder: ignored, rebuilt by npm ci and uv sync. */
+export const TRASHABLE = ['.venv', 'node_modules'];
+
+/** The folders whose change means the session runs outdated skills, hooks or scripts (#16, 做法 5). */
+export const TOOLING_DIRS = ['.claude/', 'scripts/', '.githooks/'];
+
+/** Marks the PR comment that records the post-merge checks of `/done`, so a rerun can skip them (#16, 做法 4). */
+export const DONE_MARKER = '<!-- done-checks -->';
 
 /** A problem the user can fix; the message is shown as is. */
 export class WorkspaceError extends Error {}
@@ -118,6 +150,9 @@ export function worktreePath(primary, issue) {
   return join(dirname(primary), `${basename(primary)}-${validIssue(issue)}`);
 }
 
+/** @param {string} primary */
+export const trashPath = (primary) => join(dirname(primary), TRASH_DIR);
+
 /**
  * The issue a branch belongs to, read from its name: `chore/50-session-per-issue` is issue 50.
  * @param {string} branch
@@ -147,53 +182,298 @@ export function listWorktrees(primary) {
   });
 }
 
+/** @param {() => void} fn @returns {number} milliseconds */
+function timed(fn) {
+  const begin = performance.now();
+  fn();
+  return Math.round(performance.now() - begin);
+}
+
 /**
  * Creates the branch and the worktree for an issue from the latest origin/main.
- * Checks everything first, so a refusal leaves the repository untouched.
- * @param {{ cwd: string, issue: string, type: string, slug: string, install?: boolean }} options
- * @returns {{ path: string, branch: string }}
+ * Checks everything first, so a refusal leaves the repository untouched. Installing the
+ * dependencies is a separate step (`install`), so that npm ci and uv sync can run side by side.
+ * @param {{ cwd: string, issue: string, type: string, slug: string }} options
+ * @returns {{ path: string, branch: string, timings: { step: string, ms: number }[] }}
  */
-export function start({ cwd, issue, type, slug, install = true }) {
+export function start({ cwd, issue, type, slug }) {
   const branch = branchName(issue, type, slug);
   const primary = primaryRoot(cwd);
   const path = worktreePath(primary, issue);
+  const timings = [];
 
   // --prune: a branch that was deleted on the remote must not count as "the issue has a branch".
-  mustGit(primary, ['fetch', '--quiet', '--prune', 'origin']);
+  timings.push({
+    step: 'git fetch',
+    ms: timed(() => mustGit(primary, ['fetch', '--quiet', '--prune', 'origin'])),
+  });
   if (existsSync(path)) throw new WorkspaceError(`目录已经存在，没有改动任何东西：${path}`);
-  const refs = mustGit(primary, [
-    'for-each-ref',
-    '--format=%(refname)',
-    'refs/heads',
-    'refs/remotes/origin',
-  ]);
-  const taken = refs
-    .split('\n')
-    .map((ref) => ref.replace(/^refs\/(heads|remotes\/origin)\//, ''))
-    .find((name) => belongsToIssue(issue, name));
+  const taken = localAndRemoteBranches(primary).find((name) => belongsToIssue(issue, name));
   if (taken) {
     throw new WorkspaceError(`Issue #${issue} 已经有分支 ${taken}，没有改动任何东西`);
   }
 
   // --no-track: the new branch must not get origin/main as its upstream, or a bare `git push`
   // could aim at main.
-  mustGit(primary, ['worktree', 'add', '--quiet', '--no-track', '-b', branch, path, 'origin/main']);
-  for (const dir of WORK_DIRS) mkdirSync(join(path, '.work', dir), { recursive: true });
-  if (install) {
-    // npm is a .cmd file on Windows and needs a shell; the command line is fixed text.
-    const result = spawnSync('npm ci', { cwd: path, stdio: 'inherit', shell: true });
-    if (result.status !== 0) {
-      throw new WorkspaceError(`工作树已创建，但 npm ci 失败。请在 ${path} 里重新运行 npm ci`);
-    }
-    // The Python project (uv workspace) is optional: sync only when the worktree has one.
-    if (existsSync(join(path, 'pyproject.toml'))) {
-      const sync = spawnSync('uv sync', { cwd: path, stdio: 'inherit', shell: true });
-      if (sync.status !== 0) {
-        throw new WorkspaceError(`工作树已创建，但 uv sync 失败。请在 ${path} 里重新运行 uv sync`);
-      }
-    }
+  timings.push({
+    step: 'git worktree add',
+    ms: timed(() => {
+      mustGit(primary, [
+        'worktree',
+        'add',
+        '--quiet',
+        '--no-track',
+        '-b',
+        branch,
+        path,
+        'origin/main',
+      ]);
+      for (const dir of WORK_DIRS) mkdirSync(join(path, '.work', dir), { recursive: true });
+    }),
+  });
+  return { path, branch, timings };
+}
+
+/** @param {string} primary */
+function localAndRemoteBranches(primary) {
+  const refs = mustGit(primary, [
+    'for-each-ref',
+    '--format=%(refname)',
+    'refs/heads',
+    'refs/remotes/origin',
+  ]);
+  return refs.split('\n').map((ref) => ref.replace(/^refs\/(heads|remotes\/origin)\//, ''));
+}
+
+/**
+ * Runs a fixed command line in a directory and collects its output.
+ * @typedef {(command: string, cwd: string) => Promise<{ code: number | null, output: string }>} Runner
+ * @type {Runner}
+ */
+export function runCommand(command, cwd) {
+  return new Promise((done) => {
+    // npm is a .cmd file on Windows and needs a shell; the command lines are fixed text.
+    const child = spawn(command, { cwd, shell: true });
+    let output = '';
+    child.stdout.on('data', (chunk) => (output += chunk));
+    child.stderr.on('data', (chunk) => (output += chunk));
+    child.on('error', (error) => done({ code: null, output: output + String(error) }));
+    child.on('close', (code) => done({ code, output }));
+  });
+}
+
+/**
+ * Installs the worktree's dependencies: npm ci and, when the worktree has a Python project,
+ * uv sync. They do not depend on each other, so they run side by side (#82, 做法 2). Their output
+ * would interleave, so it is kept and shown only for the one that failed.
+ * @param {string} path the worktree
+ * @param {Runner} [run]
+ * @returns {Promise<{ step: string, ms: number }[]>}
+ */
+export async function install(path, run = runCommand) {
+  const commands = ['npm ci'];
+  if (existsSync(join(path, 'pyproject.toml'))) commands.push('uv sync');
+  const results = await Promise.all(
+    commands.map(async (command) => {
+      const begin = performance.now();
+      const result = await run(command, path);
+      return { command, ms: Math.round(performance.now() - begin), ...result };
+    }),
+  );
+  const failed = results.filter((result) => result.code !== 0);
+  if (failed.length > 0) {
+    throw new WorkspaceError(
+      failed
+        .map((result) =>
+          [
+            `工作树已创建，但 ${result.command} 失败（退出码 ${result.code}）。请在 ${path} 里重新运行 ${result.command}`,
+            tail(result.output),
+          ].join('\n'),
+        )
+        .join('\n\n'),
+    );
   }
-  return { path, branch };
+  return results.map((result) => ({ step: result.command, ms: result.ms }));
+}
+
+/** @param {string} text the last lines, enough to see why a command failed */
+function tail(text) {
+  return text.trim().split(/\r?\n/).slice(-20).join('\n');
+}
+
+/**
+ * What `start` needs to know from GitHub. The default runs the GitHub CLI; tests pass a fake.
+ * @typedef {{
+ *   login: () => string,
+ *   issue: (issue: string) => {
+ *     title: string, state: string, body: string, labels: string[], milestone: string | null,
+ *   },
+ *   milestones: () => { title: string, number: number, open: number }[],
+ *   assign: (issue: string) => void,
+ * }} StartGitHub
+ */
+
+/**
+ * @param {string} cwd
+ * @param {string[]} args
+ */
+function gh(cwd, args) {
+  const result = spawnSync('gh', args, { cwd, encoding: 'utf8' });
+  if (result.status !== 0) {
+    throw new WorkspaceError(`gh ${args.join(' ')} 失败：\n${(result.stderr ?? '').trim()}`);
+  }
+  return (result.stdout ?? '').trim();
+}
+
+/**
+ * @param {string} cwd
+ * @returns {StartGitHub}
+ */
+export function githubCli(cwd) {
+  return {
+    login: () => gh(cwd, ['api', 'user', '--jq', '.login']),
+    issue: (issue) => {
+      /** @type {{ title: string, state: string, body: string, labels: { name: string }[], milestone: { title: string } | null }} */
+      const data = JSON.parse(
+        gh(cwd, ['issue', 'view', issue, '--json', 'title,state,body,labels,milestone']),
+      );
+      return {
+        title: data.title,
+        state: data.state,
+        body: data.body,
+        labels: data.labels.map((label) => label.name),
+        milestone: data.milestone?.title ?? null,
+      };
+    },
+    milestones: () =>
+      JSON.parse(
+        gh(cwd, [
+          'api',
+          'repos/{owner}/{repo}/milestones',
+          '--jq',
+          '[.[] | {title, number, open: .open_issues}]',
+        ]),
+      ),
+    assign: (issue) => void gh(cwd, ['issue', 'edit', issue, '--add-assignee', '@me']),
+  };
+}
+
+/** Labels that stop `start` (docs/WORKFLOW.md section 1). */
+const STOP_LABELS = ['status:needs-decision', 'status:blocked'];
+
+/**
+ * Checks what must hold before an issue is started (#82, 做法 3 and 5), changing nothing: the
+ * GitHub account is the one this machine names for Claude (CLAUDE_GH_USER), the issue is open,
+ * not waiting for a decision, and in the earliest open milestone.
+ * @param {{
+ *   issue: string,
+ *   github: StartGitHub,
+ *   expectedUser: string | undefined,
+ *   allowMilestone?: boolean,
+ *   allowPending?: boolean,
+ * }} options `allowMilestone` and `allowPending` are the user's confirmation after a refusal
+ * @returns {{ title: string, milestone: string | null, notes: string[] }}
+ */
+export function startPreflight({
+  issue,
+  github,
+  expectedUser,
+  allowMilestone = false,
+  allowPending = false,
+}) {
+  validIssue(issue);
+  if (!expectedUser) {
+    throw new WorkspaceError(
+      '没有设置环境变量 CLAUDE_GH_USER，无法核对 GitHub 账号，没有改动任何东西',
+    );
+  }
+  const login = github.login();
+  if (login !== expectedUser) {
+    throw new WorkspaceError(
+      `GitHub 账号不一致：当前是 ${login}，CLAUDE_GH_USER 是 ${expectedUser}。没有改动任何东西；账号切换由用户操作`,
+    );
+  }
+  const info = github.issue(issue);
+  if (info.state !== 'OPEN') throw new WorkspaceError(`Issue #${issue} 已关闭，没有改动任何东西`);
+  const stop = info.labels.filter((label) => STOP_LABELS.includes(label));
+  if (stop.length > 0) {
+    throw new WorkspaceError(
+      `Issue #${issue} 带有 ${stop.join('、')}，先处理再开始；没有改动任何东西`,
+    );
+  }
+  if (!allowPending && pendingDecision(info.body)) {
+    throw new WorkspaceError(
+      [
+        `Issue #${issue} 的“决定”里还有“待决定”，但没有 status:needs-decision 标签。没有改动任何东西。`,
+        '先用选项请用户当场决定并写进 Issue；用户坚持先开工时，加 --allow-pending 重新运行。',
+      ].join('\n'),
+    );
+  }
+  const notes = [];
+  const earliest = github
+    .milestones()
+    .filter((milestone) => milestone.open > 0)
+    .sort((a, b) => a.number - b.number)[0];
+  if (info.milestone === null) {
+    notes.push('里程碑：无（流程类 Issue 正常；产品类 Issue 要先补上）');
+  } else if (earliest && info.milestone !== earliest.title && !allowMilestone) {
+    throw new WorkspaceError(
+      [
+        `Issue #${issue} 属于里程碑“${info.milestone}”，当前最早的未完成里程碑是“${earliest.title}”。没有改动任何东西。`,
+        '请用户确认是否先做；确认后加 --allow-milestone 重新运行。',
+      ].join('\n'),
+    );
+  } else {
+    notes.push(`里程碑：${info.milestone}`);
+  }
+  return { title: info.title, milestone: info.milestone, notes };
+}
+
+/**
+ * Whether the issue's “决定” field still says “待决定”.
+ * @param {string} body
+ */
+export function pendingDecision(body) {
+  const decision = /^### 决定\s*$([\s\S]*?)(?=^### |(?![\s\S]))/m.exec(body.replace(/\r\n/g, '\n'));
+  return decision ? /待决定/.test(decision[1] ?? '') : false;
+}
+
+/**
+ * The whole of `start` for the command line: preflight, worktree, dependencies, assignment.
+ * @param {{
+ *   cwd: string, issue: string, type: string, slug: string,
+ *   github?: StartGitHub, expectedUser?: string | undefined, run?: Runner,
+ *   allowMilestone?: boolean, allowPending?: boolean,
+ * }} options
+ */
+export async function startIssue({
+  cwd,
+  issue,
+  type,
+  slug,
+  github = githubCli(cwd),
+  expectedUser = process.env.CLAUDE_GH_USER,
+  run = runCommand,
+  allowMilestone = false,
+  allowPending = false,
+}) {
+  const begin = performance.now();
+  branchName(issue, type, slug);
+  const preflight = startPreflight({ issue, github, expectedUser, allowMilestone, allowPending });
+  emptyTrash(primaryRoot(cwd));
+  const created = start({ cwd, issue, type, slug });
+  const installed = await install(created.path, run);
+  const assignMs = timed(() => github.assign(issue));
+  return {
+    ...created,
+    ...preflight,
+    timings: [
+      ...created.timings,
+      ...installed,
+      { step: 'gh issue edit --add-assignee', ms: assignMs },
+    ],
+    totalMs: Math.round(performance.now() - begin),
+  };
 }
 
 /**
@@ -265,38 +545,235 @@ function filesUnder(dir) {
 }
 
 /**
- * Removes what `git worktree remove` left of a worktree directory. On Windows, Git reports
- * success but leaves every junction and its parent directories behind, and npm workspaces put
- * junctions into node_modules, so a removed worktree stays as an empty shell that blocks the next
- * `start` for the same issue. The shell is removed only when it holds no files; a link is removed
- * as a link, never through to its target.
- * @param {string} path
- * @param {(path: string, options: { recursive: boolean }) => void} [remove] injectable for tests,
- *   because a directory held open by another process cannot be simulated on every platform
- * @returns {{ files: string[], error?: string }} `files` are the files still inside, in which case
- *   nothing was removed; `error` is the system's reason when the directory could not be read or
- *   removed, typically because another process (such as an open session) uses it as its working
- *   directory
+ * @typedef {(path: string, options: { recursive: boolean, force?: boolean }) => void} Remove
+ * @typedef {(from: string, to: string) => void} Move
  */
-export function removeLeftovers(path, remove = rmSync) {
-  if (!existsSync(path)) return { files: [] };
+
+/**
+ * Removes what is left of a worktree directory.
+ *
+ * Normally (`all` false) this is the shell `git worktree remove` leaves on Windows: Git reports
+ * success but leaves every junction and its parent directories behind, and npm workspaces put
+ * junctions into node_modules. The shell is removed only when it holds no files.
+ *
+ * With `all`, the directory is what a `git worktree remove` that failed half way left behind
+ * (#16, 做法 8): Git had already checked that nothing was uncommitted and unregistered the
+ * worktree, so every file left is either committed (and in the pull request) or ignored, and all
+ * of it goes. A file that cannot be deleted because another process holds it is moved to the
+ * recycle folder when it is under `.venv` or `node_modules` (做法 9); anywhere else it is reported.
+ *
+ * A link is removed as a link, never through to its target.
+ * @param {string} path
+ * @param {Remove} [remove] injectable for tests, because a file held open by another process
+ *   cannot be simulated on every platform
+ * @param {{ all?: boolean, trash?: string, move?: Move }} [options]
+ * @returns {{ files: string[], trashed: string[], error?: string }} `files` are the files still
+ *   inside; `trashed` the ones moved to the recycle folder; `error` is the system's reason when
+ *   the directory could not be read or removed, typically because another process (such as an
+ *   open session) uses it as its working directory
+ */
+export function removeLeftovers(
+  path,
+  remove = rmSync,
+  { all = false, trash, move = renameSync } = {},
+) {
+  if (!existsSync(path)) return { files: [], trashed: [] };
+  /** @type {string[]} */
+  const trashed = [];
   try {
     const files = filesUnder(path);
-    if (files.length === 0) remove(path, { recursive: true });
-    return { files };
+    if (!all && files.length > 0) return { files, trashed };
+    try {
+      remove(path, { recursive: true });
+      return { files: [], trashed };
+    } catch (error) {
+      if (!all || !trash) throw error;
+      // Delete what can be deleted one file at a time, and move the held files out of the way.
+      const stuck = [];
+      for (const file of filesUnder(path)) {
+        try {
+          remove(file, { recursive: false });
+        } catch {
+          const top = relative(path, file).split(sep)[0] ?? '';
+          if (!TRASHABLE.includes(top)) {
+            stuck.push(file);
+            continue;
+          }
+          mkdirSync(trash, { recursive: true });
+          move(file, join(trash, `${Date.now()}-${trashed.length}-${basename(file)}`));
+          trashed.push(file);
+        }
+      }
+      if (stuck.length > 0) {
+        return {
+          files: stuck,
+          trashed,
+          error: `${stuck.length} 个文件被占用，它们不在 ${TRASHABLE.join('、')} 里，没有移走`,
+        };
+      }
+      remove(path, { recursive: true });
+      return { files: [], trashed };
+    }
   } catch (error) {
     // The worktree is already gone from Git; the caller must still delete the branch and sync.
-    return { files: [], error: error instanceof Error ? error.message : String(error) };
+    return { files: [], trashed, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
 /**
- * After the pull request is merged: removes the issue's worktree and local branch, then
- * fast-forwards the primary checkout. Refuses whenever work could be lost.
+ * Empties the recycle folder of the files no process holds any more (#16, 做法 9). Held files
+ * stay for the next time; nothing else is touched.
+ * @param {string} primary
+ * @param {Remove} [remove]
+ * @returns {{ removed: number, kept: number }}
+ */
+export function emptyTrash(primary, remove = rmSync) {
+  const trash = trashPath(primary);
+  if (!existsSync(trash)) return { removed: 0, kept: 0 };
+  let removed = 0;
+  let kept = 0;
+  for (const name of readdirSync(trash)) {
+    try {
+      remove(join(trash, name), { recursive: true, force: true });
+      removed += 1;
+    } catch {
+      kept += 1;
+    }
+  }
+  if (kept === 0) {
+    try {
+      remove(trash, { recursive: true, force: true });
+    } catch {
+      // Another start or done may be filling it right now; it is emptied next time.
+    }
+  }
+  return { removed, kept };
+}
+
+/**
+ * Removes a worktree with `git worktree remove`, retrying a few times: a session that was just
+ * archived may still be exiting and holding the directory (#16, 做法 10).
+ * @typedef {(primary: string, path: string) => { ok: boolean, stderr: string }} RemoveWorktree
+ * @type {RemoveWorktree}
+ */
+export const gitWorktreeRemove = (primary, path) => git(primary, ['worktree', 'remove', path]);
+
+/** @param {number} ms */
+export function sleep(ms) {
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * The state of an issue's worktree and branch as `done` sees it, read without changing anything.
+ * @param {string} primary
+ * @param {string} issue
+ */
+function locate(primary, issue) {
+  const path = worktreePath(primary, issue);
+  const worktree = listWorktrees(primary).find((entry) => samePath(entry.path, path));
+  if (worktree) return { path, registered: true, branch: worktree.branch };
+  // Not registered any more: a `git worktree remove` that failed half way (#16, 做法 8) leaves the
+  // branch, and often the directory too.
+  const branches = mustGit(primary, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])
+    .split('\n')
+    .filter((name) => name && belongsToIssue(issue, name));
+  if (branches.length > 1) {
+    throw new WorkspaceError(
+      `Issue #${issue} 没有登记的工作树，却有 ${branches.length} 个本地分支（${branches.join('、')}），判断不了该删哪个，没有删除任何东西`,
+    );
+  }
+  return { path, registered: false, branch: branches[0] };
+}
+
+/**
+ * The checks `done` makes before it deletes anything, shared by `--dry-run` and the real run.
+ * Refusals are collected, not thrown, so a dry run can show all of them at once.
  * @param {{
  *   cwd: string,
  *   issue: string,
  *   mergedPrs?: (primary: string, branch: string) => { number: number, headSha: string }[],
+ * }} options
+ */
+export function preflight({ cwd, issue, mergedPrs = findMergedPrs }) {
+  validIssue(issue);
+  const primary = primaryRoot(cwd);
+  const { path, registered, branch } = locate(primary, issue);
+  const directory = existsSync(path);
+  /** @type {string[]} */
+  const problems = [];
+  const report = {
+    issue: Number(issue),
+    primary,
+    path,
+    registered,
+    directory,
+    branch: branch ?? null,
+    /** @type {number | null} */
+    pr: null,
+    /** @type {string | null} */
+    headSha: null,
+    behind: 0,
+    /** @type {number | null} */
+    uncommitted: null,
+    commitsInPr: false,
+    problems,
+  };
+  if (!registered && !branch) {
+    problems.push(
+      directory
+        ? `没有找到 Issue #${issue} 的工作树和分支，只剩目录：${path}。无法确认里面的东西都已合并，请用户确认后手动删除`
+        : `没有找到 Issue #${issue} 的工作树：${path}`,
+    );
+    return report;
+  }
+  if (isInside(path, cwd)) {
+    problems.push(`不能在要删除的工作树里运行。请先进入主目录：${primary}`);
+  }
+  if (!branch || !belongsToIssue(issue, branch)) {
+    problems.push(
+      `工作树 ${path} 不在 Issue #${issue} 的分支上，实际是：${branch ?? '（游离的 HEAD）'}`,
+    );
+    return report;
+  }
+  if (registered) {
+    // After Git unregistered the worktree there is nothing to ask: `git worktree remove` checked
+    // for changes before it started deleting.
+    const changes = mustGit(path, ['status', '--porcelain']);
+    report.uncommitted = changes ? changes.split('\n').length : 0;
+    if (changes) {
+      problems.push(`工作树里还有 ${report.uncommitted} 个未提交的改动，没有删除：${path}`);
+    }
+  }
+  const merged = mergedPrs(primary, branch);
+  if (merged.length === 0) {
+    problems.push(`分支 ${branch} 还没有已合并的 PR，没有删除任何东西`);
+    return report;
+  }
+  const tip = mustGit(primary, ['rev-parse', `refs/heads/${branch}`]);
+  try {
+    const { pr, behind } = containingPr(primary, branch, tip, merged);
+    Object.assign(report, { pr: pr.number, headSha: pr.headSha, behind, commitsInPr: true });
+  } catch (error) {
+    if (!(error instanceof WorkspaceError)) throw error;
+    report.pr = merged[0]?.number ?? null;
+    problems.push(error.message);
+  }
+  return report;
+}
+
+/**
+ * After the pull request is merged: removes the issue's worktree and local branch, then
+ * fast-forwards the primary checkout. Refuses whenever work could be lost. Running it again after
+ * it stopped half way finishes the job (#16, 做法 8).
+ * @param {{
+ *   cwd: string,
+ *   issue: string,
+ *   mergedPrs?: (primary: string, branch: string) => { number: number, headSha: string }[],
+ *   removeWorktree?: RemoveWorktree,
+ *   remove?: Remove,
+ *   move?: Move,
+ *   attempts?: number,
+ *   delayMs?: number,
  * }} options
  * @returns {{
  *   path: string,
@@ -306,72 +783,92 @@ export function removeLeftovers(path, remove = rmSync) {
  *   behind: number,
  *   primary: string,
  *   synced: boolean,
+ *   resumed: boolean,
+ *   before: string,
+ *   after: string,
  *   leftover: string[],
+ *   trashed: string[],
  *   removeError?: string | undefined,
  * }} `headSha` is the pull request's head when it was merged; `behind` counts the commits on its
  *   first-parent line that the local branch never pulled (typically the merge commit of
- *   "Update branch"), normally 0.
+ *   "Update branch"), normally 0. `resumed` says Git had already unregistered the worktree.
+ *   `before` and `after` are the primary checkout's commit around the fast-forward.
  *   `leftover` lists files that are still in the worktree directory; normally it is empty.
+ *   `trashed` lists the held files moved to the recycle folder.
  *   `removeError` is why the directory itself could not be removed (e.g. in use by a process)
  */
-export function done({ cwd, issue, mergedPrs = findMergedPrs }) {
-  validIssue(issue);
-  const primary = primaryRoot(cwd);
-  const path = worktreePath(primary, issue);
-  const worktree = listWorktrees(primary).find((entry) => samePath(entry.path, path));
-  if (!worktree) throw new WorkspaceError(`没有找到 Issue #${issue} 的工作树：${path}`);
-  if (isInside(path, cwd)) {
-    throw new WorkspaceError(`不能在要删除的工作树里运行。请先进入主目录：${primary}`);
+export function done({
+  cwd,
+  issue,
+  mergedPrs = findMergedPrs,
+  removeWorktree = gitWorktreeRemove,
+  remove = rmSync,
+  move = renameSync,
+  attempts = 3,
+  delayMs = 1000,
+}) {
+  const report = preflight({ cwd, issue, mergedPrs });
+  if (report.problems.length > 0) throw new WorkspaceError(report.problems.join('\n'));
+  const { primary, path, branch } = report;
+  if (!branch || report.pr === null || report.headSha === null) {
+    throw new WorkspaceError(`内部错误：预检查通过，却缺少分支或 PR（Issue #${issue}）`);
   }
-  const branch = worktree.branch;
-  if (!branch || !belongsToIssue(issue, branch)) {
-    throw new WorkspaceError(
-      `工作树 ${path} 不在 Issue #${issue} 的分支上，实际是：${branch ?? '（游离的 HEAD）'}`,
-    );
-  }
-  const changes = mustGit(path, ['status', '--porcelain']);
-  if (changes) {
-    const count = changes.split('\n').length;
-    throw new WorkspaceError(`工作树里还有 ${count} 个未提交的改动，没有删除：${path}`);
-  }
-  const merged = mergedPrs(primary, branch);
-  if (merged.length === 0) {
-    throw new WorkspaceError(`分支 ${branch} 还没有已合并的 PR，没有删除任何东西`);
-  }
-  const tip = mustGit(path, ['rev-parse', 'HEAD']);
-  const { pr, behind } = containingPr(primary, branch, tip, merged);
 
-  const removed = git(primary, ['worktree', 'remove', path]);
-  if (!removed.ok) {
-    throw new WorkspaceError(
-      [
-        `删除工作树失败，分支还在：${path}`,
-        removed.stderr,
-        '请先归档以这个目录为工作目录的 Claude 会话，并关闭正在使用它的程序（开发模式的应用、终端、编辑器）后重试。',
-        `如果目录已经被删掉一部分，重试会报“有未提交的改动”。PR #${pr.number} 已确认合并，这时可以手动运行：`,
-        `  git worktree remove --force "${path}"`,
-        `  git branch -D ${branch}`,
-      ].join('\n'),
-    );
+  let resumed = !report.registered;
+  if (report.registered) {
+    let removed = removeWorktree(primary, path);
+    for (let attempt = 1; !removed.ok && attempt < attempts; attempt += 1) {
+      if (!listWorktrees(primary).some((entry) => samePath(entry.path, path))) break;
+      sleep(delayMs);
+      removed = removeWorktree(primary, path);
+    }
+    if (!removed.ok) {
+      if (listWorktrees(primary).some((entry) => samePath(entry.path, path))) {
+        throw new WorkspaceError(
+          [
+            `删除工作树失败，分支和目录都还在：${path}`,
+            removed.stderr,
+            '请先归档以这个目录为工作目录的 Claude 会话，并关闭正在使用它的程序（工作台、终端、编辑器）后，重新运行 done。',
+          ].join('\n'),
+        );
+      }
+      // Git gave up half way but already unregistered the worktree: finish the job.
+      resumed = true;
+    }
   }
-  const { files: leftover, error: removeError } = removeLeftovers(path);
+  const trash = trashPath(primary);
+  const {
+    files: leftover,
+    trashed,
+    error: removeError,
+  } = removeLeftovers(path, remove, {
+    all: resumed,
+    trash,
+    move,
+  });
   mustGit(primary, ['branch', '-D', branch]);
 
   // Bring the primary checkout up to date, but only in its normal state: on main and clean.
+  const before = mustGit(primary, ['rev-parse', 'HEAD']);
   mustGit(primary, ['fetch', '--quiet', '--prune', 'origin']);
   const onMain = git(primary, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout === 'main';
   const clean = mustGit(primary, ['status', '--porcelain']) === '';
   const synced =
     onMain && clean && git(primary, ['merge', '--quiet', '--ff-only', 'origin/main']).ok;
+  const after = mustGit(primary, ['rev-parse', 'HEAD']);
   return {
     path,
     branch,
-    pr: pr.number,
-    headSha: pr.headSha,
-    behind,
+    pr: report.pr,
+    headSha: report.headSha,
+    behind: report.behind,
     primary,
     synced,
+    resumed,
+    before,
+    after,
     leftover,
+    trashed,
     removeError,
   };
 }
@@ -436,6 +933,194 @@ function containingPr(primary, branch, tip, merged) {
 }
 
 /**
+ * The files of the workflow tooling that changed between two commits of the primary checkout
+ * (#16, 做法 5): a session started before them still runs the old skills, hooks and scripts.
+ * @param {string} primary
+ * @param {string} from
+ * @param {string} to
+ * @returns {string[]}
+ */
+export function toolingChanges(primary, from, to) {
+  if (from === to) return [];
+  return mustGit(primary, ['diff', '--name-only', from, to, '--', ...TOOLING_DIRS])
+    .split('\n')
+    .filter(Boolean);
+}
+
+/**
+ * @param {string[]} files
+ * @returns {string | null}
+ */
+export function toolingReport(files) {
+  if (files.length === 0) return null;
+  const shown = files.slice(0, 10).map((file) => `  ${file}`);
+  return [
+    `这次合并改了流程工具（${files.length} 个文件），建议新开一个调度会话：当前会话用的还是旧的技能和钩子。`,
+    ...shown,
+    ...(files.length > shown.length ? ['  ……'] : []),
+  ].join('\n');
+}
+
+/**
+ * Splits the `### 后续` subsection of a PR body by who does each item (#16, 做法 6). Items are the
+ * top-level list items; an item without a tag is kept apart so `/done` can ask about it.
+ * @param {string} body
+ */
+export function followUps(body) {
+  const risks = parseSections(body).get('风险与后续') ?? '';
+  const subsections = parseSubsections(risks);
+  const text = subsections.get('后续') ?? risks;
+  /** @type {{ claude: string[], user: string[], issue: string[], untagged: string[], text: string, decisions: string | null }} */
+  const result = {
+    claude: [],
+    user: [],
+    issue: [],
+    untagged: [],
+    text,
+    decisions: subsections.get('决定记录') ?? null,
+  };
+  for (const item of text.split('\n').filter((line) => /^[-*] /.test(line))) {
+    const entry = item.replace(/^[-*] (\[[ xX]\] )?/, '');
+    const tag = /^\[(Claude|用户|另开 Issue)\]\s*/.exec(entry);
+    const rest = tag ? entry.slice(tag[0].length) : entry;
+    if (tag?.[1] === 'Claude') result.claude.push(rest);
+    else if (tag?.[1] === '用户') result.user.push(rest);
+    else if (tag?.[1] === '另开 Issue') result.issue.push(rest);
+    else result.untagged.push(rest);
+  }
+  return result;
+}
+
+/**
+ * A process that may hold a worktree: its program or its command line names the worktree.
+ * @typedef {{ pid: number, name: string, executable: string | null, commandLine: string | null }} ProcessInfo
+ */
+
+/**
+ * Lists the processes on Windows without administrator rights (Win32_Process). A process whose
+ * only tie to the worktree is its current directory cannot be seen this way (#16, 做法 7).
+ * @returns {ProcessInfo[]}
+ */
+export function listProcesses() {
+  if (process.platform !== 'win32') return [];
+  const result = spawnSync(
+    'powershell',
+    [
+      '-NoProfile',
+      '-Command',
+      'Get-CimInstance Win32_Process | Select-Object ProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress',
+    ],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (result.status !== 0) return [];
+  /** @type {{ ProcessId: number, Name: string, ExecutablePath: string | null, CommandLine: string | null }[]} */
+  const raw = JSON.parse(result.stdout || '[]');
+  return raw.map((entry) => ({
+    pid: entry.ProcessId,
+    name: entry.Name,
+    executable: entry.ExecutablePath,
+    commandLine: entry.CommandLine,
+  }));
+}
+
+/**
+ * The processes whose program or command line lies in the worktree. `albion-gather-lab-1` does not
+ * match `albion-gather-lab-16`: the path must end there or go on with a separator.
+ * @param {string} path
+ * @param {ProcessInfo[]} processes
+ * @param {number} [self] this process, which is never a holder
+ */
+export function holdersOf(path, processes, self = process.pid) {
+  const normalize = (/** @type {string} */ text) =>
+    process.platform === 'win32' ? text.replace(/\//g, '\\').toLowerCase() : text;
+  const target = normalize(resolve(path));
+  const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`${escaped}(?=[\\\\/"'\\s]|$)`);
+  return processes.filter(
+    (entry) =>
+      entry.pid !== self &&
+      [entry.executable, entry.commandLine].some((text) => text && pattern.test(normalize(text))),
+  );
+}
+
+/**
+ * What `done --dry-run` reads from GitHub besides the merged pull requests.
+ * @typedef {{
+ *   issue: (issue: string) => { state: string, title: string, milestone: string | null },
+ *   milestoneOpen: (title: string) => number | null,
+ *   pr: (pr: number) => { body: string, comments: string[] },
+ * }} DoneGitHub
+ */
+
+/**
+ * @param {string} cwd
+ * @returns {DoneGitHub}
+ */
+export function doneGithubCli(cwd) {
+  return {
+    issue: (issue) => {
+      /** @type {{ state: string, title: string, milestone: { title: string } | null }} */
+      const data = JSON.parse(gh(cwd, ['issue', 'view', issue, '--json', 'state,title,milestone']));
+      return { state: data.state, title: data.title, milestone: data.milestone?.title ?? null };
+    },
+    milestoneOpen: (title) => {
+      /** @type {{ title: string, open_issues: number }[]} */
+      const all = JSON.parse(
+        gh(cwd, [
+          'api',
+          'repos/{owner}/{repo}/milestones?state=all',
+          '--jq',
+          '[.[] | {title, open_issues}]',
+        ]),
+      );
+      return all.find((milestone) => milestone.title === title)?.open_issues ?? null;
+    },
+    pr: (pr) => {
+      /** @type {{ body: string, comments: { body: string }[] }} */
+      const data = JSON.parse(gh(cwd, ['pr', 'view', String(pr), '--json', 'body,comments']));
+      return { body: data.body, comments: data.comments.map((comment) => comment.body) };
+    },
+  };
+}
+
+/**
+ * `done --dry-run` (#16, 做法 1): the preflight plus what the skill needs to finish in one go,
+ * changing nothing: the issue and its milestone, the PR's follow-ups and decision record, the
+ * comment of an earlier `/done` run, and the processes that hold the worktree.
+ * @param {{
+ *   cwd: string,
+ *   issue: string,
+ *   mergedPrs?: (primary: string, branch: string) => { number: number, headSha: string }[],
+ *   github?: DoneGitHub,
+ *   processes?: () => ProcessInfo[],
+ * }} options
+ */
+export function dryRun({
+  cwd,
+  issue,
+  mergedPrs = findMergedPrs,
+  github,
+  processes = listProcesses,
+}) {
+  const report = preflight({ cwd, issue, mergedPrs });
+  const hub = github ?? doneGithubCli(report.primary);
+  const info = hub.issue(issue);
+  const pr = report.pr === null ? null : hub.pr(report.pr);
+  const previous = pr?.comments.filter((comment) => comment.includes(DONE_MARKER)).at(-1) ?? null;
+  return {
+    ok: report.problems.length === 0,
+    ...report,
+    issueState: info.state,
+    title: info.title,
+    milestone: info.milestone,
+    milestoneOpen: info.milestone === null ? null : hub.milestoneOpen(info.milestone),
+    followUps: pr ? followUps(pr.body) : null,
+    doneComment: previous,
+    holders: report.directory ? holdersOf(report.path, processes()) : [],
+  };
+}
+
+/**
  * Builds the note for a branch that `done` removed while it was behind its pull request's head.
  * @param {{ pr: number, headSha: string, behind: number }} result
  * @returns {string | null} null when the branch was at the head
@@ -458,8 +1143,9 @@ export function leftoverReport({ path, leftover, removeError }) {
     return [
       `目录没有删掉：${path}`,
       `系统给出的原因：${removeError}`,
+      ...leftover.slice(0, 10).map((file) => `  ${file}`),
       '目录很可能被占用：先归档（或关闭）以这个目录为工作目录的 Claude 会话，再关闭在里面运行的终端和程序，',
-      '然后手动删除这个目录。',
+      '然后重新运行 done（分支已删除时，确认后手动删除这个目录）。',
     ].join('\n');
   }
   if (leftover.length === 0) return null;
@@ -473,26 +1159,68 @@ export function leftoverReport({ path, leftover, removeError }) {
   ].join('\n');
 }
 
-const USAGE = `Usage:
-  node scripts/workspace.mjs start <issue> <type> <slug>
-  node scripts/workspace.mjs check <issue>
-  node scripts/workspace.mjs done <issue>`;
+/** @param {number} ms */
+const seconds = (ms) => `${(ms / 1000).toFixed(1)} 秒`;
 
-function main() {
-  const [command, issue, type, slug] = process.argv.slice(2);
-  const cwd = process.cwd();
-  try {
-    if (command === 'start' && issue && type && slug) {
-      const created = start({ cwd, issue, type, slug });
-      console.log(`已创建工作树：${created.path}（分支 ${created.branch}）`);
-      console.log('之后的编辑、提交、验证和验收都在这个目录里进行。');
-    } else if (command === 'check' && issue) {
-      const result = check({ cwd, issue });
-      (result.ok ? console.log : console.error)(result.message);
-      process.exitCode = result.ok ? 0 : 1;
-    } else if (command === 'done' && issue) {
+const USAGE = `Usage:
+  node scripts/workspace.mjs start <issue> <type> <slug> [--allow-milestone] [--allow-pending]
+  node scripts/workspace.mjs check <issue>
+  node scripts/workspace.mjs done <issue>... [--dry-run] [--since <commit>]`;
+
+/**
+ * @param {string[]} argv
+ * @returns {{ positional: string[], flags: Set<string>, since: string | undefined }}
+ */
+function parseArgs(argv) {
+  const positional = [];
+  const flags = new Set();
+  let since;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] ?? '';
+    if (arg === '--since') since = argv[++i];
+    else if (arg.startsWith('--')) flags.add(arg);
+    else positional.push(arg);
+  }
+  return { positional, flags, since };
+}
+
+/**
+ * @param {string} cwd
+ * @param {string[]} issues
+ * @param {Set<string>} flags
+ * @param {string | undefined} since
+ */
+function mainDone(cwd, issues, flags, since) {
+  if (flags.has('--dry-run')) {
+    const reports = issues.map((issue) => {
+      try {
+        return dryRun({ cwd, issue });
+      } catch (error) {
+        if (!(error instanceof WorkspaceError)) throw error;
+        return { ok: false, issue: Number(issue), problems: [error.message] };
+      }
+    });
+    console.log(JSON.stringify(reports, null, 2));
+    process.exitCode = reports.every((report) => report.ok) ? 0 : 1;
+    return;
+  }
+  const primary = primaryRoot(cwd);
+  const trash = emptyTrash(primary);
+  if (trash.kept > 0)
+    console.log(`回收目录里还有 ${trash.kept} 项被占用，下次再清：${trashPath(primary)}`);
+  const first = since ?? mustGit(primary, ['rev-parse', 'HEAD']);
+  let failed = false;
+  for (const issue of issues) {
+    try {
       const result = done({ cwd, issue });
-      console.log(`PR #${result.pr} 已合并：已删除工作树 ${result.path} 和分支 ${result.branch}`);
+      console.log(
+        `Issue #${issue}：PR #${result.pr} 已合并：已删除工作树 ${result.path} 和分支 ${result.branch}${result.resumed ? '（接着上一次没做完的收尾）' : ''}`,
+      );
+      if (result.trashed.length > 0) {
+        console.log(
+          `  有 ${result.trashed.length} 个被占用的文件移到了回收目录 ${trashPath(primary)}`,
+        );
+      }
       const behind = behindReport(result);
       if (behind) console.log(behind);
       console.log(
@@ -503,8 +1231,57 @@ function main() {
       const report = leftoverReport(result);
       if (report) {
         console.error(report);
-        process.exitCode = 1;
+        failed = true;
       }
+    } catch (error) {
+      if (!(error instanceof WorkspaceError)) throw error;
+      console.error(`Issue #${issue}：${error.message}`);
+      failed = true;
+    }
+  }
+  const tooling = toolingReport(
+    toolingChanges(primary, first, mustGit(primary, ['rev-parse', 'HEAD'])),
+  );
+  if (tooling) console.log(tooling);
+  process.exitCode = failed ? 1 : 0;
+}
+
+/**
+ * @param {string} cwd
+ * @param {string[]} args
+ * @param {Set<string>} flags
+ */
+async function mainStart(cwd, [issue = '', type = '', slug = ''], flags) {
+  const result = await startIssue({
+    cwd,
+    issue,
+    type,
+    slug,
+    allowMilestone: flags.has('--allow-milestone'),
+    allowPending: flags.has('--allow-pending'),
+  });
+  console.log(`Issue #${issue}：${result.title}`);
+  for (const note of result.notes) console.log(note);
+  console.log(`已创建工作树：${result.path}（分支 ${result.branch}），已指派给自己`);
+  console.log('耗时：');
+  for (const { step, ms } of result.timings) console.log(`  ${step}：${seconds(ms)}`);
+  console.log(`  合计：${seconds(result.totalMs)}（npm ci 和 uv sync 同时运行）`);
+  console.log('之后的编辑、提交、验证和验收都在这个目录里进行。');
+}
+
+async function main() {
+  const [command, ...rest] = process.argv.slice(2);
+  const { positional, flags, since } = parseArgs(rest);
+  const cwd = process.cwd();
+  try {
+    if (command === 'start' && positional.length === 3) {
+      await mainStart(cwd, positional, flags);
+    } else if (command === 'check' && positional.length === 1) {
+      const result = check({ cwd, issue: positional[0] ?? '' });
+      (result.ok ? console.log : console.error)(result.message);
+      process.exitCode = result.ok ? 0 : 1;
+    } else if (command === 'done' && positional.length > 0) {
+      mainDone(cwd, positional, flags, since);
     } else {
       console.error(USAGE);
       process.exitCode = 2;
@@ -517,5 +1294,5 @@ function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main();
+  await main();
 }

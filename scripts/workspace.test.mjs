@@ -6,19 +6,32 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, afterEach, before, beforeEach, describe, it as nodeIt, mock } from 'node:test';
 import {
+  DONE_MARKER,
   WORK_DIRS,
   WorkspaceError,
   behindReport,
+  dryRun,
+  emptyTrash,
+  followUps,
+  holdersOf,
+  install,
+  pendingDecision,
+  startIssue as startWithChecks,
+  startPreflight,
+  toolingChanges,
+  toolingReport,
+  trashPath,
   branchName,
   check,
   done,
@@ -114,7 +127,7 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 const startIssue = (issue = '7', slug = 'example') =>
-  start({ cwd: primary, issue, type: 'chore', slug, install: false });
+  start({ cwd: primary, issue, type: 'chore', slug });
 
 /** Publishes a commit to origin/main without the primary checkout knowing about it. */
 function advanceRemoteMain() {
@@ -447,13 +460,299 @@ describe('done', () => {
     assert.strictEqual(result.synced, false);
     assert.strictEqual(git(primary, 'rev-parse', 'HEAD'), before);
   });
+
+  /** Does what a `git worktree remove` that fails half way does: Git unregisters, files stay. */
+  const halfRemove = (/** @type {string} */ path) => {
+    rmSync(join(path, '.git'));
+    git(primary, 'worktree', 'prune');
+  };
+
+  it('finishes the job when git worktree remove gave up half way (#16 标准 10)', () => {
+    const issue = pushedIssue();
+    const removeWorktree = mock.fn((/** @type {string} */ _primary, /** @type {string} */ path) => {
+      halfRemove(path);
+      return { ok: false, stderr: 'error: failed to delete: Invalid argument' };
+    });
+    const result = done({
+      cwd: primary,
+      issue: '7',
+      mergedPrs: merged(issue.tip),
+      removeWorktree,
+      delayMs: 0,
+    });
+    assert.strictEqual(result.resumed, true);
+    assert.strictEqual(removeWorktree.mock.callCount(), 1);
+    assert.strictEqual(existsSync(issue.path), false);
+    assert.strictEqual(exists(primary, `refs/heads/${issue.branch}`), false);
+    assert.strictEqual(result.synced, true);
+  });
+
+  it('can be run again after it stopped half way, and still checks the commits (#16 标准 10)', () => {
+    const issue = pushedIssue();
+    halfRemove(issue.path);
+    assert.ok(listWorktrees(primary).every((entry) => entry.path !== issue.path));
+    // A commit the pull request never got: refused, nothing deleted.
+    publishPullHead(issue.tip);
+    const extra = commitFile(primary, 'unrelated.txt');
+    git(primary, 'branch', '-f', issue.branch, extra);
+    assert.throws(
+      () => done({ cwd: primary, issue: '7', mergedPrs: merged(issue.tip) }),
+      /合并之后还有新的提交/,
+    );
+    assert.ok(stillThere(issue));
+    git(primary, 'branch', '-f', issue.branch, issue.tip);
+    git(primary, 'reset', '--quiet', '--hard', 'origin/main');
+    const result = done({ cwd: primary, issue: '7', mergedPrs: merged(issue.tip) });
+    assert.strictEqual(result.resumed, true);
+    assert.strictEqual(stillThere(issue), false);
+    assert.strictEqual(existsSync(issue.path), false);
+  });
+
+  it('retries git worktree remove while the worktree is still registered (#16 标准 12)', () => {
+    const issue = pushedIssue();
+    let calls = 0;
+    const removeWorktree = (/** @type {string} */ cwd, /** @type {string} */ path) => {
+      calls += 1;
+      if (calls === 1) return { ok: false, stderr: 'Permission denied' };
+      return { ok: true, stderr: '' };
+    };
+    // The second call "succeeds" without deleting; remove the worktree for real so the rest runs.
+    const real = (/** @type {string} */ cwd, /** @type {string} */ path) => {
+      const result = removeWorktree(cwd, path);
+      if (result.ok) git(primary, 'worktree', 'remove', path);
+      return result;
+    };
+    const result = done({
+      cwd: primary,
+      issue: '7',
+      mergedPrs: merged(issue.tip),
+      removeWorktree: real,
+      delayMs: 0,
+    });
+    assert.strictEqual(calls, 2);
+    assert.strictEqual(result.resumed, false);
+    assert.strictEqual(stillThere(issue), false);
+  });
+
+  it('gives up after the last attempt and keeps the branch when the worktree stays registered', () => {
+    const issue = pushedIssue();
+    const removeWorktree = mock.fn(() => ({ ok: false, stderr: 'Permission denied' }));
+    assert.throws(
+      () =>
+        done({
+          cwd: primary,
+          issue: '7',
+          mergedPrs: merged(issue.tip),
+          removeWorktree,
+          attempts: 3,
+          delayMs: 0,
+        }),
+      /删除工作树失败，分支和目录都还在[\s\S]*重新运行 done/,
+    );
+    assert.strictEqual(removeWorktree.mock.callCount(), 3);
+    assert.ok(stillThere(issue));
+  });
+
+  it('dry run reports everything and changes nothing (#16 标准 1)', () => {
+    const issue = pushedIssue();
+    writeFileSync(join(issue.path, 'draft.txt'), 'not committed\n');
+    const body = [
+      '## 风险与后续',
+      '### 未验证',
+      '无（x）',
+      '### 决定记录',
+      '| 事项 | 推荐和理由 | 决定 | 跟进 |',
+      '### 后续',
+      '- [Claude] 合并后 main 上的 CI 通过',
+      '- [用户] 在网页上确认表单',
+      '- [另开 Issue] 截屏偶尔黑帧 #120',
+      '- 没有标记的一条',
+    ].join('\n');
+    const report = dryRun({
+      cwd: primary,
+      issue: '7',
+      mergedPrs: merged(issue.tip),
+      github: {
+        issue: () => ({ state: 'CLOSED', title: 'Example', milestone: 'v0.2' }),
+        milestoneOpen: () => 3,
+        pr: () => ({ body, comments: ['hi', `${DONE_MARKER}\n- [x] CI 通过`] }),
+      },
+      processes: () => [
+        {
+          pid: 1,
+          name: 'python.exe',
+          executable: join(issue.path, '.venv', 'python'),
+          commandLine: null,
+        },
+        { pid: 2, name: 'other', executable: '/usr/bin/other', commandLine: 'other' },
+      ],
+    });
+    assert.strictEqual(report.ok, false);
+    assert.strictEqual(report.uncommitted, 1);
+    assert.deepStrictEqual(report.problems, [
+      `工作树里还有 1 个未提交的改动，没有删除：${issue.path}`,
+    ]);
+    assert.strictEqual(report.pr, 12);
+    assert.strictEqual(report.commitsInPr, true);
+    assert.strictEqual(report.branch, issue.branch);
+    assert.strictEqual(report.issueState, 'CLOSED');
+    assert.strictEqual(report.milestoneOpen, 3);
+    assert.deepStrictEqual(report.followUps?.claude, ['合并后 main 上的 CI 通过']);
+    assert.deepStrictEqual(report.followUps?.user, ['在网页上确认表单']);
+    assert.deepStrictEqual(report.followUps?.issue, ['截屏偶尔黑帧 #120']);
+    assert.deepStrictEqual(report.followUps?.untagged, ['没有标记的一条']);
+    assert.match(report.followUps?.decisions ?? '', /事项/);
+    assert.match(report.doneComment ?? '', /CI 通过/);
+    assert.deepStrictEqual(
+      report.holders.map((holder) => holder.pid),
+      [1],
+    );
+    assert.ok(stillThere(issue));
+    assert.ok(existsSync(join(issue.path, 'draft.txt')));
+  });
+
+  it('dry run passes when the worktree is ready to go', () => {
+    const issue = pushedIssue();
+    const report = dryRun({
+      cwd: primary,
+      issue: '7',
+      mergedPrs: merged(issue.tip),
+      github: {
+        issue: () => ({ state: 'CLOSED', title: 'Example', milestone: null }),
+        milestoneOpen: () => null,
+        pr: () => ({ body: '', comments: [] }),
+      },
+      processes: () => [],
+    });
+    assert.strictEqual(report.ok, true);
+    assert.strictEqual(report.milestoneOpen, null);
+    assert.strictEqual(report.doneComment, null);
+    assert.ok(stillThere(issue));
+  });
+
+  it('reports the tooling files a fast-forward brought in (#16 标准 5)', () => {
+    const before = git(primary, 'rev-parse', 'HEAD');
+    mkdirSync(join(primary, 'scripts'));
+    commitFile(primary, 'scripts/new.mjs');
+    mkdirSync(join(primary, 'docs'));
+    const after = commitFile(primary, 'docs/note.md');
+    assert.deepStrictEqual(toolingChanges(primary, before, after), ['scripts/new.mjs']);
+    assert.deepStrictEqual(toolingChanges(primary, after, after), []);
+    assert.match(toolingReport(['scripts/new.mjs']) ?? '', /建议新开一个调度会话/);
+    assert.strictEqual(toolingReport([]), null);
+  });
+});
+
+describe('recycle folder (#16 标准 11)', () => {
+  /**
+   * Makes `remove` fail for files "held by another process", as Windows does for a loaded .pyd.
+   * A held file that was moved away is free again, like on Windows.
+   * @param {string[]} held
+   */
+  function holding(held) {
+    return (/** @type {string} */ path, /** @type {{ recursive: boolean }} */ options) => {
+      const blocked = held.find(
+        (file) =>
+          existsSync(file) &&
+          (file === path || file.startsWith(`${path}/`) || file.startsWith(`${path}\\`)),
+      );
+      if (blocked) throw new Error(`EPERM: operation not permitted, unlink '${blocked}'`);
+      rmSync(path, options);
+    };
+  }
+
+  it('moves held ignored files out of the way and removes the directory', () => {
+    const dir = join(root, 'repo-7');
+    const pyd = join(dir, '.venv', 'Lib', 'site-packages', '_core.pyd');
+    mkdirSync(dirname(pyd), { recursive: true });
+    writeFileSync(pyd, 'binary\n');
+    writeFileSync(join(dir, 'README.md'), 'committed\n');
+    const trash = trashPath(primary);
+    const result = removeLeftovers(dir, holding([pyd]), { all: true, trash });
+    assert.deepStrictEqual(result, { files: [], trashed: [pyd] });
+    assert.strictEqual(existsSync(dir), false);
+    assert.strictEqual(readdirSync(trash).length, 1);
+  });
+
+  it('does not move a held file outside .venv and node_modules, and reports it', () => {
+    const dir = join(root, 'repo-7');
+    const tracked = join(dir, 'src', 'module.py');
+    mkdirSync(dirname(tracked), { recursive: true });
+    writeFileSync(tracked, 'code\n');
+    const result = removeLeftovers(dir, holding([tracked]), {
+      all: true,
+      trash: trashPath(primary),
+    });
+    assert.deepStrictEqual(result.files, [tracked]);
+    assert.deepStrictEqual(result.trashed, []);
+    assert.match(result.error ?? '', /没有移走/);
+    assert.ok(existsSync(tracked));
+    assert.strictEqual(existsSync(trashPath(primary)), false);
+  });
+
+  it('empties the files no one holds any more on the next run, and keeps the held ones', () => {
+    const trash = trashPath(primary);
+    mkdirSync(trash);
+    writeFileSync(join(trash, 'free.pyd'), 'x\n');
+    writeFileSync(join(trash, 'held.pyd'), 'x\n');
+    const result = emptyTrash(primary, holding([join(trash, 'held.pyd')]));
+    assert.deepStrictEqual(result, { removed: 1, kept: 1 });
+    assert.deepStrictEqual(readdirSync(trash), ['held.pyd']);
+    assert.deepStrictEqual(emptyTrash(primary), { removed: 1, kept: 0 });
+    assert.strictEqual(existsSync(trash), false);
+  });
+
+  it('sits next to the primary checkout, outside every checkout', () => {
+    assert.strictEqual(trashPath(primary), join(root, '.agl-trash'));
+  });
+});
+
+describe('holdersOf', () => {
+  const path = join(tmpdir(), 'repo-16');
+  /** @param {number} pid @param {string | null} executable @param {string | null} commandLine */
+  const proc = (pid, executable, commandLine = null) => ({
+    pid,
+    name: 'x',
+    executable,
+    commandLine,
+  });
+
+  it('finds programs and command lines inside the worktree, not in a sibling with a longer number', () => {
+    const found = holdersOf(
+      path,
+      [
+        proc(1, join(path, '.venv', 'Scripts', 'python.exe')),
+        proc(2, 'node', `node "${join(path, 'scripts', 'x.mjs')}"`),
+        proc(3, join(`${path}0`, 'python.exe')),
+        proc(4, 'pwsh', `pwsh -c cd ${path}`),
+        proc(5, null, null),
+      ],
+      999,
+    );
+    assert.deepStrictEqual(
+      found.map((entry) => entry.pid),
+      [1, 2, 4],
+    );
+  });
+
+  it('never lists the running process itself', () => {
+    assert.deepStrictEqual(holdersOf(path, [proc(7, join(path, 'node'))], 7), []);
+  });
+});
+
+describe('followUps', () => {
+  it('reads the whole risks section of an old PR without ### 后续', () => {
+    const result = followUps('## 风险与后续\n- 合并后确认 CI\n');
+    assert.deepStrictEqual(result.untagged, ['合并后确认 CI']);
+    assert.strictEqual(result.decisions, null);
+  });
 });
 
 describe('removeLeftovers', () => {
   it('removes a directory that holds only empty directories', () => {
     const dir = join(root, 'shell');
     mkdirSync(join(dir, 'node_modules', '@demo'), { recursive: true });
-    assert.deepStrictEqual(removeLeftovers(dir), { files: [] });
+    assert.deepStrictEqual(removeLeftovers(dir), { files: [], trashed: [] });
     assert.strictEqual(existsSync(dir), false);
   });
 
@@ -463,12 +762,16 @@ describe('removeLeftovers', () => {
     writeFileSync(join(dir, 'node_modules', 'locked.dll'), 'still here\n');
     assert.deepStrictEqual(removeLeftovers(dir), {
       files: [join(dir, 'node_modules', 'locked.dll')],
+      trashed: [],
     });
     assert.strictEqual(existsSync(join(dir, 'node_modules', 'locked.dll')), true);
   });
 
   it('does nothing when the directory is already gone', () => {
-    assert.deepStrictEqual(removeLeftovers(join(root, 'never-existed')), { files: [] });
+    assert.deepStrictEqual(removeLeftovers(join(root, 'never-existed')), {
+      files: [],
+      trashed: [],
+    });
   });
 
   it('reports the real reason when the directory cannot be removed', () => {
@@ -479,6 +782,7 @@ describe('removeLeftovers', () => {
     };
     assert.deepStrictEqual(removeLeftovers(dir, busy), {
       files: [],
+      trashed: [],
       error: "EBUSY: resource busy or locked, rmdir 'shell'",
     });
   });
@@ -547,7 +851,10 @@ describe('command line', () => {
   it('prints a refusal as a message, not as a stack trace', () => {
     const result = cli(primary, 'done', '7');
     assert.strictEqual(result.code, 1);
-    assert.strictEqual(result.stderr.trim(), `没有找到 Issue #7 的工作树：${join(root, 'repo-7')}`);
+    assert.strictEqual(
+      result.stderr.trim(),
+      `Issue #7：没有找到 Issue #7 的工作树：${join(root, 'repo-7')}`,
+    );
   });
 
   each([[[]], [['start', '7']], [['unknown', '7']]])('exits 2 with usage for %j', (args) => {
