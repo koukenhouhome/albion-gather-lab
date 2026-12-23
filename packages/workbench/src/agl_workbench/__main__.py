@@ -13,6 +13,7 @@ from agl_io.input.win32 import open_input_controller
 from agl_io.window import default_system
 from agl_workbench.config import HOST, ConfigError, WorkbenchConfig, config_from_env
 from agl_workbench.decisions import DecisionLog
+from agl_workbench.detector import node_detector
 from agl_workbench.evidence import KEEP_MARKER, SIZE_LIMIT_BYTES, clean_up
 from agl_workbench.eyes import Eyes
 from agl_workbench.service import Workbench, running_commit
@@ -45,6 +46,9 @@ def open_workbench(config: WorkbenchConfig) -> Workbench:
     controller = open_input_controller(
         eyes, audit=AuditLog(config.audit_dir), owner_marker=config.owner_marker
     )
+    detector, no_detector = node_detector(config.data_root)
+    if detector is None:
+        print(f"agent: cannot start: {no_detector}", flush=True)
     return Workbench(
         eyes,
         controller,
@@ -53,6 +57,8 @@ def open_workbench(config: WorkbenchConfig) -> Workbench:
         frames_dir=config.frames_dir,
         recordings_dir=config.recordings_dir,
         commit=running_commit(),
+        detector=detector,
+        no_detector=no_detector,
     )
 
 

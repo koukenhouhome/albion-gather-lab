@@ -57,7 +57,14 @@ the game is minimized, it beeps, so the user notices even away from the conversa
 The agent (Issue #29, ADR 0013): the rule agent runs here as a hosted task (`AgentHost`) on the
 same controller, so Claude and the agent share one emergency stop, one lease and one audit log.
 While the agent holds the lease Claude's `acquire_input` is refused (`lease_held_by_other`);
-closing the workbench stops the agent first.
+closing the workbench stops the agent first. Issue #89 added the task itself
+(`agl_workbench.agent_task`), started and stopped by `start_agent` and `stop_agent` (the page and
+the MCP tools of the same names). The guard watches the agent's lease as it watches Claude's, so
+`engaged`, `guard_blind` and `guard_error` take input from either. The agent's decisions are
+written by `agent_decision` with `decider=agent`, record first as for Claude; their frames are
+saved on threads of their own, a `node_done` clip included (Issue #89, decision 4): the agent does
+not stop for five seconds after every node. A failure to save shows in the agent's status and on
+the console, and the record stays.
 
 Watching (Issue #67): `peek_state` runs the same tree for the live page and changes nothing that
 input depends on: it pins no frame, keeps no snapshot and does not count its frame as seen, so the
@@ -80,6 +87,7 @@ from typing import Final
 
 from pydantic import ValidationError
 
+from agl_agent.policy import GatherParams
 from agl_agent.state import ENGAGED, GAME_TREE, Classification, Scene, has_picture
 from agl_contracts import (
     Action,
@@ -105,7 +113,8 @@ from agl_io.input import (
     Reason,
 )
 from agl_io.window import GameProbe
-from agl_workbench.agent_host import AgentHost
+from agl_workbench.agent_host import AgentHost, AgentOutcome
+from agl_workbench.agent_task import DetectorFactory, RuleAgentTask
 from agl_workbench.change import changed_regions
 from agl_workbench.decisions import DecisionSink, new_run_id
 from agl_workbench.evidence import (
@@ -130,6 +139,7 @@ from agl_workbench.screenshot import ImageFormat, Region, Screenshot, Screenshot
 from agl_workbench.status import (
     PAUSE_ONLY,
     PAUSE_OR_CONSENT,
+    AgentStatus,
     CaptureStatus,
     ConsentClearStatus,
     FocusStatus,
@@ -155,6 +165,10 @@ SNAPSHOTS_KEPT: Final = PINNED_FRAMES
 snapshot whose frame has been pushed out can no longer be the basis of input."""
 STORAGE_MEASURE_S: Final = 60
 """How long a measured size of the frames root is shown before it is measured again."""
+
+
+class AgentUnavailableError(RuntimeError):
+    """The agent cannot start: no node detector (the workbench runs without the detect group)."""
 
 
 class DecisionError(ValueError):
@@ -204,13 +218,19 @@ class Workbench:
         background: bool = True,
         disk_free: Callable[[Path], int] | None = None,
         alert: Callable[[], None] | None = None,
+        detector: DetectorFactory | None = None,
+        no_detector: str = "the workbench was started without a node detector",
+        agent_params: GatherParams | None = None,
+        agent_tick_s: float | None = None,
     ) -> None:
         """`background=False` starts no watcher threads; tests drive those by hand.
 
         `frames_dir` keeps the frames decisions cite, one directory per run (Issue #55);
         `recordings_dir` the recordings (Issue #68); `disk_free` replaces the free-space probe
         of the recorder and the status in tests; `alert` the beep when the game cannot be
-        brought to the foreground (Issue #39)."""
+        brought to the foreground (Issue #39); `detector` loads the agent's node detector, and
+        `no_detector` says why there is none (Issue #89); `agent_params` and `agent_tick_s` replace
+        the agent's rules' settings and pace in tests."""
         self._eyes = eyes
         self._alert = alert or beep
         self._last_focus: tuple[FocusResult, bool, int] | None = None
@@ -224,6 +244,13 @@ class Workbench:
         """One input call at a time, observation included, so changes are not mixed up."""
         self._controller = controller
         self._agent = AgentHost(controller, now_ns=now_ns)
+        self._detector = detector
+        self._no_detector = no_detector
+        self._agent_params = agent_params
+        self._agent_tick_s = agent_tick_s
+        self._agent_task: RuleAgentTask | None = None
+        self._agent_evidence_problem: str | None = None
+        """The last failure to save the agent's evidence; None while every save worked."""
         self._screenshot_dir = screenshot_dir
         self._commit = commit
         self._now_ns = now_ns
@@ -290,8 +317,116 @@ class Workbench:
 
     @property
     def agent(self) -> AgentHost:
-        """The host of the agent task (Issue #29); its entry points come with Issue #89."""
+        """The host of the agent task (Issue #29); `start_agent` and `stop_agent` drive it."""
         return self._agent
+
+    @property
+    def clock(self) -> SessionClock:
+        """The session clock snapshots and decisions are stamped with."""
+        return self._session
+
+    def game_in_front(self) -> bool:
+        """Whether the game window is the foreground window (or there is no window to bring)."""
+        window = self._eyes.probe().window
+        return window is None or window.foreground
+
+    # --- the agent (Issue #89) -----------------------------------------------------------------
+
+    def start_agent(self) -> AgentStatus:
+        """Start the rule agent; raises `AgentUnavailableError` without a detector and
+        `AgentBusyError` while it runs. It takes the lease itself, once its detector is loaded."""
+        if self._detector is None:
+            raise AgentUnavailableError(self._no_detector)
+        task = RuleAgentTask(self, self._detector, self._agent_params, tick_s=self._agent_tick_s)
+        self._agent.start(task)
+        self._agent_task = task
+        self._agent_evidence_problem = None
+        return self.agent_status()
+
+    def stop_agent(self, actor: Actor, detail: str = "") -> AgentStatus:
+        """Take the lease from the agent and end it; harmless when it does not run."""
+        self._agent.stop(actor, detail)
+        return self.agent_status()
+
+    def agent_status(self) -> AgentStatus:
+        run = self._agent.status()
+        task = self._agent_task
+        mode, nodes_done = (None, 0) if task is None else task.progress()
+        now = self._now_ns()
+        return AgentStatus(
+            available=self._detector is not None,
+            unavailable_reason=None if self._detector is not None else self._no_detector,
+            task=None if run is None else run.task,
+            outcome=None if run is None else run.outcome.value,
+            reason=None if run is None else run.reason,
+            detail="" if run is None else run.detail,
+            running=run is not None and run.outcome is AgentOutcome.RUNNING,
+            elapsed_s=(
+                None if run is None else round(((run.ended_ns or now) - run.started_ns) / 1e9, 1)
+            ),
+            mode=None if mode is None else mode.value,
+            nodes_done=nodes_done,
+            evidence_problem=self._agent_evidence_problem,
+        )
+
+    def agent_decision(
+        self,
+        kind: DecisionKind,
+        snapshot_id: str,
+        decision: str,
+        reason: str,
+        *,
+        intent_id: str | None = None,
+        frames: tuple[int, ...] = (),
+        cited: list[Frame] | None = None,
+        expect: str | None = None,
+    ) -> DecisionRecord:
+        """Write one of the agent's decisions (`decider=agent`); raise `DecisionError` if it
+        cannot be written, so an input decision's intent is never sent.
+
+        The snapshot's frame and the `cited` frames are saved on a thread of their own; for a
+        `node_done` the clip around it too (Issue #89, decision 4)."""
+        snapshot, snapshot_frame = self._kept(snapshot_id)
+        record = self._record(
+            kind,
+            snapshot,
+            decision,
+            reason,
+            intent_id=intent_id,
+            frames=frames,
+            expect=expect,
+            decider=Issuer.AGENT,
+        )
+        if kind is not DecisionKind.INPUT:  # an input's frame is saved after the input
+            to_save = ([] if snapshot_frame is None else [snapshot_frame]) + list(cited or [])
+            self._save_agent_evidence(record, to_save, clip=kind is DecisionKind.NODE_DONE)
+        return record
+
+    def save_agent_frames(self, frames: list[Frame]) -> None:
+        """Save frames an agent decision rests on, off the agent's thread."""
+        self._save_agent_evidence(None, frames, clip=False)
+
+    def _save_agent_evidence(
+        self, record: DecisionRecord | None, frames: list[Frame], *, clip: bool
+    ) -> None:
+        def save() -> None:
+            note: str | None
+            if clip and record is not None:
+                try:
+                    _, note = self._save_node_done(record, frames)
+                except DecisionError as error:
+                    note = str(error)
+            else:
+                saved, note = self._save_quietly(frames)
+                note = None if saved else note
+            if note is not None:
+                self._agent_evidence_problem = note
+                print(f"warning: agent evidence: {note}", file=sys.stderr, flush=True)
+
+        saver = threading.Thread(target=save, name="agl-agent-evidence", daemon=True)
+        self._evidence = [thread for thread in self._evidence if thread.is_alive()]
+        self._evidence.append(saver)
+        saver.start()
 
     def close(self) -> None:
         with contextlib.suppress(Exception):  # nothing may keep the rest from shutting down
@@ -340,6 +475,8 @@ class Workbench:
         `GUARD_INTERVAL_S`; tests call it by hand."""
         with self._lease_lock:
             lease = self._lease
+        if lease is None or not self._controller.holds_lease(lease):
+            lease = self._agent.lease()  # one lease at a time: Claude's or the agent's
         return self._check_lease(lease, blind_check=True)
 
     def wait_for_evidence(self, timeout_s: float = 5.0) -> None:
@@ -450,6 +587,7 @@ class Workbench:
                 last_error=view.stats.last_error,
             ),
             input=self.input_status(),
+            agent=self.agent_status(),
             recording=self._recorder.status(),
             storage=self.storage_status(),
             service=ServiceStatus(
@@ -781,10 +919,18 @@ class Workbench:
         intent_id: str | None,
         frames: tuple[int, ...] = (),
         expect: str | None = None,
+        decider: Issuer = Issuer.CLAUDE,
     ) -> DecisionRecord:
         """Build and write one decision record; raise `DecisionError` if either fails."""
         record = self._build(
-            kind, snapshot, decision, reason, intent_id=intent_id, frames=frames, expect=expect
+            kind,
+            snapshot,
+            decision,
+            reason,
+            intent_id=intent_id,
+            frames=frames,
+            expect=expect,
+            decider=decider,
         )
         self._write(record)
         return record
@@ -799,13 +945,14 @@ class Workbench:
         intent_id: str | None,
         frames: tuple[int, ...] = (),
         expect: str | None = None,
+        decider: Issuer = Issuer.CLAUDE,
     ) -> DecisionRecord:
         """A decision record, not yet written; raise `DecisionError` if it is invalid."""
         try:
             record = DecisionRecord(
                 decision_id=f"decision-{uuid.uuid4().hex[:12]}",
                 ts=self._session.stamp(),
-                decider=Issuer.CLAUDE,
+                decider=decider,
                 kind=kind,
                 intent_id=intent_id,
                 snapshot=snapshot,

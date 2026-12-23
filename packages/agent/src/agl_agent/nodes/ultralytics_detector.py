@@ -1,8 +1,9 @@
 """The V2 tin ore detector on Ultralytics, for the live path (Issue #87).
 
-Needs the optional `detect` dependency group. Ultralytics itself is still imported only by
-`agl_agent.baseline_eval.runner` (Issue #33 license review): this module gets the model from
-`runner.load_model` and treats it as `Any`, converting results to plain values right here.
+Needs the optional `detect` dependency group. Ultralytics itself is imported only by
+`agl_agent.nodes.yolo` (Issue #33 license review; moved there from `baseline_eval.runner` by #89):
+this module gets the model from `yolo.load_model` and treats it as `Any`, converting results to
+plain values right here.
 
 Settings match the baseline evaluation (docs/models/tin_ore_v2.md): imgsz 960, NMS IoU 0.7,
 at most 100 detections, FP32 by default (Issue #87, decision 3).
@@ -14,19 +15,19 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from agl_agent.baseline_eval.runner import (
-    AUDIT_MAX_DET,
-    IMGSZ,
-    NMS_IOU,
-    configure_ultralytics,
-    load_model,
-    model_names,
-)
 from agl_agent.nodes.detector import (
     DEFAULT_MIN_CONFIDENCE,
     BgrImage,
     RawDetection,
     model_version_from_sha256,
+)
+from agl_agent.nodes.yolo import (
+    IMGSZ,
+    MAX_DET,
+    NMS_IOU,
+    configure_ultralytics,
+    load_model,
+    model_names,
 )
 
 
@@ -103,7 +104,7 @@ class UltralyticsNodeDetector:
             imgsz=IMGSZ,
             conf=self._min_confidence,
             iou=NMS_IOU,
-            max_det=AUDIT_MAX_DET,
+            max_det=MAX_DET,
             quantize=16 if self._fp16 else None,
             device=self._device,
             verbose=False,

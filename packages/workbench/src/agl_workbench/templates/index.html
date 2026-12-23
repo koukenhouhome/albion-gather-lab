@@ -71,6 +71,17 @@
       </button>
     </form>
     <p id="recording-result" role="status"></p>
+    <h2 id="agent-title">规则 agent</h2>
+    <p class="note">
+      agent
+      自己申请输入租约，找画面里的锡矿、走过去采，采完找下一个；看不到矿或遇到需要人处理的情况就交还给你。急停、你的键鼠输入和目标框都会让它立即停下。
+    </p>
+    {% with oob = false %}{% include "agent_state.html" %}{% endwith %}
+    <div class="agent-controls" aria-labelledby="agent-title">
+      <button type="button" hx-post="/agent/start" hx-target="#agent-result">启动 agent</button>
+      <button type="button" hx-post="/agent/stop" hx-target="#agent-result">停止 agent</button>
+    </div>
+    <p id="agent-result" role="status"></p>
   </section>
 </div>
 {% endblock %}

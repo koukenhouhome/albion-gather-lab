@@ -11,12 +11,13 @@ The live page (`/live`, Issue #67) shows what the state tree concludes, once a s
 `LiveMonitor`. It only reads: no snapshot is kept and no frame pinned.
 
 Writes (Issue #68, ADR 0011 decision 4 as revised): starting and stopping a recording writes to
-disk, so those requests need more than `LocalOnly`'s checks. A synchronizer token, drawn anew at
+disk, and starting the rule agent (Issue #89) lets it send input, so those requests need more
+than `LocalOnly`'s checks. A synchronizer token, drawn anew at
 every start, is rendered into our page and sent back by HTMX in `X-AGL-CSRF` (`hx-headers`); other
 sites cannot read our page, so they cannot know it. The request must also carry an `Origin`, and it
 must be ours: `LocalOnly` lets requests without one through, for programs that are not browsers,
-and those use the MCP tools instead. The stop button keeps needing neither: stopping is always
-safe, and must work from a page whose token went stale.
+and those use the MCP tools instead. The stop button and the agent's stop button keep needing
+neither: stopping is always safe, and must work from a page whose token went stale.
 
 Every page extends `base.html` (Issue #77): one `<head>`, the top navigation (`NAV`) and the
 safety strip, a fragment of its own (`/status/strip`) polled every second, with the stop button
@@ -47,6 +48,7 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agl_contracts import Actor
+from agl_workbench.agent_host import AgentBusyError
 from agl_workbench.config import HOST, WorkbenchConfig
 from agl_workbench.live import LiveMonitor, path_text
 from agl_workbench.mcp_tools import build_mcp
@@ -64,7 +66,7 @@ from agl_workbench.recorder import (
     Via,
 )
 from agl_workbench.security import BearerToken, LocalOnly
-from agl_workbench.service import Workbench
+from agl_workbench.service import AgentUnavailableError, Workbench
 from agl_workbench.status import (
     PAUSE_OR_CONSENT,
     CaptureStatus,
@@ -345,6 +347,42 @@ def recording_text(status: WorkbenchStatus) -> str:
     return "没有在录"
 
 
+AGENT_OUTCOMES: Final = {
+    "running": "运行中",
+    "finished": "已结束（agent 自己交还）",
+    "stopped": "已停止",
+    "lost_input": "失去租约后结束",
+    "denied": "没拿到租约，已结束",
+    "crashed": "出错结束",
+}
+AGENT_MODES: Final = {
+    "seek": "找矿",
+    "approach": "走向矿",
+    "detour": "绕行",
+    "gather": "采集中",
+    "wait": "等画面稳定",
+    "finished": "已交还",
+}
+
+
+def agent_text(status: WorkbenchStatus) -> str:
+    """One line on the status page about the rule agent (Issue #89)."""
+    agent = status.agent
+    if not agent.available:
+        return f"不能启动：{agent.unavailable_reason}"
+    if agent.outcome is None:
+        return "还没运行过"
+    text = AGENT_OUTCOMES.get(agent.outcome, agent.outcome)
+    if agent.reason:
+        text += f"（{agent.reason}）"
+    if agent.running and agent.mode:
+        text += f"，{AGENT_MODES.get(agent.mode, agent.mode)}"
+    text += f"，采完 {agent.nodes_done} 个"
+    if agent.elapsed_s is not None:
+        text += f"，{agent.elapsed_s:.0f} 秒"
+    return text
+
+
 def create_app(
     workbench: Workbench,
     config: WorkbenchConfig,
@@ -403,6 +441,7 @@ def create_routes(
             "lamps": lamps(status),
             "diagnosis": diagnosis(status, wall(), DEFAULT_MIN_FREE_GB),
             "recording": recording_text(status),
+            "agent": agent_text(status),
         }
 
     def shell(request: Request, status: WorkbenchStatus) -> dict[str, Any]:
@@ -500,6 +539,20 @@ def create_routes(
             f"{segment.frames_dropped} 帧",
         )
 
+    async def start_agent(request: Request) -> Response:
+        if (refusal := refused_write(request)) is not None:
+            return refusal
+        try:
+            await run_in_threadpool(workbench.start_agent)
+        except (AgentUnavailableError, AgentBusyError) as error:
+            return answer(request, f"没有启动：{error}", 409)
+        return answer(request, "已启动：agent 会自己申请租约，开始找矿")
+
+    def stop_agent(request: Request) -> Response:
+        # Like the stop button: stopping is always safe, so no page token is needed.
+        status = workbench.stop_agent(Actor.USER, "button on the status page")
+        return answer(request, f"已停止：{AGENT_OUTCOMES.get(status.outcome or '', '没有在运行')}")
+
     def fragment(request: Request) -> Response:
         # The recording's state goes along out of band: it sits in the other column.
         return render(request, "status_fragment.html")
@@ -535,6 +588,8 @@ def create_routes(
     app.add_api_route("/emergency-stop", stop, methods=["POST"], response_model=None)
     app.add_api_route("/recording/start", start_recording, methods=["POST"], response_model=None)
     app.add_api_route("/recording/stop", stop_recording, methods=["POST"], response_model=None)
+    app.add_api_route("/agent/start", start_agent, methods=["POST"], response_model=None)
+    app.add_api_route("/agent/stop", stop_agent, methods=["POST"], response_model=None)
     app.add_api_route("/live", live_page, methods=["GET"], response_model=None)
     app.add_api_route("/live/state", live_fragment, methods=["GET"], response_model=None)
     app.add_api_route("/live/thumb.jpg", live_thumb, methods=["GET"], response_model=None)

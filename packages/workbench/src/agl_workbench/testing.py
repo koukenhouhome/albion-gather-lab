@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from agl_agent.nodes.testing import FakeNodeDetector
 from agl_contracts import SessionClock
 from agl_io.capture import Pixels
 from agl_io.input import InputController, MemoryAudit
@@ -65,6 +66,8 @@ class WorkbenchRig:
             clock=self.clock,
             focus=self.focus,
         )
+        self.detector = FakeNodeDetector()
+        """The rule agent's node detector (Issue #89): it finds what `detections` says."""
         self.free_bytes = 10**12
         """What the recorder sees as free disk space (Issue #68)."""
         self.config = WorkbenchConfig(token=TOKEN, data_root=directory)
@@ -82,6 +85,8 @@ class WorkbenchRig:
             background=False,
             disk_free=lambda _: self.free_bytes,
             alert=self._beep,
+            detector=lambda: self.detector,
+            agent_tick_s=0.01,
         )
 
     def _beep(self) -> None:

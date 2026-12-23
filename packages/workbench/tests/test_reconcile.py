@@ -40,7 +40,7 @@ def write_logs(rig: WorkbenchRig, root: Path) -> None:
 
 @pytest.fixture
 def worked(rig: WorkbenchRig) -> WorkbenchRig:
-    """Two clicks (one executed, one refused), a wait, and the agent's own input."""
+    """Two clicks (one executed, one refused), a wait, and the agent's own input and decision."""
     snapshot_id = ready_to_act(rig)
     click(rig, snapshot_id)
     click(rig, snapshot_id, x=5000)  # refused: outside the client area
@@ -55,13 +55,44 @@ def worked(rig: WorkbenchRig) -> WorkbenchRig:
             update={"audit_id": "x1", "intent": agent_intent, "actor": Actor.AGENT}
         )
     )
+    claude_decision = rig.decisions.records[0]
+    rig.decisions.append(
+        claude_decision.model_copy(
+            update={"decision_id": "decision-a1", "intent_id": "agent-1", "decider": Issuer.AGENT}
+        )
+    )
     return rig
 
 
 def test_matching_logs_reconcile_cleanly(worked: WorkbenchRig, tmp_path: Path) -> None:
     write_logs(worked, tmp_path)
     result = reconcile(tmp_path, TODAY, TODAY)
-    assert (result.matched, result.other_decisions, result.clean) == (2, 1, True)
+    assert (result.matched, result.other_decisions, result.clean) == (3, 1, True)
+
+
+def test_the_agents_input_needs_its_own_record(worked: WorkbenchRig, tmp_path: Path) -> None:
+    # Issue #89, criterion 3: the agent's clicks are matched like Claude's.
+    agent_record = worked.decisions.records.pop()
+    assert agent_record.decider is Issuer.AGENT
+    write_logs(worked, tmp_path)
+
+    result = reconcile(tmp_path, TODAY, TODAY)
+    assert [r.intent.intent_id for r in result.audit_only if r.intent] == ["agent-1"]
+    assert not result.clean
+    assert reconcile(tmp_path, TODAY, TODAY, (Issuer.CLAUDE,)).clean
+    agent_only = reconcile(tmp_path, TODAY, TODAY, (Issuer.AGENT,))
+    assert (agent_only.matched, len(agent_only.audit_only)) == (0, 1)
+
+
+def test_an_input_decided_by_the_other_side_is_reported(
+    worked: WorkbenchRig, tmp_path: Path
+) -> None:
+    agent_record = worked.decisions.records.pop()
+    worked.decisions.append(agent_record.model_copy(update={"decider": Issuer.CLAUDE}))
+    write_logs(worked, tmp_path)
+    result = reconcile(tmp_path, TODAY, TODAY)
+    assert result.wrong_decider == ("agent-1",)
+    assert not result.clean
 
 
 def test_each_side_lists_what_the_other_lacks(worked: WorkbenchRig, tmp_path: Path) -> None:
@@ -77,7 +108,7 @@ def test_each_side_lists_what_the_other_lacks(worked: WorkbenchRig, tmp_path: Pa
 
     result = reconcile(tmp_path, TODAY, TODAY)
 
-    assert result.matched == 0
+    assert result.matched == 1  # the agent's input
     assert [r.intent.intent_id for r in result.audit_only if r.intent] == [executed.intent_id]
     assert [r.intent_id for r in result.decisions_only] == [refused.intent_id]
     assert not result.clean
@@ -95,7 +126,7 @@ def test_only_days_in_the_range_count(worked: WorkbenchRig, tmp_path: Path) -> N
     write_logs(worked, tmp_path)
     yesterday = TODAY - datetime.timedelta(days=1)
     assert reconcile(tmp_path, yesterday, yesterday).matched == 0
-    assert reconcile(tmp_path, yesterday, TODAY).matched == 2
+    assert reconcile(tmp_path, yesterday, TODAY).matched == 3
     with pytest.raises(ValueError, match="before it starts"):
         reconcile(tmp_path, TODAY, yesterday)
 

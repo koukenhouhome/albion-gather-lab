@@ -1,10 +1,12 @@
-"""Match Claude's input requests in the audit log with the decision log (ADR 0012, decision 6).
+"""Match input requests in the audit log with the decision log (ADR 0012, decision 6).
 
-    uv run python -m agl_workbench.reconcile --from 2026-12-18 --to 2026-12-19
+    uv run python -m agl_workbench.reconcile --from 2026-12-18 --to 2026-12-19 [--issuer agent]
 
 Every input request Claude made (an `act` or `act_sequence` call, refused ones included) is one
 `InputAudit` line of kind `action` whose intent was issued by `claude`, and has exactly one input
-`DecisionRecord` with the same `intent_id` (Issue #44, criterion 7). This lists what is on one side
+`DecisionRecord` with the same `intent_id` (Issue #44, criterion 7). The rule agent's clicks are
+the same with `agent` on both sides (Issue #89, criterion 3). By default both are matched; an
+intent issued by one and decided by the other is a mismatch too. This lists what is on one side
 only, and intent ids that appear more than once. Exit status: 0 when both sides match, 1 when they
 do not, 2 when the files cannot be read.
 
@@ -35,12 +37,14 @@ class Reconciliation:
     """Input decisions whose request is not in the audit log."""
     duplicates: tuple[str, ...]
     """Intent ids found more than once on either side."""
+    wrong_decider: tuple[str, ...]
+    """Intent ids issued by one (`claude`, `agent`) and recorded as decided by the other."""
     other_decisions: int
     """Decisions without input (wait, node_done, ...); they have no audit line to match."""
 
     @property
     def clean(self) -> bool:
-        return not (self.audit_only or self.decisions_only or self.duplicates)
+        return not (self.audit_only or self.decisions_only or self.duplicates or self.wrong_decider)
 
 
 def days(first: datetime.date, last: datetime.date) -> Iterator[datetime.date]:
@@ -50,8 +54,17 @@ def days(first: datetime.date, last: datetime.date) -> Iterator[datetime.date]:
         day += datetime.timedelta(days=1)
 
 
-def reconcile(data_root: Path, first: datetime.date, last: datetime.date) -> Reconciliation:
-    """Match the two logs over the days from `first` to `last`, both included.
+ALL_ISSUERS = (Issuer.CLAUDE, Issuer.AGENT)
+
+
+def reconcile(
+    data_root: Path,
+    first: datetime.date,
+    last: datetime.date,
+    issuers: Sequence[Issuer] = ALL_ISSUERS,
+) -> Reconciliation:
+    """Match the two logs over the days from `first` to `last`, both included, for the inputs
+    of `issuers` (issued in the audit log, the decider in the decision log).
 
     Raises `ValueError` when the directory is missing or a log line cannot be read (naming the
     file and line), and `OSError` when a log file cannot be opened. A missing day file is empty."""
@@ -69,11 +82,11 @@ def reconcile(data_root: Path, first: datetime.date, last: datetime.date) -> Rec
                 isinstance(record, InputAudit)
                 and record.kind is AuditKind.ACTION
                 and record.intent is not None
-                and record.intent.issuer is Issuer.CLAUDE
+                and record.intent.issuer in issuers
             ):
                 requests.append(record)
         for record in _read(decisions.path_for(data_root / "decisions", day)):
-            if isinstance(record, DecisionRecord) and record.decider is Issuer.CLAUDE:
+            if isinstance(record, DecisionRecord) and record.decider in issuers:
                 if record.intent_id is None:
                     other += 1
                 else:
@@ -83,11 +96,15 @@ def reconcile(data_root: Path, first: datetime.date, last: datetime.date) -> Rec
     duplicates = sorted(
         {i for i, n in audit_ids.items() if n > 1} | {i for i, n in decision_ids.items() if n > 1}
     )
+    issued = {_intent_id(r): r.intent.issuer for r in requests if r.intent is not None}
+    decided = {r.intent_id: r.decider for r in inputs if r.intent_id is not None}
+    wrong = sorted(i for i in set(issued) & set(decided) if issued[i] is not decided[i])
     return Reconciliation(
         matched=len(set(audit_ids) & set(decision_ids)),
         audit_only=tuple(r for r in requests if _intent_id(r) not in decision_ids),
         decisions_only=tuple(r for r in inputs if r.intent_id not in audit_ids),
         duplicates=tuple(duplicates),
+        wrong_decider=tuple(wrong),
         other_decisions=other,
     )
 
@@ -119,6 +136,8 @@ def report(result: Reconciliation) -> str:
         lines.append(f"  {record.intent_id}  {record.decision_id}  {record.decision}")
     lines.append(f"duplicate intent ids: {len(result.duplicates)}")
     lines.extend(f"  {intent_id}" for intent_id in result.duplicates)
+    lines.append(f"issued by one, decided by the other: {len(result.wrong_decider)}")
+    lines.extend(f"  {intent_id}" for intent_id in result.wrong_decider)
     lines.append(f"decisions without input (not matched): {result.other_decisions}")
     lines.append(
         "OK: every input request has exactly one decision record" if result.clean else "MISMATCH"
@@ -129,7 +148,13 @@ def report(result: Reconciliation) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m agl_workbench.reconcile",
-        description="Match Claude's input requests in the audit log with the decision log.",
+        description="Match input requests in the audit log with the decision log.",
+    )
+    parser.add_argument(
+        "--issuer",
+        choices=("all", Issuer.CLAUDE.value, Issuer.AGENT.value),
+        default="all",
+        help="whose inputs to match (default: both Claude's and the rule agent's)",
     )
     parser.add_argument(
         "--from",
@@ -157,7 +182,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     first: datetime.date = args.first
     last: datetime.date = args.last or first
     try:
-        result = reconcile(root, first, last)
+        issuers = ALL_ISSUERS if args.issuer == "all" else (Issuer(args.issuer),)
+        result = reconcile(root, first, last, issuers)
     except (ValueError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

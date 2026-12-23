@@ -105,13 +105,20 @@ name = "ADR 0002 dependency direction"
 type = "layers"
 layers = ["agl_workbench", "agl_agent", "agl_io", "agl_contracts"]
 
-# ADR 0012, decision 9: the workbench imports only the agent's public perception interface
-# (`agl_agent.state`), not its evaluation tools or, later, its policy.
+# ADR 0012, decision 9 (revised for #89): the workbench imports the agent's public interfaces
+# (`agl_agent.state`, the rule agent `agl_agent.policy` it hosts, the node detector it loads),
+# never its evaluation tools.
 [[tool.importlinter.contracts]]
-name = "ADR 0012 workbench uses only the agent's perception interface"
+name = "ADR 0012 workbench uses the agent's public interfaces, not its evaluation tools"
 type = "forbidden"
 source_modules = ["agl_workbench"]
-forbidden_modules = ["agl_agent.baseline_eval", "agl_agent.state_eval"]
+forbidden_modules = [
+  "agl_agent.baseline_eval",
+  "agl_agent.state_eval",
+  "agl_agent.node_done.__main__",
+  "agl_agent.node_done.score",
+  "agl_agent.nodes.__main__",
+]
 
 # ADR 0002: contracts depends only on basic libraries such as Pydantic. Heavy runtime libraries
 # (capture, vision, inference) belong in io or agent.

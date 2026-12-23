@@ -1,0 +1,719 @@
+"""The rule agent's state machine: find a node, walk to it, gather it, tell it is used up, next
+(Issue #89, option A; ADR 0001 decision 3: rules and state machines only).
+
+    seek --click_nearest_node--> approach --gathering--> gather --node_done--> seek
+    approach --stuck--> detour (left, then right) --> approach (click the target again)
+    approach/detour --detour_failed / gather_never_started--> give_up --> seek
+    seek: no clickable live node for `no_nodes_s` and `no_nodes_frames` --> hand_back, finished
+
+Checked first on every step, in this order, whatever the mode:
+
+1. the transition watchdog (`agl_agent.watchdog`, 30 s, decision 1) --> hand_back;
+2. the login or character select screen (the connection dropped) --> hand_back at once;
+3. a transition (unknown, loading, no picture) --> wait, sending nothing, until it settles;
+4. `engaged` (a target plate) or `occluded` (a panel the agent did not open) --> hand_back;
+5. `channeling` (a cast that is not gathering) --> wait, up to `channeling_timeout_s`.
+
+Every decision is a `Click` (input) or a `Note` (wait, node_done, give_up, hand_back) whose
+reason starts with the rule's name (ADR 0012 decision 6). A step yields decisions only when the
+machine changes course, not on every frame.
+
+"Stuck" (criterion 6) is judged across frames here, not in the single-frame state tree: after a
+click the picture has not panned for `stuck_s` (the character is not walking), the target is not
+yet within reach, and gathering has not started. Since the target is kept as a world place, "the
+distance to the target did not shrink" is the same signal as "the picture did not pan".
+
+The machine is plain logic over the snapshots, node observations and picture shifts the caller
+passes in, with the snapshots' monotonic clock; it sends nothing (`agl_agent.policy.loop` does,
+through the workbench).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Final
+
+from agl_agent.node_done import (
+    LIVE_LABELS,
+    NodeDone,
+    NodeDoneParams,
+    NodeDoneTracker,
+    Phase,
+    RoundEnded,
+)
+from agl_agent.policy.blacklist import Blacklist
+from agl_agent.policy.motion import Odometer, Shift, WorldPoint
+from agl_agent.state import (
+    CHANNELING,
+    CHARACTER_SELECT,
+    CLIENT_LAYER,
+    ENGAGED,
+    GAME_LAYER,
+    LOGIN,
+    OCCLUDED,
+    OPERABLE,
+)
+from agl_agent.watchdog import DEFAULT_TIMEOUT_S, TransitionWatchdog, transition_cause
+from agl_contracts import (
+    ClientPoint,
+    DecisionKind,
+    DetectedNode,
+    FrameRef,
+    NodeObservations,
+    StateSnapshot,
+    Timestamp,
+)
+
+
+class Rule(StrEnum):
+    """The rules' names, which the decision records carry as the start of their reason."""
+
+    CLICK_NEAREST_NODE = "click_nearest_node"
+    CONFIRM_NO_NODES = "confirm_no_nodes"
+    NO_NODES_IN_VIEW = "no_nodes_in_view"
+    WAIT_GATHERING = "wait_gathering"
+    NODE_DONE = "node_done"
+    DETOUR_LEFT = "detour_left"
+    DETOUR_RIGHT = "detour_right"
+    CLICK_AFTER_DETOUR = "click_after_detour"
+    DETOUR_FAILED = "detour_failed"
+    GATHER_NEVER_STARTED = "gather_never_started"
+    TARGET_OFF_SCREEN = "target_off_screen"
+    TOO_MANY_GIVE_UPS = "too_many_give_ups"
+    GATHER_TOO_LONG = "gather_too_long"
+    WAIT_TRANSITION = "wait_transition"
+    WAIT_CHANNELING = "wait_channeling"
+    CHANNELING_TOO_LONG = "channeling_too_long"
+    DROPPED_TO_LOGIN = "dropped_to_login"
+    ENGAGED = "engaged"
+    OCCLUDED = "occluded"
+    TRANSITION_WATCHDOG = "transition_watchdog"
+
+
+CLICK_AREA: Final = (40, 90, 1880, 900)
+"""(x1, y1, x2, y2) in client pixels where the agent may click the ground or a node: clear of the
+top name plates and buffs, and of the skill bar at the bottom."""
+MINIMAP: Final = (1620, 760, 1920, 1080)
+"""The minimap and the line under it (docs/game/world.md): never clicked."""
+
+
+def clickable(x: float, y: float) -> bool:
+    """Whether a client pixel lies where the agent may click."""
+    x1, y1, x2, y2 = CLICK_AREA
+    if not (x1 <= x <= x2 and y1 <= y <= y2):
+        return False
+    mx1, my1, mx2, my2 = MINIMAP
+    return not (mx1 <= x <= mx2 and my1 <= y <= my2)
+
+
+@dataclass(frozen=True, slots=True)
+class GatherParams:
+    """The rules' settings. Defaults are first guesses from #88's recordings, to be tuned by #91."""
+
+    node_done: NodeDoneParams = field(default_factory=NodeDoneParams)
+    """The node-done tracker's settings; its `player` is the character's client position."""
+    min_node_confidence: float = 0.5
+    """Live nodes below this are not picked as targets (the detector reports down to 0.25)."""
+    no_nodes_s: float = 3.0
+    no_nodes_frames: int = 3
+    """No clickable live node for this long and this many frames: hand back (decision 3)."""
+    move_px: float = 2.0
+    """A shift between two frames longer than this means the character is walking."""
+    stuck_s: float = 1.5
+    """No walking for this long after a click, gathering not started: stuck (criterion 6)."""
+    reach_px: float = 140.0
+    """A target this close to the character is within reach: gathered nodes sit 76-124 px from
+    the character (docs/game/gathering.md)."""
+    reach_grace_s: float = 4.0
+    """Within reach, wait this long for the cast bar before calling it stuck."""
+    detour_offset_px: float = 150.0
+    """How far the detour point lies off the line from the character to the target (criterion
+    7): at the line's middle, perpendicular to it."""
+    detour_settle_s: float = 0.75
+    """After walking towards a detour point, this long without walking means it got there (or
+    as far as it could)."""
+    rematch_px: float = 80.0
+    """When clicking a target again, a live node this close to where it should be is taken as
+    the target (correcting drift of the world position)."""
+    max_give_ups: int = 3
+    """This many targets given up in a row: hand back (criterion 7)."""
+    blacklist_ttl_s: float = 300.0
+    blacklist_radius_px: float = 60.0
+    watchdog_timeout_s: float = DEFAULT_TIMEOUT_S
+    channeling_timeout_s: float = DEFAULT_TIMEOUT_S
+    round_grace_s: float = 1.0
+    """After a round ends on a node that is not used up, wait this long for the game to go on
+    gathering by itself before clicking it again."""
+    gather_timeout_s: float = 120.0
+    """One node taking longer than this is not normal: hand back."""
+
+    def __post_init__(self) -> None:
+        positive = (
+            self.no_nodes_s,
+            self.stuck_s,
+            self.reach_px,
+            self.reach_grace_s,
+            self.detour_offset_px,
+            self.detour_settle_s,
+            self.blacklist_ttl_s,
+            self.blacklist_radius_px,
+            self.watchdog_timeout_s,
+            self.channeling_timeout_s,
+            self.gather_timeout_s,
+        )
+        if any(value <= 0 for value in positive):
+            raise ValueError("times and distances must be positive")
+        if self.no_nodes_frames < 1 or self.max_give_ups < 1:
+            raise ValueError("frame and give-up counts must be at least 1")
+
+    @property
+    def player(self) -> ClientPoint:
+        return self.node_done.player
+
+
+@dataclass(frozen=True, slots=True)
+class Click:
+    """Send a left click at `at` (client pixels)."""
+
+    at: ClientPoint
+    decision: str
+    reason: str
+    expect: str
+
+
+@dataclass(frozen=True, slots=True)
+class Note:
+    """A decision that sends no input."""
+
+    kind: DecisionKind
+    decision: str
+    reason: str
+    frames: tuple[FrameRef, ...] = ()
+    expect: str | None = None
+
+
+type Decision = Click | Note
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    """What one step decided: at most one click, always last; `finish` ends the run."""
+
+    decisions: tuple[Decision, ...] = ()
+    finish: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Sight:
+    """What the agent sees at one step."""
+
+    snapshot: StateSnapshot
+    nodes: NodeObservations | None
+    """The nodes in the snapshot's frame; None without a picture."""
+    new_frame: bool
+    """Whether the snapshot's frame is newer than the last step's."""
+    shift: Shift | None = None
+    """How far the picture moved since the last frame with a picture; None if unknown."""
+
+
+class Mode(StrEnum):
+    SEEK = "seek"
+    APPROACH = "approach"
+    DETOUR = "detour"
+    GATHER = "gather"
+    WAIT = "wait"
+    FINISHED = "finished"
+
+
+@dataclass(slots=True)
+class _Target:
+    place: WorldPoint
+    detours: int = 0
+    """Detours tried so far: 0, 1 (left), 2 (right)."""
+
+
+@dataclass(slots=True)
+class _Leg:
+    """One walk after a click."""
+
+    clicked_ns: int
+    last_move_ns: int
+    moved: bool = False
+    waypoint: WorldPoint | None = None
+
+
+class GatherMachine:
+    """The rules, one step per look at the game. Not thread safe: one loop owns it."""
+
+    def __init__(self, started: Timestamp, params: GatherParams | None = None) -> None:
+        self.params = params or GatherParams()
+        self._watchdog = TransitionWatchdog(started, self.params.watchdog_timeout_s)
+        self._odometer = Odometer(self.params.player)
+        self._blacklist = Blacklist(self.params.blacklist_ttl_s, self.params.blacklist_radius_px)
+        self._mode = Mode.SEEK
+        self._target: _Target | None = None
+        self._leg: _Leg | None = None
+        self._tracker: NodeDoneTracker | None = None
+        self._give_ups = 0
+        self._empty: tuple[int, int] | None = None
+        """(since, frames) of the current run without a clickable live node."""
+        self._waiting: tuple[str, int] | None = None
+        """(what, since) while waiting for a transition or a cast to end."""
+        self._gather_ns: int | None = None
+        self._round_ended_ns: int | None = None
+        self.nodes_done = 0
+
+    @property
+    def mode(self) -> Mode:
+        return self._mode
+
+    @property
+    def position(self) -> WorldPoint:
+        """The character's world position (`agl_agent.policy.motion`)."""
+        return self._odometer.position
+
+    @property
+    def blacklist(self) -> Blacklist:
+        return self._blacklist
+
+    def click_failed(self) -> None:
+        """The last click was refused: forget it and look again."""
+        if self._mode is not Mode.FINISHED:
+            self._reset(Mode.SEEK)
+
+    # --- one step ----------------------------------------------------------------------------
+
+    def step(self, sight: Sight) -> Step:
+        if self._mode is Mode.FINISHED:
+            return Step()
+        snapshot = sight.snapshot
+        now = snapshot.ts.monotonic_ns
+        if sight.new_frame and transition_cause(snapshot) is None:
+            self._odometer.add(sight.shift)
+        expiry = self._watchdog.observe(snapshot)
+        if expiry is not None:
+            record = expiry.hand_back("unused", snapshot)
+            return self._finish(
+                Note(
+                    DecisionKind.HAND_BACK,
+                    record.decision,
+                    record.reason,
+                    record.frames,
+                    record.expect,
+                )
+            )
+        client, _ = _layer(snapshot, CLIENT_LAYER)
+        if client in (LOGIN, CHARACTER_SELECT):
+            return self._hand_back(
+                Rule.DROPPED_TO_LOGIN,
+                f"the client shows {client}: the connection dropped; logging in is the user's",
+                snapshot,
+            )
+        cause = transition_cause(snapshot)
+        if cause is not None:
+            return self._wait(
+                f"transition:{cause.value}",
+                Rule.WAIT_TRANSITION,
+                f"the picture is {cause.value}; sending nothing until it settles",
+                now,
+                snapshot,
+            )
+        game, _ = _layer(snapshot, GAME_LAYER)
+        if game == ENGAGED:
+            return self._hand_back(
+                Rule.ENGAGED,
+                "a target plate is up (attacked, or a target selected); fighting is out of scope",
+                snapshot,
+            )
+        if game == OCCLUDED:
+            return self._hand_back(
+                Rule.OCCLUDED, "a panel covers the game and the agent did not open it", snapshot
+            )
+        if game == CHANNELING:
+            waiting = self._waiting
+            limit = self.params.channeling_timeout_s
+            if waiting is not None and waiting[0] == CHANNELING and now - waiting[1] >= limit * 1e9:
+                return self._hand_back(
+                    Rule.CHANNELING_TOO_LONG,
+                    f"a cast that is not gathering lasted {limit:g} s",
+                    snapshot,
+                )
+            return self._wait(
+                CHANNELING,
+                Rule.WAIT_CHANNELING,
+                "a cast that is not gathering is running; input would cut it short",
+                now,
+                snapshot,
+            )
+        if self._mode is Mode.WAIT:
+            self._waiting = None
+            self._reset(Mode.SEEK)  # positions may be stale: look afresh
+        self._note_motion(sight, now)
+        match self._mode:
+            case Mode.SEEK:
+                return self._seek(sight, now)
+            case Mode.APPROACH:
+                return self._approach(sight, now)
+            case Mode.DETOUR:
+                return self._detour(sight, now)
+            case Mode.GATHER:
+                return self._gather(sight, now, game)
+            case Mode.WAIT:  # left above as soon as the picture settles
+                return Step()
+
+    # --- modes -------------------------------------------------------------------------------
+
+    def _seek(self, sight: Sight, now: int) -> Step:
+        if sight.nodes is None:
+            return Step()
+        candidates = [
+            node
+            for node in sight.nodes.nodes
+            if node.label in LIVE_LABELS
+            and node.confidence >= self.params.min_node_confidence
+            and clickable(node.box.center.x, node.box.center.y)
+            and not self._blacklist.blocks(self._odometer.to_world(node.box.center), now)
+        ]
+        if not candidates:
+            return self._no_nodes(sight, now)
+        self._empty = None
+        player = self.params.player
+        node = min(candidates, key=lambda n: _distance(n.box.center, player))
+        centre = node.box.center
+        self._target = _Target(self._odometer.to_world(centre))
+        return self._click_target(
+            centre,
+            now,
+            "click the nearest tin node",
+            f"{Rule.CLICK_NEAREST_NODE}: {node.label} {node.confidence:.2f} at client "
+            f"({centre.x}, {centre.y}), {_distance(centre, player):.0f} px from the character, "
+            f"of {len(candidates)} clickable live nodes",
+        )
+
+    def _no_nodes(self, sight: Sight, now: int) -> Step:
+        if self._empty is None:
+            self._empty = (now, 1 if sight.new_frame else 0)
+            return Step(
+                (
+                    Note(
+                        DecisionKind.WAIT,
+                        "wait: no clickable live node in view",
+                        f"{Rule.CONFIRM_NO_NODES}: no live node at or above "
+                        f"{self.params.min_node_confidence:g} outside the blacklist; "
+                        f"confirming for {self.params.no_nodes_s:g} s",
+                        expect="a node shows up, or the agent stops",
+                    ),
+                )
+            )
+        since, frames = self._empty
+        if sight.new_frame:
+            frames += 1
+            self._empty = (since, frames)
+        if (now - since) / 1e9 < self.params.no_nodes_s or frames < self.params.no_nodes_frames:
+            return Step()
+        return self._hand_back(
+            Rule.NO_NODES_IN_VIEW,
+            f"no clickable live node for "
+            f"{(now - since) / 1e9:.1f} s and {frames} frames; exploring is "
+            "out of scope for v0.2",
+            sight.snapshot,
+        )
+
+    def _approach(self, sight: Sight, now: int) -> Step:
+        target, leg, tracker = self._target, self._leg, self._tracker
+        assert target is not None
+        assert leg is not None
+        assert tracker is not None
+        self._feed(sight)
+        if tracker.phase in (Phase.GATHERING, Phase.SETTLING):
+            return self._start_gathering(target, now)
+        if tracker.phase is Phase.GAVE_UP:
+            return self._give_up(
+                Rule.GATHER_NEVER_STARTED,
+                f"gathering did not start within {tracker.params.start_timeout_s:g} s of the click",
+                sight,
+                now,
+            )
+        distance = self._odometer.position.distance(target.place)
+        grace = (
+            self.params.reach_grace_s if distance <= self.params.reach_px else self.params.stuck_s
+        )
+        if now - leg.last_move_ns < grace * 1e9:
+            return Step()
+        why = (
+            f"no walking for {(now - leg.last_move_ns) / 1e9:.1f} s, the target "
+            f"{distance:.0f} px away, no cast bar"
+        )
+        return self._detour_or_give_up(sight, now, why)
+
+    def _detour(self, sight: Sight, now: int) -> Step:
+        target, leg = self._target, self._leg
+        assert target is not None
+        assert leg is not None
+        idle_s = (now - leg.last_move_ns) / 1e9
+        settled = idle_s >= (self.params.detour_settle_s if leg.moved else self.params.stuck_s)
+        if not settled:
+            return Step()
+        return self._click_again(
+            sight,
+            now,
+            f"{Rule.CLICK_AFTER_DETOUR}: at the detour point "
+            f"or as far as it got ({idle_s:.1f} s without walking); "
+            f"detour {target.detours} of 2",
+        )
+
+    def _gather(self, sight: Sight, now: int, game: str | None) -> Step:
+        tracker = self._tracker
+        assert tracker is not None
+        assert self._gather_ns is not None
+        event = self._feed(sight)
+        if isinstance(event, NodeDone):
+            self._give_ups = 0
+            self.nodes_done += 1
+            place = self._target.place if self._target is not None else self.position
+            self._reset(Mode.SEEK)
+            return Step(
+                (
+                    Note(
+                        DecisionKind.NODE_DONE,
+                        "the tin node is used up",
+                        f"{Rule.NODE_DONE}: cast bar gone and no live node within "
+                        f"{tracker.params.radius_px:g} px of the character for "
+                        f"{event.settled_s:.1f} s "
+                        f"and {event.settled_frames} frames (operable confidence "
+                        f"{event.confidence:.2f}); node at {place}",
+                        event.frames,
+                        "the agent looks for the next node",
+                    ),
+                )
+            )
+        if isinstance(event, RoundEnded):
+            self._round_ended_ns = now
+        if tracker.phase is Phase.GATHERING:
+            self._round_ended_ns = None
+        if now - self._gather_ns >= self.params.gather_timeout_s * 1e9:
+            return self._hand_back(
+                Rule.GATHER_TOO_LONG,
+                f"one node took longer than {self.params.gather_timeout_s:g} s",
+                sight.snapshot,
+            )
+        ended = self._round_ended_ns
+        if (
+            ended is not None
+            and game == OPERABLE
+            and now - ended >= self.params.round_grace_s * 1e9
+        ):
+            self._reset(Mode.SEEK)  # the node is not used up: click it again
+            return self._seek(sight, now)
+        return Step()
+
+    # --- helpers -----------------------------------------------------------------------------
+
+    def _click_target(self, at: ClientPoint, now: int, decision: str, reason: str) -> Step:
+        self._mode = Mode.APPROACH
+        self._leg = _Leg(clicked_ns=now, last_move_ns=now)
+        self._tracker = NodeDoneTracker(now, self.params.node_done)
+        return Step(
+            (
+                Click(
+                    at,
+                    decision,
+                    reason,
+                    "the character walks to the node and the gathering cast bar appears",
+                ),
+            )
+        )
+
+    def _start_gathering(self, target: _Target, now: int) -> Step:
+        self._mode = Mode.GATHER
+        self._gather_ns = now
+        self._round_ended_ns = None
+        return Step(
+            (
+                Note(
+                    DecisionKind.WAIT,
+                    "wait while gathering",
+                    f"{Rule.WAIT_GATHERING}: the gathering cast bar is up for the node at "
+                    f"{target.place}",
+                    expect="the cast bar ends and the node is used up",
+                ),
+            )
+        )
+
+    def _detour_or_give_up(self, sight: Sight, now: int, why: str) -> Step:
+        target = self._target
+        assert target is not None
+        while target.detours < 2:
+            side = target.detours
+            target.detours += 1
+            point = self._detour_point(target.place, left=side == 0)
+            if point is None:
+                continue
+            rule = Rule.DETOUR_LEFT if side == 0 else Rule.DETOUR_RIGHT
+            self._mode = Mode.DETOUR
+            self._leg = _Leg(
+                clicked_ns=now, last_move_ns=now, waypoint=self._odometer.to_world(point)
+            )
+            return Step(
+                (
+                    Click(
+                        point,
+                        f"walk round the {'left' if side == 0 else 'right'} side",
+                        f"{rule}: stuck ({why}); detour point "
+                        f"{self.params.detour_offset_px:g} px off the way to the target",
+                        "the character walks to the detour point",
+                    ),
+                )
+            )
+        return self._give_up(Rule.DETOUR_FAILED, f"stuck ({why}) after both detours", sight, now)
+
+    def _detour_point(self, place: WorldPoint, *, left: bool) -> ClientPoint | None:
+        tx, ty = self._odometer.to_client(place)
+        player = self.params.player
+        vx, vy = tx - player.x, ty - player.y
+        length = math.hypot(vx, vy)
+        if length < 1:
+            return None
+        # Client y points down: the left of the way (facing the target) is (vy, -vx).
+        nx, ny = (vy / length, -vx / length) if left else (-vy / length, vx / length)
+        x = player.x + vx / 2 + nx * self.params.detour_offset_px
+        y = player.y + vy / 2 + ny * self.params.detour_offset_px
+        x1, y1, x2, y2 = CLICK_AREA
+        x, y = min(max(x, x1), x2), min(max(y, y1), y2)
+        return ClientPoint(x=round(x), y=round(y)) if clickable(x, y) else None
+
+    def _click_again(self, sight: Sight, now: int, reason: str) -> Step:
+        target = self._target
+        assert target is not None
+        tx, ty = self._odometer.to_client(target.place)
+        node = self._rematch(sight.nodes, tx, ty)
+        if node is not None:
+            at = node.box.center
+            target.place = self._odometer.to_world(at)
+        elif clickable(tx, ty):
+            at = ClientPoint(x=round(tx), y=round(ty))
+        else:
+            return self._give_up(
+                Rule.TARGET_OFF_SCREEN,
+                f"the target at {target.place} is at "
+                f"client ({tx:.0f}, {ty:.0f}), where the agent does not click",
+                sight,
+                now,
+            )
+        seen = "" if node is None else f" (matched a live node {node.confidence:.2f})"
+        return self._click_target(
+            at,
+            now,
+            "click the target node again",
+            f"{reason}; target at client ({at.x}, {at.y}){seen}",
+        )
+
+    def _rematch(self, nodes: NodeObservations | None, x: float, y: float) -> DetectedNode | None:
+        if nodes is None:
+            return None
+        near = [
+            node
+            for node in nodes.nodes
+            if node.label in LIVE_LABELS
+            and node.confidence >= self.params.min_node_confidence
+            and math.hypot(node.box.center.x - x, node.box.center.y - y) <= self.params.rematch_px
+            and clickable(node.box.center.x, node.box.center.y)
+        ]
+        return min(
+            near, key=lambda n: math.hypot(n.box.center.x - x, n.box.center.y - y), default=None
+        )
+
+    def _give_up(self, rule: Rule, why: str, sight: Sight, now: int) -> Step:
+        target = self._target
+        assert target is not None
+        self._blacklist.add(target.place, now)
+        self._give_ups += 1
+        self._reset(Mode.SEEK)
+        frames = () if sight.snapshot.frame is None else (sight.snapshot.frame,)
+        note = Note(
+            DecisionKind.GIVE_UP,
+            "give up this node",
+            f"{rule}: {why}; left alone at {target.place} for "
+            f"{self.params.blacklist_ttl_s:g} s ({self._give_ups} in a row)",
+            frames,
+            "the agent picks another node",
+        )
+        if self._give_ups >= self.params.max_give_ups:
+            hand_back = self._hand_back(
+                Rule.TOO_MANY_GIVE_UPS, f"{self._give_ups} nodes given up in a row", sight.snapshot
+            )
+            return Step((note, *hand_back.decisions), finish=True)
+        return Step((note,))
+
+    def _hand_back(self, rule: Rule, why: str, snapshot: StateSnapshot) -> Step:
+        frames = () if snapshot.frame is None else (snapshot.frame,)
+        return self._finish(
+            Note(
+                DecisionKind.HAND_BACK,
+                "hand back to the user",
+                f"{rule}: {why}",
+                frames,
+                "the user takes over",
+            )
+        )
+
+    def _finish(self, note: Note) -> Step:
+        self._mode = Mode.FINISHED
+        return Step((note,), finish=True)
+
+    def _wait(self, what: str, rule: Rule, why: str, now: int, snapshot: StateSnapshot) -> Step:
+        if self._mode is Mode.WAIT and self._waiting is not None and self._waiting[0] == what:
+            return Step()
+        if self._mode is not Mode.WAIT:
+            self._reset(Mode.WAIT)
+        self._waiting = (what, now)
+        frames = () if snapshot.frame is None else (snapshot.frame,)
+        return Step(
+            (
+                Note(
+                    DecisionKind.WAIT,
+                    "wait without input",
+                    f"{rule}: {why}",
+                    frames,
+                    "the picture settles in game",
+                ),
+            )
+        )
+
+    def _reset(self, mode: Mode) -> None:
+        self._mode = mode
+        self._target = None
+        self._leg = None
+        self._tracker = None
+        self._empty = None
+        self._gather_ns = None
+        self._round_ended_ns = None
+
+    def _note_motion(self, sight: Sight, now: int) -> None:
+        leg = self._leg
+        if leg is None or not sight.new_frame:
+            return
+        # An unknown shift on a new frame counts as walking: fast walking is what makes the
+        # patches disagree, and calling a walk "stuck" would turn the agent round for nothing.
+        if sight.shift is None or sight.shift.length > self.params.move_px:
+            leg.last_move_ns = now
+            leg.moved = True
+
+    def _feed(self, sight: Sight) -> NodeDone | RoundEnded | None:
+        tracker, nodes, frame = self._tracker, sight.nodes, sight.snapshot.frame
+        if tracker is None or nodes is None or frame is None or nodes.frame != frame:
+            return None
+        return tracker.update(sight.snapshot, nodes)
+
+
+def _layer(snapshot: StateSnapshot, name: str) -> tuple[str | None, float | None]:
+    for layer in snapshot.path:
+        if layer.layer == name:
+            return layer.state, layer.confidence
+    return None, None
+
+
+def _distance(point: ClientPoint, other: ClientPoint) -> float:
+    return math.hypot(point.x - other.x, point.y - other.y)
