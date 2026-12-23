@@ -36,7 +36,7 @@ export const SECTIONS = {
  */
 export const SUBSECTIONS = {
   [SECTIONS.evidence]: ['自动检查', 'AI 审查', '前后对比', '验收标准对照'],
-  [SECTIONS.risks]: ['未验证', '后续'],
+  [SECTIONS.risks]: ['未验证', '决定记录', '后续'],
 };
 
 /** The one section that replaces 验证与证据, 用户验收 and 风险与后续 on the light track. */

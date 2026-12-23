@@ -18,11 +18,22 @@ disable-model-invocation: true
 ## 1. 自检
 
 1. 确认位置：运行 `node scripts/workspace.mjs check <编号>`。它只在“当前目录是该 Issue 的工作树、分支属于该 Issue”时成功；失败就停下来告诉用户，不要绕过。
-   - **判定通道**（#95）：它比较的是已提交的内容：还有未提交的改动时先按第 2 节提交，再运行 `git fetch origin` 和 `npm run --silent scope`。输出 `docs` 时走**轻量通道**（本节末尾）；输出 `full` 时走下面的第 2、3 步和完整模板，即使 Issue 原本预计只改文档。
-2. 运行 `npm run verify`，全部通过后再继续；失败就先修复。它包含流程脚本的检查和 Python 的检查（`npm run check:py`：ruff、pyright、import-linter、pytest）。
-3. 运行 `/code-review` 审查本分支的改动。处理发现的问题，记录“发现了什么、怎么处理的”。
+   - **判定通道**（#95）：它比较的是已提交的内容：还有未提交的改动时先按第 2 节提交，再运行 `git fetch origin` 和 `npm run --silent scope`。输出 `docs` 时走**轻量通道**（本节末尾）；输出 `full` 时走下面的第 2–4 步和完整模板，即使 Issue 原本预计只改文档。
+2. **先合并最新的 `main`**（#98）：还有未提交的改动时先按第 2 节提交，然后：
 
-**轻量通道**（只改文档，`docs/WORKFLOW.md` 第 2 节“轻量通道”）：第 2、3 步换成下面两步，第 3 节（收集证据）跳过，第 4 节只写轻量正文。
+   ```powershell
+   git fetch origin
+   git rev-list --count HEAD..origin/main   # 0: main has nothing new, skip the merge
+   node scripts/workspace.mjs check <编号> && git merge --no-edit origin/main
+   ```
+
+   输出不是 0 时才合并。有冲突就在工作树里解决（解决后 `git add` 再 `git commit --no-edit`，同样先运行 `check`），冲突在建 PR 之前就能发现。合并放在 `npm run verify` 之前，所以合并后不用另跑一次测试；验证到建 PR 只有几分钟，这期间 `main` 又有新提交时不再追，PR 建好后由严格模式的“Update branch”和 CI 处理（`docs/WORKFLOW.md` 第 4 节）。合并改了 `package-lock.json` 时先 `npm ci`，改了 `uv.lock` 时先 `uv sync`。
+   - **`CLAUDE.md` 不随 PR 更新**（#98）：它的“现状”只是一张不常变的地图，功能细节写进模块自己的文档（`docs/modules/`、`docs/WORKBENCH.md`、模型卡、`docs/game/`）。本分支改了 `CLAUDE.md` 时（`git diff --name-only origin/main...HEAD -- CLAUDE.md` 有输出），在 PR 的“改动说明”里写明原因（例如加了新包、改了长期规则）。
+
+3. 运行 `npm run verify`，全部通过后再继续；失败就先修复。它包含流程脚本的检查和 Python 的检查（`npm run check:py`：ruff、pyright、import-linter、pytest）。
+4. 运行 `/code-review` 审查本分支的改动。处理发现的问题，记录“发现了什么、怎么处理的”。
+
+**轻量通道**（只改文档，`docs/WORKFLOW.md` 第 2 节“轻量通道”）：第 2 步照做，第 3、4 步换成下面两步，第 3 节（收集证据）跳过，第 4 节只写轻量正文。
 
 - 运行 `npm run verify:docs`（钩子检查、Prettier、actionlint），通过后再继续。
 - **交叉引用检查**：列出改动的条目（ADR 编号和标题、小节标题、文件名、验收标准编号、术语），逐个用 `git grep -n "<词>"` 查其他文档、技能和 `CLAUDE.md` 里的引用，确认没有失效、没有说法矛盾，需要时一起改。记下查了哪些词、在哪里找到、怎么处理。
@@ -115,8 +126,9 @@ node scripts/workspace.mjs check <编号> && git add -A && git commit -F <提交
    - 需要游戏画面的验收，写明游戏窗口模式、分辨率和停在哪个场景；涉及游戏输入的步骤必须遵守 ADR 0004 的安全限制，这些限制没有全部实现并通过测试之前，不写会发送输入的验收步骤。
    - 写验收清单前，先看同一领域上一个已合并 PR 的验收清单，沿用已经验证过的步骤。
 
-7. **风险与后续**：两个 `###` 小节，没有内容时写“无（原因）”。
+7. **风险与后续**：三个 `###` 小节，没有内容时写“无（原因）”。
    - `### 未验证`：没有测到的情况和原因；用户验收里没有试跑的步骤（第 5 节），写明是哪几项、为什么没有试跑（例如“第 2、7 项启动程序，第 3～6 项是游戏里的操作”）。
+   - `### 决定记录`（#13）：这次需要用户决定的事，表格 `| 事项 | 推荐和理由 | 决定 | 跟进 |`；“跟进”写 Issue 链接、“本 PR 修复（复验第 N 项）”或“无”。创建前发现的先用选项问用户（推荐项排第一，写理由和业界常规做法），再写进来。没有时写“无（创建时没有需要用户决定的事）”。分类和规则见 `docs/WORKFLOW.md` 第 3 节“PR 里的决定”。
    - `### 后续`：新发现的问题（另开 Issue 并链接）、合并后要做的检查（`/done` 会照着做）。
 8. **本地自查格式**：把标题和正文放进环境变量 `PR_TITLE`、`PR_BODY`，运行 `node scripts/check-pr.mjs format`，通过后再创建。轻量正文还要设置 `PR_SCOPE=docs`（CI 用 `change-scope.mjs` 的判定设置同一个变量）。
 
@@ -183,6 +195,14 @@ Pop-Location
 只有用户调用 `/pr` 才推送并创建 PR；用户说“开始处理”时，做到 `npm run verify` 通过并汇报为止。创建后告诉用户：PR 链接、CI 状态、工作树目录。CI 只在推送新提交时运行（Wakarito ADR 0031）：勾选验收项、编辑正文和合并都不触发。验收是否勾完不影响检查是否全绿。
 
 PR 创建后到用户验收结束前，不要改动这个工作树里的文件：用户正在这个目录里验收。
+
+**创建后发现需要用户决定的事**（#13，规则见 `docs/WORKFLOW.md` 第 3 节“PR 里的决定”）：
+
+1. 先分类：阻塞（本 PR 修）、后续（另开 Issue）、仅确认。用选项问用户，每个问题单独能看懂，推荐项排第一并写理由。
+2. 用户回答后，取回正文写到 `.work/drafts/pr-body.md`，在 `### 决定记录` 的表格里加一行（第一次有内容时替换掉“无（……）”）；本地运行 `node scripts/check-pr.mjs format`，再 `gh pr edit <编号> --body-file .work/drafts/pr-body.md`（编辑正文不触发 CI）。
+3. 发一条简短评论留痕，例如“已记录决定：……，跟进 #N”。
+4. 选“后续”的，用 `/issue` 另开 Issue，在它的“决定”里链接回本 PR，再把链接填进“跟进”。选“阻塞”的，按下面的“修复成批推送”处理。
+5. 这些步骤只改 `.work/drafts/` 里的草稿，不改工作树里被跟踪的文件。
 
 **修复成批推送**：每推送一次，CI 就完整运行一次，所以验收中的修复攒在一起推送。
 
