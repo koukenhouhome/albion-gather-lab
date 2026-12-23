@@ -14,6 +14,7 @@ from agl_io.testing import (
     GEOMETRY,
     HWND,
     FakeClock,
+    FakeFocus,
     FakeFrameSource,
     FakeInput,
     FakeMonitor,
@@ -52,6 +53,9 @@ class WorkbenchRig:
         self.live = False
         """Whether a frame arrives whenever the workbench sleeps, as in a running game."""
         self.eyes = Eyes(self.windows, open_source=self._open, now=self._seconds)
+        self.focus = FakeFocus(self.windows)
+        self.beeps = 0
+        """How often the workbench beeped because the game could not be focused (Issue #39)."""
         self.controller = InputController(
             system=self.input,
             windows=self.windows,
@@ -59,6 +63,7 @@ class WorkbenchRig:
             monitor=self.monitor,
             audit=self.audit,
             clock=self.clock,
+            focus=self.focus,
         )
         self.free_bytes = 10**12
         """What the recorder sees as free disk space (Issue #68)."""
@@ -76,7 +81,11 @@ class WorkbenchRig:
             sleep=self._sleep,
             background=False,
             disk_free=lambda _: self.free_bytes,
+            alert=self._beep,
         )
+
+    def _beep(self) -> None:
+        self.beeps += 1
 
     def _sleep(self, seconds: float) -> None:
         """The workbench's sleep: time passes, and with `live` set the game shows a new frame."""

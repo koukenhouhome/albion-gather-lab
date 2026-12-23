@@ -44,6 +44,13 @@ records, and how much the frames root holds next to the free disk space. The fra
 measured at most every `STORAGE_MEASURE_S`, on a thread of its own: walking thousands of files
 can take seconds, and the safety strip that polls the status must never wait for it.
 
+Focus (Issue #39): before every input call, if the game is not the foreground window and Claude
+holds the lease, the workbench asks the controller to bring it there once (`focus_game`, which
+tries `SetForegroundWindow`, then `AttachThreadInput`) and then runs the action as usual; the
+controller's own foreground check still decides. When Windows keeps another window in front, or
+the game is minimized, it beeps, so the user notices even away from the conversation. The
+`focus_game` tool does the same on request. The last attempt shows in the status.
+
 Watching (Issue #67): `peek_state` runs the same tree for the live page and changes nothing that
 input depends on: it pins no frame, keeps no snapshot and does not count its frame as seen, so the
 page can poll as often as it likes without pushing out the snapshots Claude's input names.
@@ -79,7 +86,14 @@ from agl_contracts import (
     StateSnapshot,
 )
 from agl_io.capture import Frame
-from agl_io.input import InputController, Lease, LeaseDeniedError, LeaseEnd, Reason
+from agl_io.input import (
+    FocusResult,
+    InputController,
+    Lease,
+    LeaseDeniedError,
+    LeaseEnd,
+    Reason,
+)
 from agl_io.window import GameProbe
 from agl_workbench.change import changed_regions
 from agl_workbench.decisions import DecisionSink, new_run_id
@@ -93,11 +107,18 @@ from agl_workbench.evidence import (
     tree_size,
 )
 from agl_workbench.eyes import BACKEND, PINNED_FRAMES, Eyes
-from agl_workbench.hands import ActResult, DecisionReceipt, hint_for
+from agl_workbench.hands import (
+    ActResult,
+    DecisionReceipt,
+    FocusReport,
+    FocusToolResult,
+    hint_for,
+)
 from agl_workbench.recorder import Recorder, RecordingParams, Via
 from agl_workbench.screenshot import ImageFormat, Region, Screenshot, ScreenshotError, take
 from agl_workbench.status import (
     CaptureStatus,
+    FocusStatus,
     GameStatus,
     InputStatus,
     LeaseEndStatus,
@@ -168,13 +189,18 @@ class Workbench:
         sleep: Callable[[float], None] = time.sleep,
         background: bool = True,
         disk_free: Callable[[Path], int] | None = None,
+        alert: Callable[[], None] | None = None,
     ) -> None:
         """`background=False` starts no watcher threads; tests drive those by hand.
 
         `frames_dir` keeps the frames decisions cite, one directory per run (Issue #55);
         `recordings_dir` the recordings (Issue #68); `disk_free` replaces the free-space probe
-        of the recorder and the status in tests."""
+        of the recorder and the status in tests; `alert` the beep when the game cannot be
+        brought to the foreground (Issue #39)."""
         self._eyes = eyes
+        self._alert = alert or beep
+        self._last_focus: tuple[FocusResult, bool, int] | None = None
+        """The last focus attempt, whether `act` made it on its own, and when."""
         self._sleep = sleep
         self._session = SessionClock(now_ns)
         self._lease: Lease | None = None
@@ -422,6 +448,21 @@ class Workbench:
             since_human_input_s=_rounded(control.since_human_input_s),
             last_lease_end=_lease_end(control.last_lease_end, control.since_lease_end_s),
             audit_problem=self._controller.audit_problem(),
+            last_focus=self._focus_status(),
+        )
+
+    def _focus_status(self) -> FocusStatus | None:
+        last = self._last_focus
+        if last is None:
+            return None
+        result, automatic, at_ns = last
+        return FocusStatus(
+            outcome=result.outcome.value,
+            reason=None if result.reason is None else result.reason.value,
+            method=None if result.method is None else result.method.value,
+            automatic=automatic,
+            detail=result.detail,
+            ago_s=round((self._now_ns() - at_ns) / 1e9, 1),
         )
 
     def storage_status(self) -> StorageStatus:
@@ -785,6 +826,48 @@ class Workbench:
                 self._lease = None
         return self.input_status()
 
+    def focus_game(self) -> FocusToolResult:
+        """Bring the game to the foreground with Claude's lease (the `focus_game` tool)."""
+        with self._act_lock:
+            with self._lease_lock:
+                lease = self._lease or _NO_LEASE
+            report = self._focus(lease, automatic=False)
+            return FocusToolResult(**report.model_dump(), input=self.input_status())
+
+    def _focus(self, lease: Lease, *, automatic: bool) -> FocusReport:
+        """Ask the controller to focus the game; beep when the user has to do it."""
+        result = self._controller.focus_game(lease)
+        self._last_focus = (result, automatic, self._now_ns())
+        if result.reason in (Reason.FOCUS_FAILED, Reason.GAME_MINIMIZED):
+            with contextlib.suppress(Exception):  # a missing sound must not stop anything
+                self._alert()
+        match result.outcome:
+            case (
+                AuditOutcome.EXECUTED
+                | AuditOutcome.REJECTED
+                | AuditOutcome.FAILED
+                | AuditOutcome.ABORTED
+            ) as outcome:
+                pass
+            case other:  # focus_game returns no other outcome
+                raise AssertionError(f"unexpected outcome {other}")
+        reason = None if result.reason is None else result.reason.value
+        return FocusReport(
+            outcome=outcome,
+            reason=reason,
+            detail=result.detail,
+            hint=hint_for(reason),
+            method=None if result.method is None else result.method.value,
+            tried=[method.value for method in result.tried],
+        )
+
+    def _focus_if_behind(self, lease: Lease) -> FocusReport | None:
+        """Focus the game once before an action if it is behind and the lease is held."""
+        window = self._eyes.probe().window
+        if window is None or window.foreground or not self._controller.holds_lease(lease):
+            return None  # the controller refuses the action with the reason itself
+        return self._focus(lease, automatic=True)
+
     def act(
         self,
         action: Action,
@@ -836,6 +919,7 @@ class Workbench:
             based_on=based_on,
             action=action,
         )
+        focus = self._focus_if_behind(lease)
         before = self._eyes.latest()
         result = self._controller.execute(intent, lease)
         after = None
@@ -886,6 +970,7 @@ class Workbench:
             change_note=note,
             frames_saved=frames_saved,
             frames_note=frames_note,
+            focus=focus,
             input=self.input_status(),
         )
 
@@ -926,6 +1011,14 @@ class _SavedClip:
 
 def _joined(first: str | None, second: str) -> str:
     return second if first is None else f"{first}; {second}"
+
+
+def beep() -> None:
+    """The warning sound of Windows (Issue #39); nothing elsewhere."""
+    if sys.platform == "win32":
+        import winsound
+
+        winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
 
 
 def _lease_end(end: LeaseEnd | None, ago_s: float | None) -> LeaseEndStatus | None:

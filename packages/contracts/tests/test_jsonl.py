@@ -227,7 +227,7 @@ def test_blank_lines_are_skipped(tmp_path: Path) -> None:
     "line",
     [
         '{"record_type": "unknown"}',
-        dump_record(RECORDS[0]).replace('"schema_version":4', '"schema_version":5'),
+        dump_record(RECORDS[0]).replace('"schema_version":5', '"schema_version":6'),
         "not json",
     ],
     ids=["unknown-type", "future-version", "not-json"],
@@ -251,15 +251,24 @@ def test_undecodable_line_reports_file_and_line(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("record", RECORDS[:-3], ids=lambda r: f"{r.record_type}")
 def test_unchanged_record_types_still_read_version_3(record: Record) -> None:
-    """Version 4 only added record types (Issue #44): older audit logs stay readable."""
-    line = dump_record(record).replace('"schema_version":4', '"schema_version":3')
+    """Versions 4 and 5 only added record types and an audit kind (Issues #44, #39): older audit
+    logs stay readable."""
+    line = dump_record(record).replace('"schema_version":5', '"schema_version":3')
 
     assert load_record(line).schema_version == 3
 
 
 @pytest.mark.parametrize("record", RECORDS[-3:], ids=lambda r: f"{r.record_type}")
-def test_new_record_types_read_only_version_4(record: Record) -> None:
-    line = dump_record(record).replace('"schema_version":4', '"schema_version":3')
+def test_new_record_types_read_only_version_4_on(record: Record) -> None:
+    line = dump_record(record).replace('"schema_version":5', '"schema_version":3')
 
     with pytest.raises(ValueError, match="schema_version"):
         load_record(line)
+
+
+@pytest.mark.parametrize("record", RECORDS, ids=lambda r: f"{r.record_type}")
+def test_every_record_type_still_reads_version_4(record: Record) -> None:
+    """Version 5 only added the audit kind `focus` (Issue #39)."""
+    line = dump_record(record).replace('"schema_version":5', '"schema_version":4')
+
+    assert load_record(line).schema_version == 4

@@ -46,6 +46,7 @@ uv run python -m agl_workbench
 | 截屏     | 帧率                                                                                                        |
 | 状态     | 状态树的判断路径，和实时检测页面读的是同一次判断（`peek_state`，同一帧只判断一次，不存快照，不影响 Claude） |
 | 录像     | 在不在录、录了多少帧                                                                                        |
+| 焦点     | 最近一次把游戏切到前台的结果（10 分钟内）：用的方法；切不过去或游戏最小化时**标红**，请你点一下或还原窗口   |
 | 紧急停止 | 最右边的按钮。不要求页面令牌，工作台重启后旧页面上也按得动                                                  |
 
 工作台停掉或连不上时，每页顶部出现“连不上工作台”，安全条和其他每秒刷新的区域变暗，显示的是断开之前的状态。
@@ -163,6 +164,7 @@ uv run python -m agl_workbench.record stop
 | `emergency_stop`  | 触发急停，理由写进审计日志                                                                                                                           |
 | `acquire_input`   | 为 Claude 申请输入租约（默认 30 秒，每次输入自动续期，最长 300 秒）                                                                                  |
 | `release_input`   | 交还租约，并松开所有按住的键和鼠标键                                                                                                                 |
+| `focus_game`      | 把游戏窗口切到前台（要持有租约，不发送输入，见“切到前台”）。`act`、`act_sequence` 遇到游戏在后台时会自己切，一般不用单独调用                         |
 | `act`             | 一个基本动作：移动、左右中键点击、按下和松开、按住指定时长、拖拽、滚轮、点按、按下和松开键、按住键、组合键                                           |
 | `act_sequence`    | 定时序列：每步带开始时间（毫秒，最多 30000），在本机按时执行；每步消耗一个频率令牌，默认最多 20 个，所以一次最多 20 步                               |
 | `record_decision` | 记录不发输入的决定：`wait`（等待）、`node_done`（节点采完）、`hand_back`（交还给用户）、`give_up`（放弃这个目标）                                    |
@@ -171,7 +173,7 @@ uv run python -m agl_workbench.record stop
 
 - 截图存在 `AGL_DATA_ROOT\screenshots\`，文件名是“时间-帧编号-名字.png”。
 - 帧编号和快照编号只在工作台的一次运行里唯一，重启后重新计数。每次运行有一个运行编号（例如 `20261218-153012-a3f9`），写在快照和决策记录里；回查画面时按“运行编号 + 帧编号”定位（见下面“保存的画面”）。
-- 前九个工具在 `.claude/settings.json` 里逐个放行（ADR 0004 第 6 条）。新增工具时不会自动放行：`start_recording`、`stop_recording` 没有放行，Claude 每次调用都要你批准（录像会占用大量磁盘）。
+- 前九个工具在 `.claude/settings.json` 里逐个放行（ADR 0004 第 6 条）。新增工具时不会自动放行：`start_recording`、`stop_recording` 没有放行，Claude 每次调用都要你批准（录像会占用大量磁盘）；`focus_game`（Issue #39）也还没有放行。
 
 ### 状态快照（`get_state`）
 
@@ -187,7 +189,7 @@ uv run python -m agl_workbench.record stop
 
 ### 输入工具怎么用
 
-1. 用户：启动工作台，按一次 `Pause` 解除急停，点一下游戏窗口让它到前台，然后手离开鼠标和键盘。
+1. 用户：启动工作台，按一次 `Pause` 解除急停，然后手离开鼠标和键盘。游戏窗口不用先点到前台：`act` 会自己切（见“切到前台”）；Windows 不让切时会响一声，那时再点一下。
 2. Claude：`get_state`，记下返回的 `snapshot_id`。快照的帧被固定下来（最多 8 帧），输入工具拿它比较画面；游戏窗口换了（例如重启游戏），固定的帧全部作废。要看画面时加 `include_image: true`（和快照是同一帧），或者另用 `screenshot` 看某个区域的细节。
 3. Claude：`acquire_input`。急停没有解除、2 秒内有人类输入、别人持有租约时会被拒绝，错误信息写明原因。
 4. Claude：`act` 或 `act_sequence`，必填 `snapshot_id`（第 2 步的快照）、`decision`（简短标签，最多 80 字，例如“点击锡矿节点”）和 `reason`（一到三句理由）；可选 `expect`（预期会看到什么）。依据帧就是快照的帧，**没有 `based_on_frame` 参数了**（Issue #44 改动，旧的调用方式会被当成参数错误）。坐标是客户区像素：整张截图的像素就是客户区像素；只截了一个区域（`region`）时，要在图片里的坐标上加上 `region.x`、`region.y`。键可以写名字（`w`、`space`、`f1`、`shift`、`up` 等，见 `agl_workbench/keys.py`），也可以写扫描码（`scan_code`，方向键等加 `extended`）。
@@ -212,6 +214,7 @@ uv run python -m agl_workbench.record stop
    - `before_frame`、`after_frame`：调用到达时的最新帧，和等待 `observe_after_ms`（默认 300，最大 5000）之后的最新帧。
    - `change`：两帧之间画面变化的位置。灰度差按 16×16 像素分块，超过阈值的块合并成区域，返回面积最大的 8 个矩形（客户区像素）和变化块的占比。
    - `frames_saved`、`frames_note`：快照的帧有没有存到磁盘（见“保存的画面”）。为 false 时输入照样执行了，`frames_note` 写明原因，要告诉用户。
+   - `focus`：执行前游戏在后台、工作台先切了一次前台时，切换的结果（见“切到前台”）；游戏本来就在前台或没有租约时为 `null`。
 6. 用完 `release_input`。
 
 - 这些工具的所有输入都经过输入库的 `InputController`，安全检查（急停、租约、前台、客户区、频率上限、依据帧）都在那里执行；工具层不发送输入。Claude 操作游戏优先用这些工具；computer use 只是短时、用户在场时的例外，不经过这些安全检查（ADR 0004 第 8 条）。每次调用都写进审计日志（`AGL_DATA_ROOT\audit\input-YYYYMMDD.jsonl`），发起方是 `claude`，依据的帧在 `intent.based_on` 里。
@@ -222,7 +225,18 @@ uv run python -m agl_workbench.record stop
 - **有目标时自动交还**（Issue #56，ADR 0012 第 3 条）：Claude 持有租约期间，工作台的后台线程每 100 ms 看一次最新帧（有新帧才跑状态树，只看最新的一帧）。游戏内层判成“有目标”（`engaged`，头像右侧出现目标框：被攻击，或者只是选中了目标）时，立即收回 Claude 的租约：松开所有按住的键和鼠标键，正在执行的 `act_sequence` 在下一步之前中止（返回 `aborted`、`engaged`），审计日志写一条 `lease / revoked`，原因 `engaged`，`detail` 写帧号；这一帧存成 PNG，放在“保存的画面”一节的运行目录里（另开线程保存，不拖慢下一轮检查；存不下时在工作台终端打印 `warning: the frame … was not saved`）。之后拿旧租约的调用返回 `rejected`、`engaged`，`hint` 要求 Claude 不再申请租约，用 `record_decision` 记一条 `hand_back`，交还给用户。目标框还在时，`acquire_input` 在返回之前就判定一次，直接以 `engaged` 拒绝。不会急停，用户直接接手即可。
   - 失败即关闭：检查本身出错时以 `guard_error` 收回，持有租约时超过 1 秒没有新帧时以 `guard_blind` 收回；线程继续运行。没有租约时不检查，用户自己操作不受影响。
   - “只选中目标”也会触发（单帧分不开，v0.1 不打怪，按保守处理接受）。这些调用都有决策记录和审计行，对账照常一一对上。
-- 让游戏窗口自动获得焦点不在这里做（#27 决定第 4 条），由用户点一下。
+
+### 切到前台
+
+Issue #39（方案 A）：游戏不在前台时，输入库拒绝发送（`game_not_foreground`）。以前要你点一下游戏窗口，现在工作台自己切。
+
+- **自动**：每次 `act`、`act_sequence` 执行之前，游戏不在前台、Claude 又持有租约时，工作台先切一次前台，再照常执行；输入库的前台检查仍然由它自己做。切不过去时不再重试，动作以 `game_not_foreground` 被拒绝，`hint` 请 Claude 叫你点一下。
+- **手动**：`focus_game` 做同一件事，返回 `outcome`、`method`、`tried`、`detail` 和输入状态。
+- **怎么切**：先调用 `SetForegroundWindow`，0.5 秒内游戏没到前台时，用 `AttachThreadInput` 再试一次（把工作台线程的输入挂到当前前台窗口的线程上，再 `SetForegroundWindow`、`BringWindowToTop`，然后解除）。成败只看之后游戏是不是前台窗口，不看函数的返回值。游戏最小化时不还原，返回 `game_minimized`。
+- **为什么安全**：切前台不发送任何键盘或鼠标事件，但会改变你的按键去哪里，所以和输入一样要持有租约、写审计日志：申请租约要求 2 秒内没有人类输入，持有期间你一动键盘或鼠标，租约就被收回，切换途中也会停下（`aborted`）。所以你打字时不会被抢走焦点。不用驱动级或硬件模拟的输入（ADR 0001）。
+- **提示**：Windows 不让切（`focus_failed`）或游戏最小化（`game_minimized`）时，工作台用系统提示音响一声，安全条的“焦点”一项标红。
+- **审计**：每次切换写一条 `kind` 为 `focus` 的审计记录（`schema_version` 5）：`outcome` 为 `executed`（`detail` 以 `method=set_foreground_window` 或 `method=attach_thread_input` 开头，或者是 `already in the foreground`）、`failed`（`focus_failed`，Windows 没让切）、`rejected`（没试，例如 `no_lease`）或 `aborted`。`detail` 写着每种方法 Windows 返回了什么、游戏有没有到前台。数 `method=set_foreground_window` 和 `method=attach_thread_input` 的条数，就知道单用 `SetForegroundWindow` 成功了多少次（Issue #39 标准 7）。
+- 自动切换在动作之前做，不重试同一个意图，所以每个意图仍然只有一条动作记录，对账不受影响。
 - 审计日志写不进去时什么都不发送（ADR 0004 第 5 条，Issue #50）：`acquire_input` 以 `audit_unavailable` 拒绝，`act`、`act_sequence` 返回 `rejected`、`audit_unavailable`，`detail` 里是原因和修法。这种拒绝没有审计记录，但决策记录已经写了，所以对账会把它列为“只在决策记录里有”。原因有三种：审计文件最后一行不完整（上次写到一半磁盘满了）、文件不能写（例如只读）、这次运行中已经有一条记录写失败。前两种在工作台启动时写急停记录就会失败，工作台起不来；第三种之后工作台照常运行（急停、收回租约照样生效），但不再发租约和输入。修法：先腾出磁盘空间或去掉只读；最后一行不完整时，把 `input-YYYYMMDD.jsonl` 最后一个换行之后的残留文字剪切到别的文件里留作检查；然后重启工作台。Claude 遇到这种拒绝要告诉用户，不要自己改审计文件。
 
 ### 决策记录
@@ -277,7 +291,7 @@ uv run python -m agl_workbench.reconcile --from 2026-12-18 --to 2026-12-19
 - `--to` 省略时只看 `--from` 那一天；数据目录默认取 `AGL_DATA_ROOT`，也可以用 `--data-root` 指定。
 - 退出码：0 两边一致，1 有对不上的条目，2 数据目录不存在、文件读不了或参数错误。
 - 两份日志都按本地日期分文件。午夜前后的一次调用可能把决策记录写在前一天、审计记录写在后一天，范围的边界落在那里时把相邻的一天也包括进来。
-- 能读 `schema_version` 为 3 的旧审计日志（Issue #44 决定第 4 条）。
+- 能读 `schema_version` 为 3、4 的旧审计日志（Issue #44 决定第 4 条；5 只加了 `focus` 类记录，Issue #39）。
 
 ### 连接
 

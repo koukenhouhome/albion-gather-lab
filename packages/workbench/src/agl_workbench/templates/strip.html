@@ -4,4 +4,7 @@
   <li><span class="k">截屏</span> {{ strip.capture }}</li>
   <li class="strip-path"><span class="k">状态</span> {{ strip.path }}</li>
   <li><span class="k">录像</span> {{ strip.recording }}</li>
+  <li class="{{ 'alert-text' if strip.focus_failed }}">
+    <span class="k">焦点</span> {{ strip.focus }}
+  </li>
 </ul>

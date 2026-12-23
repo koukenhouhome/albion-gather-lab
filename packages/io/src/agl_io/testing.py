@@ -31,7 +31,7 @@ from agl_io.capture import Frame, FrameSourceBase, Pixels
 from agl_io.input.audit import MemoryAudit
 from agl_io.input.config import SafetyConfig
 from agl_io.input.controller import ExecutionResult, InputController, Lease
-from agl_io.input.system import InputListener, InputSendError, RawInput, RawMove
+from agl_io.input.system import FocusMethod, InputListener, InputSendError, RawInput, RawMove
 from agl_io.window import ALBION_EXE, Monitor, Rect
 
 
@@ -135,6 +135,40 @@ class FakeFrameSource(FrameSourceBase):
 # --- input layer (#6) ------------------------------------------------------------------------
 
 _S = 1_000_000_000
+
+
+@dataclass
+class FakeFocus:
+    """A `WindowFocus` over a `FakeSystem`: each way either moves the foreground or does not.
+
+    `says` is what the call returns, independently of whether it worked (Windows can claim
+    success and still keep another window in front). `before` runs first, e.g. to simulate
+    the user's input arriving while the game is being focused.
+    """
+
+    windows: FakeSystem
+    set_foreground_works: bool = True
+    attach_works: bool = True
+    says: bool | None = None
+    raises: Exception | None = None
+    before: Callable[[], object] | None = None
+    calls: list[tuple[FocusMethod, int]] = field(default_factory=list[tuple[FocusMethod, int]])
+
+    def set_foreground(self, hwnd: int) -> bool:
+        return self._call(FocusMethod.SET_FOREGROUND_WINDOW, hwnd, self.set_foreground_works)
+
+    def attach_and_set_foreground(self, hwnd: int) -> bool:
+        return self._call(FocusMethod.ATTACH_THREAD_INPUT, hwnd, self.attach_works)
+
+    def _call(self, method: FocusMethod, hwnd: int, works: bool) -> bool:
+        self.calls.append((method, hwnd))
+        if self.before is not None:
+            self.before()
+        if self.raises is not None:
+            raise self.raises
+        if works:
+            self.windows.foreground = hwnd
+        return works if self.says is None else self.says
 
 
 class FakeClock:
@@ -312,6 +346,7 @@ class InputRig:
             windows={HWND: FakeWindow(pid=GAME_PID, client=CLIENT, dpi=96)},
             foreground=HWND,
         )
+        self.focus = FakeFocus(self.windows)
         self.frames = FakeFrames()
         self.audit = MemoryAudit()
         self.controller = InputController(
@@ -322,6 +357,7 @@ class InputRig:
             audit=self.audit,
             clock=self.clock,
             config=config,
+            focus=self.focus,
         )
         self._frame_ids = itertools.count(1)
         self._intent_ids = itertools.count(1)
