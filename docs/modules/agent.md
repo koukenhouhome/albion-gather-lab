@@ -24,6 +24,15 @@
 - **基线评估**（#33）：`agl_agent.baseline_eval`。`uv run --group detect python -m agl_agent.baseline_eval` 在 0.01 的容差内重现旧验证集指标，固定阈值审计完全一致；加 `--dataset tin_ore_holdout_v2` 在锡矿独立测试集上评估（#64，只接受用途为 `holdout_test` 的数据集，标注规则和逐帧来源见 `docs/datasets/tin_ore_holdout_v2.md`）。两份结果都在模型卡 `docs/models/tin_ore_v2.md`。
 - **实时节点检测**（#87）：`agl_agent.nodes` 有检测器接口 `NodeDetector`、实时路径 `observe_frame`（BGRA 帧 → 节点观测，默认置信度 ≥ 0.25 两类都输出）、V2 的 Ultralytics 实现（只在 `detect` 组可用）和假检测器 `agl_agent.nodes.testing`。`uv run --group detect python -m agl_agent.nodes` 在锡矿独立测试集上对比实时路径和 `baseline_eval`，并实测单帧耗时。输出的契约见 `docs/modules/contracts.md`。工作台还没接入，接线归 #89。
 
+## 过渡看门狗（#66，v0.2 完成条件 2）
+
+`agl_agent.watchdog` 的 `TransitionWatchdog` 计算画面停在过渡里多久。以下情况都算过渡：任何一层判成“未知”、客户端层是 `loading`、窗口层没有画面、没有新帧。
+
+- 连续超过 15 秒（`DEFAULT_TIMEOUT_S`，参数可调）就返回一次超时。默认值依据 `recordings/i46/s6-06` 的实测：自己恢复的重连判“未知” 6.3 秒，黑屏卡住 20.3 秒（`docs/game/client.md`）。
+- 超时能生成决策方为 `agent` 的 `hand_back` 决策记录。触发一次后，要等画面在新的一帧上恢复成确定状态才会再次触发。
+- 时间由调用方传入（单调时钟）：每个新快照调用 `observe`，每轮调用 `check`。接进主循环、写决策日志归 #89。
+- `test_watchdog_real.py` 用 `s6-06` 回放，本机没有录像时跳过。
+
 ## `detect` 依赖组（#54，ADR 0009）
 
 Ultralytics（AGPL-3.0，精确固定版本，Dependabot 忽略）和 torch cu132 只在可选依赖组 `detect` 里，CI 和 `uv sync` 不装（`uv sync` 还会把它卸掉，再用 `--group detect` 时重新安装）。只有 `agl_agent.baseline_eval.runner` 在运行时导入 Ultralytics（`agl_agent.nodes.ultralytics_detector` 通过它拿模型）。
