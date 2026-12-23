@@ -88,6 +88,10 @@ testpaths = ["packages", "tests"]
 # importlib mode lets several packages own test files with the same basename.
 addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
 xfail_strict = true
+# `npm run py:test` (and so `npm run verify` and CI) runs `-m "not slow"` (Issue #76).
+markers = [
+  "slow: re-hashes every local asset in AGL_DATA_ROOT (minutes); run with `uv run pytest -m slow`",
+]
 
 # Dependency direction (ADR 0002, decision 3, revised 2026-12-18; Issue #44): a package may import
 # the layers below it, never above it. The workbench is a development tool on top of the product

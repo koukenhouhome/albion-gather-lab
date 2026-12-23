@@ -24,7 +24,8 @@
 
 ```bash
 npm run verify        # 完成任何改动前都要通过：钩子检查、格式检查、工作流检查、脚本测试、Python 检查（check:py）
-npm run check:py      # 只跑 Python 检查：ruff 格式和代码检查、pyright（strict）、import-linter（ADR 0002 的依赖方向）、pytest
+npm run check:py      # 只跑 Python 检查：ruff 格式和代码检查、pyright（strict）、import-linter（ADR 0002 的依赖方向）、pytest（跳过 slow 标记的资产完整校验）
+npm run assets:verify # 资产完整校验（约 10 GB 的 SHA-256，几分钟）；新增或修改模型、数据集之后运行（assets/README.md）
 uv sync               # 按 uv.lock 安装工作区（/start 会调用）；解释器目录 UV_PYTHON_INSTALL_DIR 要在 AppData 之外（ADR 0009）
 uv run python -m agl_workbench   # 启动工作台（状态页 http://127.0.0.1:18765；要先设置 AGL_WORKBENCH_TOKEN，见 docs/WORKBENCH.md）
 uv run python -m agl_agent.state_eval   # 在状态测试集上按状态评测（完成条件 3）

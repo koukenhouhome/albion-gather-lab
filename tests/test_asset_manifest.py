@@ -1,7 +1,9 @@
 """The repository's asset manifest is valid and complete (Issue #8, criteria 1, 3 and 4).
 
 Everything except the last test reads only repository files, so it runs in CI. The last test
-checks the real files in AGL_DATA_ROOT and is skipped where they are absent (ADR 0006).
+checks the real files in AGL_DATA_ROOT and is skipped where they are absent (ADR 0006). It hashes
+about 10 GB, so it is marked slow and `npm run verify` deselects it (Issue #76); run it with
+`npm run assets:verify` or `uv run pytest -m slow` after adding or changing assets.
 """
 
 import os
@@ -58,6 +60,7 @@ def test_repository_files_of_each_asset_are_consistent(
         load_listing(asset, ROOT)
 
 
+@pytest.mark.slow
 def test_real_assets_match_the_manifest() -> None:
     value = os.environ.get(DATA_ROOT_ENV)
     if not value:
