@@ -23,6 +23,7 @@ from agl_workbench.hands import (
     ActionArg,
     ActResult,
     DecisionReceipt,
+    FocusToolResult,
     StepsArg,
     hint_for,
     to_sequence,
@@ -62,7 +63,9 @@ _INSTRUCTIONS: Final = (
     "Give the lease back with release_input when done. Every safety check is enforced by the "
     "input layer; a refusal comes back as outcome 'rejected' with a reason and a hint. If the "
     "user's own input or the emergency stop took the lease away, stop and ask the user before "
-    "acquiring it again. start_recording and stop_recording record the picture as lossless PNGs "
+    "acquiring it again. act and act_sequence first bring the game window to the foreground if it "
+    "is behind (focus_game does it on request); if Windows refuses, ask the user to click it. "
+    "start_recording and stop_recording record the picture as lossless PNGs "
     "for research material; they send no input."
 )
 
@@ -252,6 +255,14 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         """Give the input lease back and release anything still held. Call it when done."""
         return workbench.release_input()
 
+    def focus_game() -> FocusToolResult:
+        """Bring the game window to the foreground (needs the input lease); sends no input.
+
+        act and act_sequence do this on their own when the game is behind. Tries
+        SetForegroundWindow, then once AttachThreadInput; the result names the way that worked,
+        or says Windows kept another window in front (then ask the user to click the game)."""
+        return workbench.focus_game()
+
     def act(
         action: Annotated[
             ActionArg,
@@ -427,7 +438,7 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         idempotent_hint=False,
         open_world_hint=False,
     )
-    for tool in (acquire_input, release_input):
+    for tool in (acquire_input, release_input, focus_game):
         server.add_tool(tool, annotations=leasing)
     # A click or a key can discard an item or close a window in the game: not additive.
     acting = ToolAnnotations(

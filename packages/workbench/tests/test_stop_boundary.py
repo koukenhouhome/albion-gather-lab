@@ -24,6 +24,7 @@ TOOL_CALLS: dict[str, dict[str, Any]] = {
     "emergency_stop": {"reason": "clear"},
     "acquire_input": {"duration_s": 300},
     "release_input": {},
+    "focus_game": {},  # Issue #39: refused without a lease, sends no input
     "act": {"action": _PAUSE_TAP, **_DECIDED},
     "act_sequence": {"steps": [{"at_ms": 0, "action": _PAUSE_TAP}], **_DECIDED},
     "record_decision": {"kind": "hand_back", **_DECIDED},

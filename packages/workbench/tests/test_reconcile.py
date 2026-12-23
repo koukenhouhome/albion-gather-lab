@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from agl_contracts import (
+    SCHEMA_VERSION,
     Actor,
     AuditKind,
     AuditOutcome,
@@ -105,7 +106,10 @@ def test_old_version_3_audit_lines_are_read(tmp_path: Path, rig: WorkbenchRig) -
     (action,) = [r for r in rig.audit.records if r.kind is AuditKind.ACTION]
     path = AuditLog(tmp_path / "audit").path_for(TODAY)
     path.parent.mkdir(parents=True)
-    path.write_text(dump_record(action).replace('"schema_version":5', '"schema_version":3') + "\n")
+    path.write_text(
+        dump_record(action).replace(f'"schema_version":{SCHEMA_VERSION}', '"schema_version":3')
+        + "\n"
+    )
     for decision in rig.decisions.records:
         DecisionLog(tmp_path / "decisions").append(decision)
     assert reconcile(tmp_path, TODAY, TODAY).clean

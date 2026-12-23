@@ -62,7 +62,14 @@ const EVIDENCE = [
   '|---|---|',
   '| 1 | 对比 1 |',
 ].join('\n');
-const RISKS = ['### 未验证', '无（只改了一个函数）', '### 后续', '无（没有发现新问题）'].join('\n');
+const RISKS = [
+  '### 未验证',
+  '无（只改了一个函数）',
+  '### 决定记录',
+  '无（创建时和验收中都没有需要用户决定的事）',
+  '### 后续',
+  '无（没有发现新问题）',
+].join('\n');
 
 function body({ acceptance = '- [x] 1. 启动：窗口出现', evidence = EVIDENCE, risks = RISKS } = {}) {
   return [
@@ -123,6 +130,7 @@ describe('subsections', () => {
     ['前后对比', SECTIONS.evidence],
     ['验收标准对照', SECTIONS.evidence],
     ['未验证', SECTIONS.risks],
+    ['决定记录', SECTIONS.risks],
     ['后续', SECTIONS.risks],
   ])('rejects a PR without “### %s”', (name, parent) => {
     const evidence = parent === SECTIONS.evidence ? EVIDENCE.replace(`### ${name}`, '') : EVIDENCE;
@@ -164,6 +172,27 @@ describe('subsections', () => {
     ]);
   });
 
+  it('rejects an empty decision record, and 无 without a reason (#13)', () => {
+    const empty = RISKS.replace('无（创建时和验收中都没有需要用户决定的事）', '');
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: body({ risks: empty }) }), [
+      '小节“决定记录”为空；没有内容时写“无（原因）”',
+    ]);
+    const bare = RISKS.replace('无（创建时和验收中都没有需要用户决定的事）', '无');
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: body({ risks: bare }) }), [
+      '小节“决定记录”写“无”时要附原因，例如：无（纯文档改动）',
+    ]);
+  });
+
+  it('accepts a decision record written as a table (#13)', () => {
+    const table = [
+      '| 事项 | 推荐和理由 | 决定 | 跟进 |',
+      '| --- | --- | --- | --- |',
+      '| 是否保留旧参数 | 保留：避免破坏脚本 | 保留 | #120 |',
+    ].join('\n');
+    const risks = RISKS.replace('无（创建时和验收中都没有需要用户决定的事）', table);
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: body({ risks }) }), []);
+  });
+
   it('accepts 无（原因） for the comparison when nothing is visible', () => {
     const evidence = EVIDENCE.replace(
       /### 前后对比[\s\S]*?(?=### 验收标准对照)/,
@@ -176,6 +205,7 @@ describe('subsections', () => {
     const problems = checkFormat({ title: TITLE, body: body({ risks: '无（只改了一个函数）' }) });
     assert.deepStrictEqual(problems, [
       '“## 风险与后续”下缺少小节“### 未验证”',
+      '“## 风险与后续”下缺少小节“### 决定记录”',
       '“## 风险与后续”下缺少小节“### 后续”',
     ]);
   });

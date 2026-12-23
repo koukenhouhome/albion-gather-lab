@@ -23,6 +23,7 @@ from agl_io.input.config import (
 from agl_io.input.controller import (
     ControllerStatus,
     ExecutionResult,
+    FocusResult,
     InputController,
     Lease,
     LeaseDeniedError,
@@ -33,6 +34,7 @@ from agl_io.input.frames import PinnedFrames, region_change
 from agl_io.input.system import (
     AuditSink,
     Clock,
+    FocusMethod,
     FrameLookup,
     InputListener,
     InputMonitor,
@@ -44,6 +46,7 @@ from agl_io.input.system import (
     RawKey,
     RawMove,
     RawWheel,
+    WindowFocus,
 )
 
 __all__ = [
@@ -56,6 +59,8 @@ __all__ = [
     "Clock",
     "ControllerStatus",
     "ExecutionResult",
+    "FocusMethod",
+    "FocusResult",
     "FrameLookup",
     "HotKey",
     "InputController",
@@ -76,6 +81,7 @@ __all__ = [
     "RawWheel",
     "Reason",
     "SafetyConfig",
+    "WindowFocus",
     "default_audit_dir",
     "region_change",
 ]

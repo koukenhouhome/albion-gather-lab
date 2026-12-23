@@ -318,6 +318,7 @@ def _stopped(rig: WorkbenchRig, client: TestClient, snapshot_id: str) -> dict[st
 
 def _not_in_front(rig: WorkbenchRig, client: TestClient, snapshot_id: str) -> dict[str, Any]:
     rig.windows.foreground = None
+    rig.focus.set_foreground_works = rig.focus.attach_works = False  # Windows refuses (#39)
     return click(snapshot_id)
 
 
