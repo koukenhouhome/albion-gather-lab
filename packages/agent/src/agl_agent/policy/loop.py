@@ -136,7 +136,9 @@ class GatherAgent:
         for decision in step.decisions:
             match decision:
                 case Click(at=at):
-                    if not io.click(look, at, decision.decision, decision.reason, decision.expect):
+                    if io.click(look, at, decision.decision, decision.reason, decision.expect):
+                        machine.click_sent()
+                    else:
                         machine.click_failed()
                 case Note():
                     io.record(

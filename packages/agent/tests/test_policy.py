@@ -287,6 +287,45 @@ def test_gathering_that_never_starts_gives_up() -> None:
     note(steps[0], DecisionKind.GIVE_UP, Rule.GATHER_NEVER_STARTED)
 
 
+def test_gathering_already_under_way_is_followed_not_clicked() -> None:
+    # #89 review: after a wait (or when the game goes on by itself) the cast bar is up in SEEK.
+    d = Driver()
+    note(d.see([live(1040, 450)], game=GATHERING), DecisionKind.WAIT, Rule.WAIT_GATHERING)
+    assert d.machine.mode is Mode.GATHER
+    assert d.run(2.0, [live(1040, 450)], game=GATHERING) == []
+    steps = d.run(1.0, [(STUMP, 1040, 450, 0.8)])
+    note(steps[0], DecisionKind.NODE_DONE, Rule.NODE_DONE)
+
+
+def test_a_reconnect_mid_gather_does_not_click_into_the_cast() -> None:
+    d = Driver()
+    walk_and_gather(d)
+    note(d.see(client=None, game=None), DecisionKind.WAIT, Rule.WAIT_TRANSITION)
+    step = d.see([live(1040, 450)], game=GATHERING)
+    assert not any(isinstance(x, Click) for x in step.decisions)
+    assert d.machine.mode is Mode.GATHER
+
+
+def test_clicks_refused_again_and_again_hand_back() -> None:
+    d = Driver(GatherParams(max_refused_clicks=3))
+    for _ in range(3):
+        click(d.see([live(1200, 400)]))
+        d.machine.click_failed()
+    step = d.see([live(1200, 400)])
+    assert step.finish
+    note(step, DecisionKind.HAND_BACK, Rule.INPUT_REFUSED)
+
+
+def test_a_click_that_goes_out_resets_the_refusals() -> None:
+    d = Driver(GatherParams(max_refused_clicks=2))
+    click(d.see([live(1200, 400)]))
+    d.machine.click_failed()
+    click(d.see([live(1200, 400)]))
+    d.machine.click_sent()
+    d.machine.click_failed()
+    assert click(d.see([live(1200, 400)])).reason.startswith(Rule.CLICK_NEAREST_NODE)
+
+
 def test_a_refused_click_is_forgotten() -> None:
     d = Driver()
     click(d.see([live(1200, 400)]))
@@ -475,6 +514,8 @@ def test_bad_params_are_refused() -> None:
         GatherParams(stuck_s=0)
     with pytest.raises(ValueError, match="at least 1"):
         GatherParams(max_give_ups=0)
+    with pytest.raises(ValueError, match="at least 1"):
+        GatherParams(max_refused_clicks=0)
 
 
 def test_the_click_area_leaves_out_the_hud_and_the_minimap() -> None:

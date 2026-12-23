@@ -5,12 +5,21 @@
     approach --stuck--> detour (left, then right) --> approach (click the target again)
     approach/detour --detour_failed / gather_never_started--> give_up --> seek
     seek: no clickable live node for `no_nodes_s` and `no_nodes_frames` --> hand_back, finished
+    seek: the game already gathering (after a wait, or on its own) --> gather, without a click
+
+Checked before anything else: `max_refused_clicks` clicks in a row refused by the input layer
+--> hand_back (`input_refused`), so a refusal that does not go away (the game stuck behind
+another window) does not make the agent click four times a second for ever.
 
 Checked first on every step, in this order, whatever the mode:
 
 1. the transition watchdog (`agl_agent.watchdog`, 30 s, decision 1) --> hand_back;
 2. the login or character select screen (the connection dropped) --> hand_back at once;
-3. a transition (unknown, loading, no picture) --> wait, sending nothing, until it settles;
+3. a transition (unknown, loading, no picture) --> wait, sending nothing, until it settles.
+   While the agent holds the lease the workbench's guard still takes it away after about 1 s
+   without a new frame (`guard_blind`, fail closed, ADR 0012 decision 3), so only transitions
+   that keep delivering frames (the reconnect dim, loading, a black screen) are waited out; a
+   minimized window or a stalled capture ends the run with a hand-back (#89 review);
 4. `engaged` (a target plate) or `occluded` (a panel the agent did not open) --> hand_back;
 5. `channeling` (a cast that is not gathering) --> wait, up to `channeling_timeout_s`.
 
@@ -51,6 +60,7 @@ from agl_agent.state import (
     CLIENT_LAYER,
     ENGAGED,
     GAME_LAYER,
+    GATHERING,
     LOGIN,
     OCCLUDED,
     OPERABLE,
@@ -90,6 +100,7 @@ class Rule(StrEnum):
     ENGAGED = "engaged"
     OCCLUDED = "occluded"
     TRANSITION_WATCHDOG = "transition_watchdog"
+    INPUT_REFUSED = "input_refused"
 
 
 CLICK_AREA: Final = (40, 90, 1880, 900)
@@ -147,6 +158,9 @@ class GatherParams:
     """After a round ends on a node that is not used up, wait this long for the game to go on
     gathering by itself before clicking it again."""
     gather_timeout_s: float = 120.0
+    max_refused_clicks: int = 3
+    """This many clicks in a row refused by the input layer (the game behind, the picture
+    changed, ...): hand back instead of trying again for ever."""
     """One node taking longer than this is not normal: hand back."""
 
     def __post_init__(self) -> None:
@@ -165,7 +179,7 @@ class GatherParams:
         )
         if any(value <= 0 for value in positive):
             raise ValueError("times and distances must be positive")
-        if self.no_nodes_frames < 1 or self.max_give_ups < 1:
+        if self.no_nodes_frames < 1 or self.max_give_ups < 1 or self.max_refused_clicks < 1:
             raise ValueError("frame and give-up counts must be at least 1")
 
     @property
@@ -264,6 +278,8 @@ class GatherMachine:
         self._gather_ns: int | None = None
         self._round_ended_ns: int | None = None
         self.nodes_done = 0
+        self._refused = 0
+        """Clicks refused in a row by the input layer."""
 
     @property
     def mode(self) -> Mode:
@@ -279,9 +295,14 @@ class GatherMachine:
         return self._blacklist
 
     def click_failed(self) -> None:
-        """The last click was refused: forget it and look again."""
+        """The last click was refused: forget it and look again (`max_refused_clicks` times)."""
+        self._refused += 1
         if self._mode is not Mode.FINISHED:
             self._reset(Mode.SEEK)
+
+    def click_sent(self) -> None:
+        """The last click went out."""
+        self._refused = 0
 
     # --- one step ----------------------------------------------------------------------------
 
@@ -290,6 +311,12 @@ class GatherMachine:
             return Step()
         snapshot = sight.snapshot
         now = snapshot.ts.monotonic_ns
+        if self._refused >= self.params.max_refused_clicks:
+            return self._hand_back(
+                Rule.INPUT_REFUSED,
+                f"the input layer refused {self._refused} clicks in a row (see the audit log)",
+                snapshot,
+            )
         if sight.new_frame and transition_cause(snapshot) is None:
             self._odometer.add(sight.shift)
         expiry = self._watchdog.observe(snapshot)
@@ -353,6 +380,8 @@ class GatherMachine:
         self._note_motion(sight, now)
         match self._mode:
             case Mode.SEEK:
+                if game == GATHERING:  # after a wait, or the game went on by itself
+                    return self._join_gathering(sight, now)
                 return self._seek(sight, now)
             case Mode.APPROACH:
                 return self._approach(sight, now)
@@ -391,6 +420,18 @@ class GatherMachine:
             f"({centre.x}, {centre.y}), {_distance(centre, player):.0f} px from the character, "
             f"of {len(candidates)} clickable live nodes",
         )
+
+    def _join_gathering(self, sight: Sight, now: int) -> Step:
+        """Gathering is already under way: follow it instead of clicking into it."""
+        node = None
+        tracker = NodeDoneTracker(now, self.params.node_done)
+        if sight.nodes is not None:
+            node = tracker.live_node_near(sight.nodes)
+        place = self.position if node is None else self._odometer.to_world(node.box.center)
+        self._target = _Target(place)
+        self._tracker = tracker
+        self._feed(sight)
+        return self._start_gathering(self._target, now)
 
     def _no_nodes(self, sight: Sight, now: int) -> Step:
         if self._empty is None:
