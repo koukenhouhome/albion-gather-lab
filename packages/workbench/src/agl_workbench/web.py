@@ -221,9 +221,16 @@ def diagnosis(status: WorkbenchStatus, wall: datetime.datetime, min_free_gb: flo
         Row("上次收回租约", _lease_end_text(control.last_lease_end, wall)),
         Row(
             "画面存档",
-            ("读不出大小" if frames is None else f"{frames / _GB:.1f} GB")
+            (
+                "正在测量"
+                if storage.frames_measured_ago_s is None
+                else "读不出大小"
+                if frames is None
+                else f"{frames / _GB:.1f} GB"
+            )
             + f" / 上限 {storage.frames_limit_bytes / _GB:.0f} GB（{storage.frames_dir}）",
-            alert=frames is None or frames > storage.frames_limit_bytes,
+            alert=(storage.frames_measured_ago_s is not None and frames is None)
+            or (frames is not None and frames > storage.frames_limit_bytes),
         ),
         Row(
             "剩余磁盘",

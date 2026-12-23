@@ -78,8 +78,11 @@ class StorageStatus(_Status):
     """Disk use of the frames decisions cite (Issue #55) and the room left (Issue #77)."""
 
     frames_dir: str
+    frames_measured_ago_s: float | None
+    """When `frames_bytes` was measured; None before the first measurement has finished."""
     frames_bytes: int | None
-    """Everything under the frames root; measured at most once a minute. None if unreadable."""
+    """Everything under the frames root; measured at most once a minute, off the request path.
+    None before the first measurement or when the root cannot be read."""
     frames_limit_bytes: int
     """Above this, old runs are deleted when the workbench starts."""
     disk_free_bytes: int | None

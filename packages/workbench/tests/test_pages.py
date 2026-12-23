@@ -3,12 +3,14 @@
 
 import datetime
 import re
+import threading
+import time
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from agl_workbench import web
+from agl_workbench import service, web
 from agl_workbench.recorder import DEFAULT_MIN_FREE_GB
 from agl_workbench.service import STORAGE_MEASURE_S
 from agl_workbench.testing import RUN_ID, WorkbenchRig, call_mcp, ready_to_act
@@ -90,6 +92,8 @@ def test_the_strip_keeps_no_snapshot(rig: WorkbenchRig, client: TestClient) -> N
 def test_a_stale_area_dims_and_shows_the_banner() -> None:
     script = (STATIC / "workbench.js").read_text("utf-8")
     assert "closest('.poll')" in script
+    # A failed request outside the polled areas (the stop button) shows the banner as well.
+    assert "if (failed) {\n      offline.hidden = false;" in script
     css = (STATIC / "workbench.css").read_text("utf-8")
     assert ".strip:has(.stale)" in css
     assert ".strip:has(.stopped)" in css
@@ -171,6 +175,7 @@ def test_storage_is_measured_once_a_minute(rig: WorkbenchRig, client: TestClient
     storage = rig.workbench.status().storage
     assert (storage.frames_bytes, storage.disk_free_bytes) == (1000, 30 * 10**9)
     assert storage.frames_dir == str(rig.config.frames_dir)
+    assert storage.frames_measured_ago_s == 0.0
 
     (run / "f2.png").write_bytes(b"x" * 500)
     assert rig.workbench.status().storage.frames_bytes == 1000
@@ -188,3 +193,30 @@ def test_storage_without_a_frames_root_yet(rig: WorkbenchRig) -> None:
     storage = rig.workbench.status().storage
     assert not rig.config.frames_dir.exists()
     assert (storage.frames_bytes, storage.disk_free_bytes) == (0, rig.free_bytes)
+
+
+def test_a_slow_measurement_never_holds_up_the_status(
+    rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #77: the strip polls the status every second; walking a big frames root must
+    not make it wait (htmx gives up after 3 s and the page would read as disconnected)."""
+    release = threading.Event()
+
+    def slow(root: Path) -> int:
+        release.wait(5)
+        return 42
+
+    monkeypatch.setattr(service, "tree_size", slow)
+    monkeypatch.setattr(rig.workbench, "_background", True)
+    started = time.monotonic()
+    first = rig.workbench.status().storage
+    second = rig.workbench.status().storage  # does not start a second walk either
+    assert time.monotonic() - started < 1
+    assert (first.frames_measured_ago_s, first.frames_bytes) == (None, None)
+    assert second.frames_bytes is None
+    assert rows(rig)["画面存档"].text.startswith("正在测量")
+    release.set()
+    measuring = rig.workbench._measuring  # pyright: ignore[reportPrivateUsage]
+    assert measuring is not None
+    measuring.join(5)
+    assert rig.workbench.status().storage.frames_bytes == 42

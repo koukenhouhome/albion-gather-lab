@@ -41,7 +41,8 @@ the workbench ends a running recording first, while frames still arrive.
 Diagnosis (Issue #77): the status also says how the last lease ended (from the controller, which
 sees every revocation: the guard's, human input, the stop, expiry), whether the audit log can take
 records, and how much the frames root holds next to the free disk space. The frames root is
-measured at most every `STORAGE_MEASURE_S`: walking it is the slow part of a status.
+measured at most every `STORAGE_MEASURE_S`, on a thread of its own: walking thousands of files
+can take seconds, and the safety strip that polls the status must never wait for it.
 
 Watching (Issue #67): `peek_state` runs the same tree for the live page and changes nothing that
 input depends on: it pins no frame, keeps no snapshot and does not count its frame as seen, so the
@@ -193,7 +194,8 @@ class Workbench:
         self._frames_root = frames_dir
         self._disk_free = disk_free or _disk_free
         self._frames_size: tuple[int, int | None] | None = None
-        """(measured at, bytes) of the frames root; see `STORAGE_MEASURE_S`."""
+        """(measured at, bytes or None if unreadable) of the frames root; `STORAGE_MEASURE_S`."""
+        self._measuring: threading.Thread | None = None
         self._storage_lock = threading.Lock()
         self._recent = RecentFrames()
         self._stop_sampling = threading.Event()
@@ -427,22 +429,38 @@ class Workbench:
         now = self._now_ns()
         with self._storage_lock:
             cached = self._frames_size
-            if cached is None or now - cached[0] >= STORAGE_MEASURE_S * 1_000_000_000:
-                try:
-                    size: int | None = tree_size(self._frames_root)
-                except OSError:
-                    size = None
-                cached = self._frames_size = (now, size)
+            stale = cached is None or now - cached[0] >= STORAGE_MEASURE_S * 1_000_000_000
+            busy = self._measuring is not None and self._measuring.is_alive()
+            if stale and not busy and self._background:
+                # Off the request path; the last size (or none yet) is shown meanwhile.
+                self._measuring = threading.Thread(
+                    target=self._measure_frames, name="agl-storage", daemon=True
+                )
+                self._measuring.start()
+        if stale and not self._background:
+            self._measure_frames()  # tests: no threads
+        with self._storage_lock:
+            cached = self._frames_size
         try:
             free: int | None = self._disk_free(_existing(self._frames_root))
         except OSError:
             free = None
         return StorageStatus(
             frames_dir=str(self._frames_root),
-            frames_bytes=cached[1],
+            frames_measured_ago_s=(None if cached is None else round((now - cached[0]) / 1e9, 1)),
+            frames_bytes=None if cached is None else cached[1],
             frames_limit_bytes=SIZE_LIMIT_BYTES,
             disk_free_bytes=free,
         )
+
+    def _measure_frames(self) -> None:
+        started = self._now_ns()
+        try:
+            size: int | None = tree_size(self._frames_root)
+        except OSError:
+            size = None
+        with self._storage_lock:
+            self._frames_size = (started, size)
 
     def screenshot(
         self,
