@@ -29,6 +29,8 @@ gh pr list --head <分支名> --state all --json number,title,state,mergedAt
 
 读 PR 正文“风险与后续”下的 `### 后续`（没有这个小节的旧 PR，读整个“风险与后续”）：`gh pr view <PR 编号> --json body | ConvertFrom-Json`。里面写了“合并后”要做的事（例如只有合并到 `main` 才能验证的内容）就逐项完成，并在汇报里写明结果；做不了的写明原因。
 
+再读 `### 决定记录`（#13）：“跟进”一列写的 Issue 都要已经存在（`gh issue view <编号> --json state,title`）；写着“另开 Issue”却没有链接的，汇报时列出，先问用户再建。
+
 ## 3. 归档专属会话，再删除工作树和分支，同步主目录
 
 **先归档，再删除。** Windows 不允许删除正被进程当作当前目录的文件夹：这个 Issue 的专属会话（工作目录是该工作树）即使空闲也一直占用着目录，不归档就删不掉（Wakarito #53）。
