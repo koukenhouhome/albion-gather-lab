@@ -54,7 +54,7 @@ node scripts/workspace.mjs start <编号> <类型> <英文名>
    先运行 `git rev-parse --show-toplevel` 和 `node scripts/workspace.mjs check <编号>` 确认位置；不对就不要改文件，在汇报里写明实际目录。
    先读 Issue（`gh issue view <编号>`）和 `docs/WORKFLOW.md` 第 2 节“先讲解、再动手”，按它讲解、询问实现层面的决策，再实现。
    界面或画面会有变化时，改代码前先截“修改前”放进 `.work/evidence/before/`。
-   停止点：`npm run verify` 通过后汇报改了什么、验证结果和工作树目录，然后停下；推送和建 PR 等用户调用 `/pr`。
+   停止点：实现 → `/code-review` → 修复并提交 → `npm run verify` 通过后汇报改了什么、审查的发现和处理、verify 通过时的提交号和工作树目录，然后停下；推送和建 PR 等用户调用 `/pr`。
    补充（Issue 里没有的）：<已知的坑、讨论过但不适合写进 Issue 的事；没有就写“无”>
    ```
 
@@ -87,6 +87,8 @@ node scripts/workspace.mjs start <编号> <类型> <英文名>
 ## 5. 停止点
 
 - 调度会话：交接完成后，告诉用户工作树目录、分支名和专属会话的名字，然后停下来。
-- 做实现的会话：讲解 Issue（有决策时询问并写进 Issue）→ 实现 → 在工作树里运行 `npm run verify` 并通过 → 向用户汇报改了什么、验证结果和工作树目录，然后停下来。
+- 做实现的会话（#109）：讲解 Issue（有决策时询问并写进 Issue）→ 实现并提交 → 运行 `/code-review` → 修复发现的问题并提交 → 在工作树里运行 `npm run verify` 并通过 → 向用户汇报，然后停下来。汇报写：改了什么、审查的发现和处理（每条“已修复”或“不修改（原因）”）、verify 通过时的提交号（`git rev-parse --short HEAD`，verify 前先提交，提交号就是验证过的内容）、工作树目录。
+- 审查和 verify 放在停止点，用户收到汇报时看到的就是审查过的结果；`/pr` 在没有变化时沿用这两项结果（`/pr` 第 1 节）。
+- 汇报后用户要求修改时：改完再对新的改动审查，再验证；新的改动只有 `docs/models/` 以外的 `.md` 文件时，验证用 `npm run verify:docs && npm test`（`/pr` 第 1 节第 6 步的“只改 Markdown”）。汇报里写明这一轮的审查结果和验证命令。
 
 不推送，不创建 PR：这两步只在用户调用 `/pr` 时进行。
