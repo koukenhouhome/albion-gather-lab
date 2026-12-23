@@ -87,8 +87,11 @@
     <li>
       <span class="num">{{ change.clock }}</span>
       <span class="num"
-        >{% if change.frame_id is not none %}#{{ change.frame_id }}{% else %}没有画面{% endif
-        %}</span
+        >{% if change.frame_id is not none %}<a
+          class="frame-link"
+          href="/frames/{{ view.run_id }}/{{ change.frame_id }}"
+          >#{{ change.frame_id }}</a
+        >{% else %}没有画面{% endif %}</span
       >
       <span>{{ change.path }}</span>
     </li>

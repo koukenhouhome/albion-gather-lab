@@ -1,0 +1,45 @@
+{% extends "base.html" %} {% block title %}决策 · 工作台{% endblock %} {% block main_class %}wide{%
+endblock %} {% block content %}
+<h1>决策</h1>
+<p class="note">
+  决策记录和输入审计日志按 intent_id
+  合在一起，最新的在上面。只读：页面不写任何文件。时间是推算的本机时间（运行开始时刻 +
+  会话时间，误差约 1 秒），括号里是这次运行开始后的精确时间。
+</p>
+
+<form class="filters" method="get" action="/decisions">
+  <label>从 <input type="date" name="from" value="{{ filters.first.isoformat() }}" /></label>
+  <label>到 <input type="date" name="to" value="{{ filters.last.isoformat() }}" /></label>
+  <label
+    >运行编号
+    <input
+      type="text"
+      name="run"
+      value="{{ filters.run or '' }}"
+      placeholder="全部"
+      list="runs"
+      size="22"
+  /></label>
+  <datalist id="runs"><option value="{{ current_run }}">当前运行</option></datalist>
+  <label>种类 {{ kind_select }}</label>
+  <label>决策方 {{ decider_select }}</label>
+  <button type="submit">筛选</button>
+  <a href="/decisions">今天全部</a>
+  <a href="/decisions?{{ filters.query(run=current_run) }}">只看当前运行</a>
+</form>
+
+{% for error in errors %}
+<p class="alert-text">筛选条件不对：{{ error }}</p>
+{% endfor %} {% if live %}
+<div
+  id="decision-rows"
+  class="poll"
+  hx-get="/decisions/rows?{{ filters.query() }}"
+  hx-trigger="every 2s"
+  hx-sync="this:drop"
+>
+  {% include "decision_rows.html" %}
+</div>
+{% else %}
+<div id="decision-rows">{% include "decision_rows.html" %}</div>
+{% endif %} {% endblock %}

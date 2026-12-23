@@ -1,0 +1,100 @@
+{% extends "base.html" %} {% from "frames_macros.html" import frame_nav %} {% block title %}帧 #{{
+view.frame_id }} · 工作台{% endblock %} {% block main_class %}wide{% endblock %} {% block content %}
+<h1>帧 #{{ view.frame_id }}</h1>
+<dl class="details">
+  <dt>运行编号</dt>
+  <dd>
+    {{ view.run_id }}{% if view.run_id == current_run %}（当前运行）{% endif %}{% if view.started
+    %}，开始于 {{ view.started.strftime("%Y-%m-%d %H:%M:%S") }}{% endif %}
+  </dd>
+  <dt>文件</dt>
+  <dd>
+    {% if view.saved %}{{ "无损 PNG" if view.saved.image_format == "png" else "片段里的 JPEG（质量
+    90）" }}：{{ view.saved.path }}{% else %}没有{% endif %}
+  </dd>
+</dl>
+
+{{ frame_nav(view.run_id, view.previous, view.following) }} {% for place in view.clips %} {{
+frame_nav(view.run_id, place.previous, place.following, "片段 " ~ place.clip.decision_id ~ "：第 " ~
+(place.index + 1) ~ " / " ~ (place.clip.frames | length) ~ " 帧，" ~ ("%+.1f" |
+format(place.frame.offset_ms / 1000)) ~ " 秒") }} {% endfor %} {% if view.missing %}
+<p class="missing-note" role="status">{{ view.missing }}</p>
+{% else %}
+<img
+  class="frame-full"
+  src="/frames/{{ view.run_id }}/{{ view.frame_id }}/image"
+  alt="第 {{ view.frame_id }} 帧"
+/>
+{% endif %} {% for problem in view.run.problems %}
+<p class="alert-text">片段索引读不了：{{ problem }}</p>
+{% endfor %}
+
+<section>
+  <h2>状态树的判断</h2>
+  {% if view.rerun %}
+  <table class="verdicts">
+    <thead>
+      <tr>
+        <th>层</th>
+        <th>用状态树版本 {{ view.rerun.tree_version }} 重跑</th>
+        {% for original in view.originals %}
+        <th>当时的快照（版本 {{ original.tree_version }}，{{ original.decision_id }}）</th>
+        {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for name in view.layer_names %} {% set layer = view.rerun.at(name) %}
+      <tr>
+        <th scope="row">{{ name }}</th>
+        <td>
+          {% if layer %}{{ layer.state }}{% if layer.confidence is not none %}（{{ "%.2f" |
+          format(layer.confidence) }}）{% endif %}{% else %}-{% endif %}
+        </td>
+        {% for original in view.originals %} {% set old = original.at(name) %}
+        <td class="{{ 'differs' if old and (not layer or old.state != layer.state) }}">
+          {% if old %}{{ old.state }}{% if old.confidence is not none %}（{{ "%.2f" |
+          format(old.confidence) }}）{% endif %}{% else %}-{% endif %}
+        </td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="note">
+    重跑用的是现在的状态树（版本 {{ view.rerun.tree_version }}），结果可能和当时不同。{% if
+    view.rerun.lossy %}这一帧只有片段里的 JPEG，有损压缩可能让数值和原画面略有差别。{% endif %}{% if
+    not view.originals %}没有决策以这一帧为快照，所以没有当时的判断可以对照。{% endif %}
+  </p>
+  {% elif view.rerun_error %}
+  <p class="alert-text">重跑失败：{{ view.rerun_error }}</p>
+  {% else %}
+  <p class="note">没有存盘的画面，不能重跑。</p>
+  {% for original in view.originals %}
+  <p>当时的快照（版本 {{ original.tree_version }}）：{{ original.path }}</p>
+  {% endfor %} {% endif %}
+</section>
+
+<section>
+  <h2>引用这一帧的决策</h2>
+  {% if read_error %}
+  <p class="alert-text">读不了决策记录或审计日志：{{ read_error }}</p>
+  {% endif %} {% if view.mentions %}
+  <ul class="mentions">
+    {% for mention in view.mentions %} {% set record = mention.record %}
+    <li>
+      <span class="decider decider-{{ record.decider.value }}">{{ record.decider.value }}</span>
+      <span class="kind">{{ record.kind.value }}</span>
+      <strong>{{ record.decision }}</strong>（{{ mention.roles | join("、") }}）
+      <span class="reason">{{ record.reason }}</span>
+      <a
+        href="/decisions?run={{ view.run_id }}&amp;from={{ view.started.date().isoformat() if view.started else today }}&amp;to={{ today }}"
+        >在决策页里看</a
+      >
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="note">没有决策引用这一帧。</p>
+  {% endif %}
+</section>
+{% endblock %}

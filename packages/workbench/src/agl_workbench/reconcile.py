@@ -17,7 +17,7 @@ import datetime
 import os
 import sys
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,7 +50,13 @@ def days(first: datetime.date, last: datetime.date) -> Iterator[datetime.date]:
         day += datetime.timedelta(days=1)
 
 
-def reconcile(data_root: Path, first: datetime.date, last: datetime.date) -> Reconciliation:
+def reconcile(
+    data_root: Path,
+    first: datetime.date,
+    last: datetime.date,
+    *,
+    decider: Issuer | None = Issuer.CLAUDE,
+) -> Reconciliation:
     """Match the two logs over the days from `first` to `last`, both included.
 
     Raises `ValueError` when the directory is missing or a log line cannot be read (naming the
@@ -60,39 +66,54 @@ def reconcile(data_root: Path, first: datetime.date, last: datetime.date) -> Rec
     if not data_root.is_dir():
         raise ValueError(f"the data directory {data_root} does not exist")
     audit_log = AuditLog(data_root / "audit")
+    audits: list[Record] = []
+    records: list[Record] = []
+    for day in days(first, last):
+        audits.extend(_read(audit_log.path_for(day)))
+        records.extend(_read(decisions.path_for(data_root / "decisions", day)))
+    return match(audits, records, decider=decider)
+
+
+def match(
+    audits: Iterable[Record], records: Iterable[Record], *, decider: Issuer | None = Issuer.CLAUDE
+) -> Reconciliation:
+    """Match input requests with input decisions by `intent_id` (the rule `reconcile` applies).
+
+    `decider` keeps the requests that party issued and the decisions it made; None keeps both
+    parties (the decisions page, Issue #78). Records of other types are ignored."""
     requests: list[InputAudit] = []
     inputs: list[DecisionRecord] = []
     other = 0
-    for day in days(first, last):
-        for record in _read(audit_log.path_for(day)):
-            if (
-                isinstance(record, InputAudit)
-                and record.kind is AuditKind.ACTION
-                and record.intent is not None
-                and record.intent.issuer is Issuer.CLAUDE
-            ):
-                requests.append(record)
-        for record in _read(decisions.path_for(data_root / "decisions", day)):
-            if isinstance(record, DecisionRecord) and record.decider is Issuer.CLAUDE:
-                if record.intent_id is None:
-                    other += 1
-                else:
-                    inputs.append(record)
-    audit_ids = Counter(_intent_id(record) for record in requests)
+    for record in audits:
+        if (
+            isinstance(record, InputAudit)
+            and record.kind is AuditKind.ACTION
+            and record.intent is not None
+            and (decider is None or record.intent.issuer is decider)
+        ):
+            requests.append(record)
+    for record in records:
+        if isinstance(record, DecisionRecord) and (decider is None or record.decider is decider):
+            if record.intent_id is None:
+                other += 1
+            else:
+                inputs.append(record)
+    audit_ids = Counter(intent_id_of(record) for record in requests)
     decision_ids = Counter(r.intent_id for r in inputs if r.intent_id is not None)
     duplicates = sorted(
         {i for i, n in audit_ids.items() if n > 1} | {i for i, n in decision_ids.items() if n > 1}
     )
     return Reconciliation(
         matched=len(set(audit_ids) & set(decision_ids)),
-        audit_only=tuple(r for r in requests if _intent_id(r) not in decision_ids),
+        audit_only=tuple(r for r in requests if intent_id_of(r) not in decision_ids),
         decisions_only=tuple(r for r in inputs if r.intent_id not in audit_ids),
         duplicates=tuple(duplicates),
         other_decisions=other,
     )
 
 
-def _intent_id(record: InputAudit) -> str:
+def intent_id_of(record: InputAudit) -> str:
+    """The intent id of an input request collected by `match`."""
     assert record.intent is not None  # only action records with an intent are collected
     return record.intent.intent_id
 

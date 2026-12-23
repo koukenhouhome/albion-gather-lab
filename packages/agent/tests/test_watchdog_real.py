@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from agl_agent.state_eval.classify import classify_frame, load_frame
+from agl_agent.state import classify_frame, load_frame
 from agl_agent.watchdog import Cause, Expiry, TransitionWatchdog
 from agl_contracts import StateSnapshot, Timestamp
 

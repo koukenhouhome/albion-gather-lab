@@ -1,0 +1,118 @@
+{% from "frames_macros.html" import frame_link, frame_thumb %} {% if read_error %}
+<p class="alert-text">读不了决策记录或审计日志：{{ read_error }}</p>
+{% elif ledger %} {% set r = ledger.reconciliation %}
+<p class="ledger-summary" role="status">
+  {{ filters.first.isoformat() }}{% if filters.last != filters.first %} 到 {{
+  filters.last.isoformat() }}{% endif %}，决策方 {{ filters.decider.value if filters.decider else
+  "claude 和 agent" }}：对上 {{ r.matched }} 条，
+  <span class="{{ 'alert-text' if r.audit_only }}"
+    >只在审计日志里有 {{ r.audit_only | length }} 条</span
+  >，
+  <span class="{{ 'alert-text' if r.decisions_only }}"
+    >只在决策记录里有 {{ r.decisions_only | length }} 条</span
+  >，
+  <span class="{{ 'alert-text' if r.duplicates }}"
+    >intent_id 重复 {{ r.duplicates | length }} 个</span
+  >，不发输入的决策 {{ r.other_decisions }} 条。{% if live %}每 2 秒刷新。{% endif %}
+</p>
+{% for note in ledger.notes %}
+<p class="note">{{ note }}</p>
+{% endfor %} {% if ledger.total > ledger.rows | length %}
+<p class="note">
+  符合条件的有 {{ ledger.total }} 条，只显示最新的 {{ ledger.rows | length }} 条。<a
+    href="/decisions?{{ filters.query(limit=2000) }}"
+    >显示更多</a
+  >
+</p>
+{% endif %} {% if ledger.rows %}
+<table class="decisions">
+  <thead>
+    <tr>
+      <th>时间</th>
+      <th>决策方</th>
+      <th>快照</th>
+      <th>决策、理由、预期</th>
+      <th class="c-outcome">结果</th>
+      <th class="c-frames">帧</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in ledger.rows %} {% set record = row.record %} {% set audit = row.audit %}
+    <tr class="pairing-{{ row.pairing }}">
+      <td class="num when">
+        {% if row.wall %}约 {{ row.wall.strftime("%H:%M:%S") }}{% endif %} {% if record %}<br />（+{{
+        (record.ts.session_ns // 1000000000) // 60 }}:{{ "%02d" | format((record.ts.session_ns //
+        1000000000) % 60) }}）{% else %}时间不明{% endif %} <br /><span class="day"
+          >{{ row.day.isoformat() }}</span
+        >
+      </td>
+      <td>
+        {% if row.decider %}<span class="decider decider-{{ row.decider.value }}"
+          >{{ row.decider.value }}</span
+        >{% endif %} <br /><span class="kind">{{ record.kind.value if record else "input" }}</span>
+      </td>
+      <td>
+        {% if record and record.snapshot.frame %}{{ frame_thumb(record.snapshot.run_id,
+        record.snapshot.frame.frame_id, row.snapshot_saved) }}{% endif %} {% if record %}
+        <div class="path">{{ path_text(record.snapshot.path) }}</div>
+        <div class="run">{{ record.snapshot.run_id }}</div>
+        {% endif %}
+      </td>
+      <td>
+        {% if record %}
+        <strong>{{ record.decision }}</strong>
+        <div class="reason">{{ record.reason }}</div>
+        {% if record.expect %}
+        <div class="expect">预期：{{ record.expect }}</div>
+        {% endif %}
+        <div class="ids">
+          {{ record.decision_id }}{% if record.intent_id %} · {{ record.intent_id }}{% endif %}
+        </div>
+        {% else %}
+        <span class="alert-text">没有决策记录</span>
+        <div class="ids">{{ audit.intent.intent_id }}</div>
+        {% endif %}
+      </td>
+      <td>
+        {% if audit %}
+        <span class="outcome outcome-{{ audit.outcome.value }}">{{ audit.outcome.value }}</span>{%
+        if audit.reason %}（{{ audit.reason }}）{% endif %} {% if audit.steps_done is not none %}
+        <div>执行了 {{ audit.steps_done }} 步</div>
+        {% endif %} {% if audit.detail %}
+        <div class="detail">{{ audit.detail }}</div>
+        {% endif %} {% elif record and record.intent_id %}
+        <span class="alert-text">审计日志里没有这个 intent_id</span>
+        {% else %}不发输入{% endif %} {% if row.pairing == "duplicate" %}
+        <div class="alert-text">intent_id 出现不止一次</div>
+        {% elif row.pairing == "audit_only" %}
+        <div class="alert-text">只在审计日志里有</div>
+        {% elif row.pairing == "decision_only" %}
+        <div class="alert-text">只在决策记录里有</div>
+        {% endif %}
+      </td>
+      <td>
+        {% set run_id = record.snapshot.run_id if record else none %} {% if audit and run_id %}{% if
+        audit.before %}执行前 {{ frame_link(run_id, audit.before.frame_id) }}{% endif %}{% if
+        audit.after %}<br />执行后 {{ frame_link(run_id, audit.after.frame_id) }}{% endif %}{% elif
+        audit %}{% if audit.before %}执行前 #{{ audit.before.frame_id }}{% endif %}{% if audit.after
+        %}<br />执行后 #{{ audit.after.frame_id }}{% endif %}{% endif %} {% if record and
+        record.frames %}
+        <div>
+          引用 {% for ref in record.frames %}{{ frame_link(run_id, ref.frame_id) }}{% if not
+          row.cited_saved(ref.frame_id) %}（没存）{% endif %} {% endfor %}
+        </div>
+        {% endif %} {% set clip = clip_link(row) %} {% if clip %}
+        <div class="{{ '' if clip.saved.present else 'alert-text' }}">
+          片段：{% if clip.saved.present %}齐全{% else %}不齐{% endif %}{% if clip.saved.note %}（{{
+          clip.saved.note }}）{% endif %} {% if clip.first_frame is not none %}{{ frame_link(run_id,
+          clip.first_frame, "逐帧翻看") }}{% endif %}
+        </div>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="note">没有符合条件的决策。</p>
+{% endif %} {% endif %}
