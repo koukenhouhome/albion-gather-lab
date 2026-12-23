@@ -2,6 +2,8 @@
 PR 标题：英文约定式提交 + 全角括号里的中文说明，例如
 fix(io): drop stale frames in the capture queue（修复：截屏队列保留了过期帧）
 前三个 ## 小节必填，不能写“无”；其余小节和每个 ### 小节都要写内容，没有内容时写“无（原因）”。
+只改文档的 PR（npm run --silent scope 输出 docs）可以改用轻量正文：关联 Issue、改动说明，
+再加一节“## 验证（轻量通道）”写 verify:docs 结果和交叉引用检查，删掉其余小节（docs/WORKFLOW.md 第 3 节）。
 -->
 
 ## 关联 Issue
