@@ -6,9 +6,18 @@
 
 ## 现状
 
-里程碑：v0.1（Claude 在环采集）已完成（#41）；v0.2（规则 agent 作为工作台托管任务自主采集）进行中，到 2027-01-20，目标和五条完成条件见 ADR 0001 第 2 条，必需的 Issue 是 #29、#66、#87、#88、#89、#90、#91（#86）。
+这一节只放不常变的地图；功能细节写在各模块的文档里，PR 改自己模块的文档，不改这里（#98）。进度看 GitHub 的里程碑页面，v0.1 和 v0.2 的目标和完成条件见 ADR 0001 第 2 条。
 
-建仓阶段：已有 ADR、从 Wakarito 移植的流程工具（ADR 0003，#2）和 uv workspace 骨架（#3）：四个包 `packages/{contracts,io,agent,workbench}`，导入名 `agl_contracts`、`agl_io`、`agl_agent`、`agl_workbench`。`contracts` 已有 v0 最小契约（#4，Pydantic）：时间戳、带坐标系的点（`ScreenPoint`、`ClientPoint`）和换算、帧（像素属于客户区，`schema_version` 2）、事件、动作意图、JSONL 读写；还有资产清单 `agl_contracts.assets`（#8）：`assets/manifest.toml` 登记 `AGL_DATA_ROOT` 里的模型和数据集（现有 V2 锡矿模型和 `tin_ore_state_v2`），`npm run assets:verify` 校验，格式见 `assets/README.md`。`io` 已有游戏窗口探测和截屏（#5）：`agl_io.window`、`agl_io.capture`（帧来源接口，只留最新帧；默认 WGC，备用 DXcam，ADR 0010），基准测试命令 `uv run python -m agl_io`；测试用的假对象在 `agl_io.testing`。`io` 还有共用的安全输入库 `agl_io.input`（#6）：agent 和工作台的游戏输入只经过 `InputController`，它强制执行急停、人类输入时暂停、输入租约、前台和客户区检查、频率上限、带帧引用的检查，并写只追加的审计日志；`schema_version` 当时为 3。`workbench` 已有本机服务的只读部分（#7）：状态网页、MCP 工具 `get_status`、`screenshot`、`emergency_stop`，用 `uv run python -m agl_workbench` 启动，用法见 `docs/WORKBENCH.md`；它每次启动都处于急停，网页和 MCP 都不能解除；测试用的假对象在 `agl_workbench.testing`。`workbench` 还有 MCP 输入工具（#27）：`acquire_input`、`release_input`、`act`、`act_sequence`，只经过 `InputController`，返回执行前后的帧和变化区域。状态树和决策记录（#44，ADR 0012）：契约 `agl_contracts.state`（状态快照、决策记录，`schema_version` 4，没改的记录类型仍能读 3）；`agl_agent.state` 是分层状态树：窗口层（进程和窗口探测），以及 #45 的客户端层和游戏内层（`agl_agent.state.screen`，按固定区域的界面颜色判定，状态树版本 8，#60 用 N 键区域地图右侧固定按钮竖条的模板相似度判定 N 地图（参考图 `region_map_buttons.png` 在包里），提高了选角色栏位的阈值，目标名牌只在玩家名牌亮着时读；#69 用读条左侧图标和锡矿参考图 `gather_icon_tin.png` 的模板相似度区分采集读条，其他读条（召唤坐骑、站起来、技能）判新状态 `channeling`；真实画面回归测试读本机的调整集 `state_obs_tune_v5`，没有数据时跳过）；工作台的 `get_state` 返回快照并固定这一帧，`act`、`act_sequence` 必填 `snapshot_id`、`decision`、`reason`，执行前往 `AGL_DATA_ROOT/decisions/` 写决策记录，`record_decision` 记录不发输入的决定，`uv run python -m agl_workbench.reconcile` 把决策记录和审计日志按 `intent_id` 对账。决策引用的帧存盘（#55，`agl_workbench.evidence`）：引用帧存无损 PNG，`node_done` 另存前 20 秒、后 5 秒的 JPEG 片段，放在 `AGL_DATA_ROOT/frames/<运行编号>/`，上限 20 GB，`uv run python -m agl_workbench.review` 按“运行编号 + 帧编号”列出每次 `node_done` 的画面。按状态录像（#68，`agl_workbench.recorder`）：网页按钮、MCP 工具 `start_recording`/`stop_recording` 和命令行 `uv run python -m agl_workbench.record`（调 MCP 的薄客户端）共用一个组件，同一时间只录一段，从工作台已有的截屏取帧，无损 PNG 加 `frames.csv` 和 `recording.json`，放在 `AGL_DATA_ROOT/recordings/<来源>/<会话>-<序号>/`；网页写操作要页面令牌和自己的 `Origin`（ADR 0011 第 4 条）。网页共用基础模板 `base.html`（#77）：顶栏导航和每页都有的安全条（急停状态、租约、帧率、状态路径、录像，最右边“紧急停止”，片段 `/status/strip`），总览页宽屏两栏并显示诊断信息（上次收回租约的原因和帧、审计日志能否写、`frames` 用量和剩余磁盘，`get_status` 返回同样的字段）。依赖方向是 workbench → agent → io → contracts，工作台只导入 `agl_agent.state`。`agent` 另有 V2 锡矿检测模型的基线评估 `agl_agent.baseline_eval`（#33）：`uv run --group detect python -m agl_agent.baseline_eval` 在 0.01 的容差内重现旧验证集指标，固定阈值审计完全一致；加 `--dataset tin_ore_holdout_v2` 在锡矿独立测试集上评估（#64，只接受用途为 `holdout_test` 的数据集，标注规则和逐帧来源见 `docs/datasets/tin_ore_holdout_v2.md`），两份结果都在模型卡 `docs/models/tin_ore_v2.md`。实时节点检测（#87）：契约 `agl_contracts.nodes` 的 `NodeObservations`（一帧的节点：客户区像素框 `ClientBox`、类别、置信度、模型名和权重哈希、帧编号，`schema_version` 5，其他记录类型仍能读 3、4）；`agl_agent.nodes` 有检测器接口 `NodeDetector`、实时路径 `observe_frame`（BGRA 帧 → 节点观测，默认置信度 ≥ 0.25 两类都输出）、V2 的 Ultralytics 实现（只在 `detect` 组可用）和假检测器 `agl_agent.nodes.testing`；`uv run --group detect python -m agl_agent.nodes` 在锡矿独立测试集上对比实时路径和 `baseline_eval` 并实测单帧耗时；工作台还没接入，接线归 #89。跨帧判定“节点采完”（#88）：`agl_agent.node_done` 的 `NodeDoneTracker` 逐帧吃状态快照和节点观测，点击后看到 `gathering`、回到 `operable`、角色附近（客户区约 (960, 470)，半径 180 px）持续 ≥ 0.5 秒且 ≥ 2 帧没有活节点，发出 `NodeDone`（依据帧、置信度），附近还有活节点时发 `RoundEnded`；事件类型只在 `agl_agent` 内部，落盘由 #89 写成 `DecisionRecord(node_done)`。按节点标注的片段集和评测命令 `uv run --group detect python -m agl_agent.node_done`（默认独立测试集 `node_done_holdout_v1`，还没录；调整集 `node_done_tune_v1`；状态树和检测结果缓存在 `AGL_DATA_ROOT/cache/node_done/`），标注规则见 `docs/datasets/node_done.md`。还有按状态的评测 `agl_agent.state_eval`（#46）：`uv run python -m agl_agent.state_eval` 用资产清单里用途为 `holdout_test` 的测试集（默认 `state_obs_holdout_v1`；`state_obs_holdout_v2`、`state_obs_holdout_v3`、`state_obs_holdout_v4` 各评测过一次后不再是测试集，#60）和各自的 `labels.csv`，按状态报告样本数、会话数、访问数、准确率（“未知”算错）和 Wilson 区间，退出码 0 全部达标、1 有状态未达标、2 无法运行；测试集不能用来调检测要素，结果见 `docs/trials/2026-12-20-state-holdout-v2.md` 和 `docs/trials/2026-12-22-state-holdout-v3.md`。Ultralytics（AGPL-3.0，精确固定版本，Dependabot 忽略，#54）和 torch cu132 只在可选依赖组 `detect` 里，CI 和 `uv sync` 不装（`uv sync` 还会把它卸掉，再用 `--group detect` 时重新安装）；只有 `agl_agent.baseline_eval.runner` 在运行时导入 Ultralytics（`agl_agent.nodes.ultralytics_detector` 通过它拿模型）。Python 3.14 和 GPU 推理环境见 ADR 0009。
+| 包（`packages/`） | 导入名          | 负责什么                                                           | 详细说明                                                  |
+| ----------------- | --------------- | ------------------------------------------------------------------ | --------------------------------------------------------- |
+| `contracts`       | `agl_contracts` | 共用的数据契约（Pydantic）、JSONL 读写、资产清单                   | `docs/modules/contracts.md`、`assets/README.md`           |
+| `io`              | `agl_io`        | 游戏窗口、截屏、安全输入库 `InputController`（ADR 0004、0010）     | `docs/modules/io.md`                                      |
+| `agent`           | `agl_agent`     | 分层画面状态树、节点检测、评测，将来的规则 agent（ADR 0012）       | `docs/modules/agent.md`、`docs/models/`、`docs/datasets/` |
+| `workbench`       | `agl_workbench` | 本机服务：状态网页、MCP 工具、决策记录、画面存盘、录像（ADR 0011） | `docs/WORKBENCH.md`                                       |
+
+- 依赖方向是 workbench → agent → io → contracts（import-linter 检查，ADR 0002）；工作台只导入 `agl_agent.state`。
+- 流程工具从 Wakarito 移植（ADR 0003）；Python 3.14 和 GPU 推理环境见 ADR 0009；模型和数据集放在 `AGL_DATA_ROOT`，仓库里只有清单和模型卡（ADR 0006）。
+- 实验和评测记录在 `docs/trials/`，游戏知识在 `docs/game/`。
 
 ## 游戏知识
 
@@ -35,9 +44,9 @@ uv run python -m agl_workbench   # 启动工作台（状态页 http://127.0.0.1:
 uv run python -m agl_agent.state_eval   # 在状态测试集上按状态评测（完成条件 3）
 npm test              # 流程脚本的测试（node:test）
 npm run format        # 用 Prettier 格式化 Markdown、YAML、JSON
-node scripts/workspace.mjs start <编号> <类型> <英文名>   # 为 Issue 新建分支和同级工作树（/start 会调用）
+node scripts/workspace.mjs start <编号> <类型> <英文名>   # 核对账号和 Issue，新建分支和同级工作树，装依赖并指派（/start 会调用）
 node scripts/workspace.mjs check <编号>                  # 确认当前目录是该 Issue 的工作树；提交和推送前都要运行
-node scripts/workspace.mjs done <编号>                   # PR 合并后删除工作树和分支（/done 会调用）
+node scripts/workspace.mjs done <编号>... [--dry-run]    # PR 合并后删除工作树和分支；--dry-run 只检查（/done 会调用）
 ```
 
 ## 旧项目

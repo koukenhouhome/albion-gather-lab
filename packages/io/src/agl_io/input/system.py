@@ -9,6 +9,7 @@
 import threading
 import time
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Protocol
 
 from agl_contracts import FrameRef, InputAudit, MouseButton, ScreenPoint
@@ -64,6 +65,33 @@ class InputSystem(Protocol):
         ...
 
     def cursor_position(self) -> ScreenPoint: ...
+
+
+class FocusMethod(StrEnum):
+    """How the game window was brought to the foreground (Issue #39); named in the audit log."""
+
+    SET_FOREGROUND_WINDOW = "set_foreground_window"
+    ATTACH_THREAD_INPUT = "attach_thread_input"
+
+
+class WindowFocus(Protocol):
+    """Brings a window to the foreground (Issue #39). Sends no input events.
+
+    Windows lets only some processes move the foreground (the foreground lock): a background
+    process's `SetForegroundWindow` usually just flashes the taskbar button. The controller tries
+    `set_foreground` first and `attach_and_set_foreground` once if the window did not arrive, and
+    judges success by the foreground window afterwards, not by what these return.
+    """
+
+    def set_foreground(self, hwnd: int) -> bool:
+        """`SetForegroundWindow`; whether Windows said it succeeded."""
+        ...
+
+    def attach_and_set_foreground(self, hwnd: int) -> bool:
+        """Attach this thread's input to the foreground window's thread (`AttachThreadInput`),
+        then `SetForegroundWindow` and `BringWindowToTop`, then detach; whether Windows said
+        `SetForegroundWindow` succeeded."""
+        ...
 
 
 # --- monitoring ------------------------------------------------------------------------------

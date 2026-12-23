@@ -443,6 +443,7 @@ def test_emergency_stop_tool_trips_but_nothing_public_clears_it(rig: InputRig) -
         "close",
         "emergency_stop",
         "execute",
+        "focus_game",  # Issue #39: needs the lease, like execute
         "holds_lease",
         "poll",
         "release_lease",

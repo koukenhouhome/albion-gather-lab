@@ -204,7 +204,13 @@ _HINTS: Final[dict[str, str]] = {
     Reason.MONITOR_DOWN: "The input hooks are not running; tell the user.",
     Reason.HUMAN_INPUT: "The user is using the mouse or keyboard: stop and ask the user.",
     Reason.GAME_NOT_FOUND: "The game is not running; ask the user to start it.",
-    Reason.GAME_NOT_FOREGROUND: "Ask the user to click the game window once.",
+    Reason.GAME_NOT_FOREGROUND: "The workbench tries to bring the game to the front before "
+    "every act; if this still happens, Windows refused (see focus): ask the user to click the "
+    "game window once.",
+    Reason.FOCUS_FAILED: "Windows kept another window in front: ask the user to click the game "
+    "window once.",
+    Reason.FOCUS_UNAVAILABLE: "This workbench cannot focus windows; ask the user to click the "
+    "game window once.",
     Reason.GAME_MINIMIZED: "Ask the user to restore the game window.",
     Reason.OUTSIDE_CLIENT_AREA: "Points are client-area pixels: (0, 0) is the top-left of the "
     "game picture; check get_status for its size.",
@@ -236,6 +242,29 @@ def hint_for(reason: str | None) -> str | None:
     return None if reason is None else _HINTS.get(reason)
 
 
+class FocusReport(_Model):
+    """What bringing the game to the foreground did (Issue #39)."""
+
+    outcome: Literal[
+        AuditOutcome.EXECUTED, AuditOutcome.REJECTED, AuditOutcome.FAILED, AuditOutcome.ABORTED
+    ]
+    """executed (the game is in front); rejected (nothing tried); failed (Windows kept another
+    window in front); aborted (the lease or the stop ended it part-way)."""
+    reason: str | None
+    detail: str
+    """Each way tried and what came of it; the same text as in the audit log."""
+    hint: str | None
+    method: str | None
+    """`set_foreground_window` or `attach_thread_input`; None if it was in front already."""
+    tried: list[str]
+
+
+class FocusToolResult(FocusReport):
+    """The `focus_game` tool's answer."""
+
+    input: InputStatus
+
+
 class ActResult(_Model):
     """What an input tool did, and what the picture did afterwards."""
 
@@ -265,6 +294,9 @@ class ActResult(_Model):
     """Whether the snapshot's frame is on disk for later checks (Issue #55)."""
     frames_note: str | None
     """Why it is not; the input ran anyway. Tell the user."""
+    focus: FocusReport | None = None
+    """The game was not in the foreground, so the workbench tried to bring it there before the
+    action (Issue #39); None when it was in front already or no lease was held."""
     input: InputStatus
 
 

@@ -13,7 +13,7 @@ from pydantic import Field, model_validator
 from agl_contracts._model import ContractModel, Identifier, PositiveInt
 from agl_contracts.clock import Timestamp
 from agl_contracts.coords import ClientPoint, CoordinateSpace
-from agl_contracts.records import SCHEMA_VERSION, FrameRef
+from agl_contracts.records import SCHEMA_VERSION, CompatibleVersionSince5, FrameRef
 from agl_contracts.state import Confidence
 
 type ClientPx = Annotated[float, Field(ge=0.0)]
@@ -62,7 +62,7 @@ class NodeObservations(ContractModel):
     """Every node one detector found in one frame (Issue #87)."""
 
     record_type: Literal["node_observations"] = "node_observations"
-    schema_version: Literal[5] = SCHEMA_VERSION
+    schema_version: CompatibleVersionSince5 = SCHEMA_VERSION
     ts: Timestamp
     """When detection finished; the frame's own capture time is in its `FrameMeta`."""
     frame: FrameRef
