@@ -27,7 +27,7 @@ disable-model-invocation: true
    node scripts/workspace.mjs check <编号> && git merge --no-edit origin/main
    ```
 
-   输出不是 0 时才合并。有冲突就在工作树里解决（解决后 `git add` 再 `git commit --no-edit`，同样先运行 `check`），冲突在建 PR 之前就能发现。合并放在 `/code-review` 和 `npm run verify` 之前，所以合并后不用另跑一次测试；验证到建 PR 只有几分钟，这期间 `main` 又有新提交时不再追，PR 建好后由严格模式的“Update branch”和 CI 处理（`docs/WORKFLOW.md` 第 4 节）。合并改了 `package-lock.json` 时先 `npm ci`，改了 `uv.lock` 时先 `uv sync`。
+   输出不是 0 时才合并。有冲突就在工作树里解决（解决后 `git add` 再 `git commit --no-edit`，同样先运行 `check`），冲突在建 PR 之前就能发现。合并带进了新提交时，停止点的审查和 verify 不再沿用（第 3 步），第 4–6 步在合并之后做，所以合并后不用另跑一次测试；验证到建 PR 只有几分钟，这期间 `main` 又有新提交时不再追，PR 建好后由严格模式的“Update branch”和 CI 处理（`docs/WORKFLOW.md` 第 4 节）。合并改了 `package-lock.json` 时先 `npm ci`，改了 `uv.lock` 时先 `uv sync`。
    - **`CLAUDE.md` 不随 PR 更新**（#98）：它的“现状”只是一张不常变的地图，功能细节写进模块自己的文档（`docs/modules/`、`docs/WORKBENCH.md`、模型卡、`docs/game/`）。本分支改了 `CLAUDE.md` 时（`git diff --name-only origin/main...HEAD -- CLAUDE.md` 有输出），在 PR 的“改动说明”里写明原因（例如加了新包、改了长期规则）。
 
 3. **沿用停止点的审查和 verify**（#109）：实现会话的停止点已经做过 `/code-review` → 修复并提交 → `npm run verify`（`/start` 第 5 节）。同时满足下面三条时，第 4–6 步都跳过，“AI 审查”写停止点的发现和处理（注明“停止点审查，提交 `<短提交号>`”），“自动检查”写“沿用停止点的 verify 结果（提交 `<短提交号>`）”：
