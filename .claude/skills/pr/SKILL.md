@@ -18,7 +18,7 @@ disable-model-invocation: true
 ## 1. 自检
 
 1. 确认位置：运行 `node scripts/workspace.mjs check <编号>`。它只在“当前目录是该 Issue 的工作树、分支属于该 Issue”时成功；失败就停下来告诉用户，不要绕过。
-   - **判定通道**（#95）：它比较的是已提交的内容：还有未提交的改动时先按第 2 节提交，再运行 `git fetch origin` 和 `npm run --silent scope`。输出 `docs` 时走**轻量通道**（本节末尾）；输出 `full` 时走下面的第 2–4 步和完整模板，即使 Issue 原本预计只改文档。
+   - **判定通道**（#95）：它比较的是已提交的内容：还有未提交的改动时先按第 2 节提交，再运行 `git fetch origin` 和 `npm run --silent scope`。输出 `docs` 时走**轻量通道**（本节末尾）；输出 `full` 时走下面的第 2–6 步和完整模板，即使 Issue 原本预计只改文档。
 2. **先合并最新的 `main`**（#98）：还有未提交的改动时先按第 2 节提交，然后：
 
    ```powershell
@@ -27,13 +27,24 @@ disable-model-invocation: true
    node scripts/workspace.mjs check <编号> && git merge --no-edit origin/main
    ```
 
-   输出不是 0 时才合并。有冲突就在工作树里解决（解决后 `git add` 再 `git commit --no-edit`，同样先运行 `check`），冲突在建 PR 之前就能发现。合并放在 `npm run verify` 之前，所以合并后不用另跑一次测试；验证到建 PR 只有几分钟，这期间 `main` 又有新提交时不再追，PR 建好后由严格模式的“Update branch”和 CI 处理（`docs/WORKFLOW.md` 第 4 节）。合并改了 `package-lock.json` 时先 `npm ci`，改了 `uv.lock` 时先 `uv sync`。
+   输出不是 0 时才合并。有冲突就在工作树里解决（解决后 `git add` 再 `git commit --no-edit`，同样先运行 `check`），冲突在建 PR 之前就能发现。合并带进了新提交时，停止点的审查和 verify 不再沿用（第 3 步），第 4–6 步在合并之后做，所以合并后不用另跑一次测试；验证到建 PR 只有几分钟，这期间 `main` 又有新提交时不再追，PR 建好后由严格模式的“Update branch”和 CI 处理（`docs/WORKFLOW.md` 第 4 节）。合并改了 `package-lock.json` 时先 `npm ci`，改了 `uv.lock` 时先 `uv sync`。
    - **`CLAUDE.md` 不随 PR 更新**（#98）：它的“现状”只是一张不常变的地图，功能细节写进模块自己的文档（`docs/modules/`、`docs/WORKBENCH.md`、模型卡、`docs/game/`）。本分支改了 `CLAUDE.md` 时（`git diff --name-only origin/main...HEAD -- CLAUDE.md` 有输出），在 PR 的“改动说明”里写明原因（例如加了新包、改了长期规则）。
 
-3. 运行 `npm run verify`，全部通过后再继续；失败就先修复。它包含流程脚本的检查和 Python 的检查（`npm run check:py`：ruff、pyright、import-linter、pytest）。
-4. 运行 `/code-review` 审查本分支的改动。处理发现的问题，记录“发现了什么、怎么处理的”。
+3. **沿用停止点的审查和 verify**（#109）：实现会话的停止点已经做过 `/code-review` → 修复并提交 → `npm run verify`（`/start` 第 5 节）。同时满足下面三条时，第 4–6 步都跳过，“AI 审查”写停止点的发现和处理（注明“停止点审查，提交 `<短提交号>`”），“自动检查”写“沿用停止点的 verify 结果（提交 `<短提交号>`）”：
+   - 审查和 `npm run verify` 都在本会话里做过、通过过（别的会话的结果不算：在别的会话里调用 `/pr` 时照常做第 4–6 步）；
+   - 第 2 步没有合并（`main` 没有新提交）；
+   - `git diff --name-only <verify 通过时的提交>..HEAD` 没有输出，`git status --short` 也没有输出（汇报后没有改过文件）。
 
-**轻量通道**（只改文档，`docs/WORKFLOW.md` 第 2 节“轻量通道”）：第 2 步照做，第 3、4 步换成下面两步，第 3 节（收集证据）跳过，第 4 节只写轻量正文。
+   有任何一条不满足，或者拿不准，就对新的改动做第 4–6 步。
+
+4. 运行 `/code-review` 审查改动（沿用不成立时只审查停止点之后的新改动，用 `git diff <verify 通过时的提交>..HEAD`；合并带进了新提交或没有停止点结果时审查整个分支），记录“发现了什么、怎么处理的”。
+5. 修复审查发现的问题，按第 2 节提交。先审查、后验证（#102）：审查有发现时验证也只跑一次，不用修完再重跑。
+6. 验证，全部通过后再继续；失败就先修复、提交，再重跑：
+   - **默认**：`npm run verify`。它包含流程脚本的检查和 Python 的检查（`npm run check:py`：ruff、pyright、import-linter、pytest）。
+   - **只改 Markdown**（#108 并入 #109）：本会话里完整 verify 通过过，并且 `git diff --name-only <verify 通过时的提交>..HEAD` 列出的文件全部是 `.md`、都不在 `docs/models/` 下（第 2 步合并过时，合并带进的文件也会出现在这份列表里，同样要满足），运行 `npm run verify:docs && npm test` 代替。理由：pytest 只读 `docs/models/` 的模型卡（`tests/test_asset_manifest.py`），`npm test` 读 PR 模板和本技能（`scripts/check-pr.test.mjs`）。有其他文件、`docs/models/` 下的文件，或者拿不准时，照跑 `npm run verify`。
+   - 写进 PR 的“自动检查”：完整 verify 通过时的提交号、之后改了哪些文件、跑了什么命令和结果。
+
+**轻量通道**（只改文档，`docs/WORKFLOW.md` 第 2 节“轻量通道”）：第 2 步照做，第 3–6 步换成下面两步，第 3 节（收集证据）跳过，第 4 节只写轻量正文。
 
 - 运行 `npm run verify:docs`（钩子检查、Prettier、actionlint），通过后再继续。
 - **交叉引用检查**：列出改动的条目（ADR 编号和标题、小节标题、文件名、验收标准编号、术语），逐个用 `git grep -n "<词>"` 查其他文档、技能和 `CLAUDE.md` 里的引用，确认没有失效、没有说法矛盾，需要时一起改。记下查了哪些词、在哪里找到、怎么处理。
@@ -73,7 +84,7 @@ node scripts/workspace.mjs check <编号> && git add -A && git commit -F <提交
 3. **关联 Issue**：`Closes #<编号>`。
 4. **改动说明**：改了什么、为什么；方案的选择链接到 Issue 的“决定”，不重复。
 5. **验证与证据**：四个 `###` 小节都要有内容，没有时写“无（原因）”（`check-pr.mjs format` 会检查）。
-   - `### 自动检查`：`npm run verify` 的结果和测试数量的变化（例如“812 → 830”）、新增或修改的测试；安全相关时写反向检查的结果。
+   - `### 自动检查`：`npm run verify` 的结果和测试数量的变化（例如“812 → 830”）、新增或修改的测试；安全相关时写反向检查的结果。第 1 节第 3 步沿用时，写沿用的是哪个提交的结果；第 6 步用了“只改 Markdown”时，写完整 verify 的提交号、之后改了哪些文件、跑了什么。
    - `### AI 审查`：`/code-review` 的发现和处理，每条写“已修复”或“不修改（原因）”。
    - `### 前后对比`：第 3 节生成的片段。没有可见变化，或没有截图时写“无（原因）”。
    - `### 验收标准对照`：表格 `| 标准 | 证据 |`，Issue 的每条验收标准一行，证据写对比项、测试名或文档改动；没有自动证据的写“由用户验收第 N 项确认”。**创建前逐条核对**：每条标准都有一行、每行都有证据。
