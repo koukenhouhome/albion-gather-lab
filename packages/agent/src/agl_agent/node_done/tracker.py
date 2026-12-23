@@ -140,6 +140,7 @@ class NodeDoneTracker:
         self._last_gathering: FrameRef | None = None
         self._run: _Run | None = None
         self._done: NodeDone | None = None
+        self._last_frame_id: int | None = None
 
     @property
     def phase(self) -> Phase:
@@ -150,11 +151,17 @@ class NodeDoneTracker:
         return self._done
 
     def update(self, snapshot: StateSnapshot, nodes: NodeObservations) -> TrackerEvent | None:
-        """Take one frame's snapshot and node observations; return an event when one happens."""
+        """Take one frame's snapshot and node observations; return an event when one happens.
+
+        A repeat of the frame just taken (a second snapshot of it) is ignored."""
         if snapshot.frame is None or snapshot.frame.frame_id != nodes.frame.frame_id:
             raise ValueError("the snapshot and the node observations must be of the same frame")
         if self._phase in (Phase.DONE, Phase.GAVE_UP):
             return None
+        # The workbench can make several snapshots of one captured frame; each frame counts once.
+        if snapshot.frame.frame_id == self._last_frame_id:
+            return None
+        self._last_frame_id = snapshot.frame.frame_id
         now = snapshot.ts.monotonic_ns
         state, confidence = _game_state(snapshot)
         if state == GATHERING:

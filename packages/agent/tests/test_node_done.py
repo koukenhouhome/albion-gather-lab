@@ -262,6 +262,18 @@ def test_nothing_happens_after_done() -> None:
     )
 
 
+def test_a_second_snapshot_of_the_same_frame_is_not_another_frame() -> None:
+    tracker = NodeDoneTracker(T0)
+    tracker.update(snapshot(1, 1.0, GATHERING), observations(1, [NEAR]))
+    assert tracker.update(snapshot(2, 1.5, OPERABLE), observations(2)) is None
+    # the same frame 2 again, stamped later: it must not complete the 2-frame run
+    assert tracker.update(snapshot(2, 2.0, OPERABLE), observations(2)) is None
+    assert tracker.phase is Phase.SETTLING
+    event = tracker.update(snapshot(3, 2.1, OPERABLE), observations(3))
+    assert isinstance(event, NodeDone)
+    assert event.settled_frames == 2
+
+
 def test_the_snapshot_and_the_nodes_must_be_of_one_frame() -> None:
     tracker = NodeDoneTracker(T0)
     with pytest.raises(ValueError, match="same frame"):
