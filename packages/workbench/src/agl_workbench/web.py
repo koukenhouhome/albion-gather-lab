@@ -1,7 +1,11 @@
 """The web application: the status page, the stop button and the MCP endpoint (ADR 0011).
 
 Pages are rendered here from `WorkbenchStatus`; HTMX swaps in a fresh fragment every second. The
-page has no control that clears the emergency stop, because no such request exists (decision 4).
+page has no control that clears the emergency stop (decision 4). The one request that clears it is
+`POST /control/clear-stop` (Issue #101, ADR 0011 decision 5 as revised), sent by the `clear_stop`
+command with the user's consent: it needs the MCP token, which our page does not have, and refuses
+any request carrying an `Origin`, so no browser page can send it. The input controller decides
+whether the stop may be cleared (only the one the workbench started with, or Claude's own).
 
 The live page (`/live`, Issue #67) shows what the state tree concludes, once a second, through
 `LiveMonitor`. It only reads: no snapshot is kept and no frame pinned.
@@ -22,6 +26,7 @@ frame once however many pages ask; `get_status` does not run the tree, so the pa
 """
 
 import datetime
+import json
 import secrets
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -37,7 +42,9 @@ from fastapi.templating import Jinja2Templates
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
 from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agl_contracts import Actor
 from agl_workbench.config import HOST, WorkbenchConfig
@@ -59,6 +66,7 @@ from agl_workbench.recorder import (
 from agl_workbench.security import BearerToken, LocalOnly
 from agl_workbench.service import Workbench
 from agl_workbench.status import (
+    PAUSE_OR_CONSENT,
     CaptureStatus,
     FocusStatus,
     GameStatus,
@@ -68,6 +76,8 @@ from agl_workbench.status import (
 )
 
 MCP_PATH: Final = "/mcp"
+CLEAR_STOP_PATH: Final = "/control/clear-stop"
+_MAX_CLEAR_BYTES: Final = 4096
 TOKEN_HEADER: Final = "x-agl-csrf"
 """Where our page sends its synchronizer token with every write request."""
 _MAX_FORM_BYTES: Final = 4096
@@ -141,8 +151,34 @@ def _stop_lamp(control: InputStatus) -> Lamp:
     if not control.monitor_alive:
         return Lamp("急停", "alert", "按键监视没有运行，Pause 键无效，请重启工作台")
     if control.emergency_stopped:
-        return Lamp("急停", "alert", "已急停，按 Pause 解除")
+        return Lamp("急停", "alert", _stopped_text(control))
     return Lamp("急停", "on", "没有急停，按 Pause 可以急停")
+
+
+_CAUSES: Final = {
+    "system/startup": "工作台启动",
+    "claude/requested": "Claude 调用 emergency_stop",
+    "user/requested": "网页“紧急停止”",
+    "user/hotkey": "你按了 Pause",
+    "system/injected_hotkey": "程序注入的 Pause",
+    "system/monitor_unresponsive": "按键监视没有反应",
+}
+
+
+def _stopped_text(control: InputStatus) -> str:
+    """The stop's text while it is on: its cause, and who may clear it (Issue #101)."""
+    cause = _CAUSES.get(control.stop_cause or "", control.stop_cause or "原因不明")
+    if control.clear_stop_with == PAUSE_OR_CONSENT:
+        return f"已急停（{cause}），按 Pause 解除，或经你同意由 Claude 解除"
+    return f"已急停（{cause}），按 Pause 解除"
+
+
+def _consent_clear_text(control: InputStatus) -> str | None:
+    """While no stop is on: the stop was last cleared by Claude with the user's consent."""
+    last = control.last_consent_clear
+    if control.emergency_stopped or last is None:
+        return None
+    return f"急停由 Claude 经你同意解除（{last.ago_s:.0f} 秒前，同意原文：{last.consent}）"
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,9 +206,10 @@ def strip(status: WorkbenchStatus, path: str) -> Strip:
     if not control.monitor_alive:
         stop = "按键监视没有运行，Pause 键无效"
     elif control.emergency_stopped:
-        stop = "已急停，按 Pause 解除"
+        stop = _stopped_text(control)
     else:
-        stop = "没有急停"
+        cleared = _consent_clear_text(control)
+        stop = "没有急停" if cleared is None else f"没有急停，{cleared}"
     if control.lease_holder is None:
         lease = "没有人持有"
     else:
@@ -248,6 +285,11 @@ def diagnosis(status: WorkbenchStatus, wall: datetime.datetime, min_free_gb: flo
     return [
         Row("人类输入", "这次运行还没有" if human is None else f"{human:.0f} 秒前"),
         Row("上次收回租约", _lease_end_text(control.last_lease_end, wall)),
+        Row(
+            "急停解除",
+            _consent_clear_text(control) or "没有由 Claude 解除过",
+            alert=_consent_clear_text(control) is not None,
+        ),
         Row(
             "画面存档",
             (
@@ -497,5 +539,58 @@ def create_routes(
     app.add_api_route("/live/state", live_fragment, methods=["GET"], response_model=None)
     app.add_api_route("/live/thumb.jpg", live_thumb, methods=["GET"], response_model=None)
     app.router.routes.append(Route(MCP_PATH, endpoint=BearerToken(mcp_app, config.token)))
+    app.router.routes.append(
+        Route(CLEAR_STOP_PATH, endpoint=BearerToken(clear_stop_app(workbench), config.token))
+    )
     app.mount("/static", StaticFiles(directory=_HERE / "static"), name="static")
     return app
+
+
+def clear_stop_app(workbench: Workbench) -> ASGIApp:
+    """`POST /control/clear-stop` with `{"consent": ..., "reason": ...}` (Issue #101).
+
+    Behind `BearerToken`. Answers JSON: 200 when cleared; 409 when refused (the stop unchanged),
+    with the controller's reason; 403 for a browser (any `Origin`); 405, 413 or 422 for a request
+    that is not a small JSON `POST` with both texts; 503 when the clearing could not be recorded
+    (the stop stays on)."""
+
+    async def endpoint(scope: Scope, receive: Receive, send: Send) -> None:
+        request = Request(scope, receive)
+        response = await _clear_stop(workbench, request)
+        await response(scope, receive, send)
+
+    return endpoint
+
+
+async def _clear_stop(workbench: Workbench, request: Request) -> Response:
+    if request.method != "POST":
+        return JSONResponse({"error": "use POST"}, 405, headers={"allow": "POST"})
+    if "origin" in request.headers:
+        return JSONResponse({"error": "a browser page may not clear the emergency stop"}, 403)
+    body = await request.body()
+    if len(body) > _MAX_CLEAR_BYTES:
+        return JSONResponse({"error": "request too large"}, 413)
+    try:
+        data: Any = json.loads(body)
+        consent = data["consent"]
+        reason = data["reason"]
+    except ValueError, KeyError, TypeError:
+        return JSONResponse({"error": 'send JSON {"consent": "...", "reason": "..."}'}, 422)
+    if not isinstance(consent, str) or not isinstance(reason, str):
+        return JSONResponse({"error": "consent and reason must be text"}, 422)
+    try:
+        result = await run_in_threadpool(workbench.clear_emergency_stop, consent, reason)
+    except OSError as error:
+        return JSONResponse(
+            {"error": f"the clearing could not be recorded ({error}); the stop stays on"}, 503
+        )
+    return JSONResponse(
+        {
+            "outcome": result.outcome.value,
+            "reason": result.reason.value,
+            "detail": result.detail,
+            "cause": None if result.cause is None else str(result.cause),
+            "emergency_stopped": workbench.input_status().emergency_stopped,
+        },
+        200 if result.ok else 409,
+    )

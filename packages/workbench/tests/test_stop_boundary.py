@@ -1,4 +1,7 @@
-"""Claude cannot clear the emergency stop (Issue #7, criteria 7 and 11; Issue #6, decision 2).
+"""No MCP tool and no page clears the emergency stop (Issue #7, criteria 7 and 11; Issue #6,
+decision 2). The one request that does, `POST /control/clear-stop` (Issue #101), needs the token
+and the user's consent and is tested in `test_clear_stop.py`; here it is called like every other
+route, without the token, and clears nothing.
 
 The tools and routes are listed here by name. A new one fails these tests until it is added to the
 list, and then it is called while the stop is on, so nobody adds a way around the stop unnoticed.
@@ -45,6 +48,7 @@ ROUTES = {
     ("/recording/start", "POST"),  # Issue #68: needs the page token and our Origin
     ("/recording/stop", "POST"),
     ("/mcp", "*"),
+    ("/control/clear-stop", "*"),  # Issue #101: token only, no browser; test_clear_stop.py
     ("/static", "*"),
 }
 

@@ -42,15 +42,21 @@ class Unreachable(RuntimeError):  # noqa: N818 - a state, not an error raised by
     """The workbench is not running, or did not answer as an MCP server."""
 
 
+class TimedOut(Unreachable):
+    """The workbench took the request but gave no answer in time; the call may still run."""
+
+
 class Refused(RuntimeError):  # noqa: N818
     """The workbench answered with a tool error; the message is its reason."""
 
 
-def _post_http(body: bytes, headers: dict[str, str]) -> bytes:
+def post_http(body: bytes, headers: dict[str, str], timeout_s: float = _TIMEOUT_S) -> bytes:
     request = urllib.request.Request(URL, data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=_TIMEOUT_S) as response:
+        with urllib.request.urlopen(request, timeout=timeout_s) as response:
             data: bytes = response.read()
+    except TimeoutError as error:
+        raise TimedOut(f"the workbench gave no answer within {timeout_s:g} s") from error
     except urllib.error.HTTPError as error:
         raise Unreachable(f"the workbench answered HTTP {error.code} ({error.reason})") from error
     except (urllib.error.URLError, OSError) as error:
@@ -62,6 +68,18 @@ def _post_http(body: bytes, headers: dict[str, str]) -> bytes:
 
 def call_tool(post: Post, token: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """Call one MCP tool; return its structured result or raise `Refused` / `Unreachable`."""
+    result = tool_result(post, token, name, arguments)
+    if result.get("isError"):
+        texts = [c.get("text", "") for c in result.get("content", []) if c.get("type") == "text"]
+        raise Refused("; ".join(texts) or "refused without a reason")
+    structured: dict[str, Any] = result.get("structuredContent") or {}
+    return structured
+
+
+def tool_result(post: Post, token: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Call one MCP tool; return the whole `CallToolResult` as JSON, a tool error included.
+
+    Raises `Unreachable` when there is no answer an MCP client could read."""
     body = json.dumps(
         {
             "jsonrpc": "2.0",
@@ -83,11 +101,7 @@ def call_tool(post: Post, token: str, name: str, arguments: dict[str, Any]) -> d
         raise Unreachable(
             f"the workbench gave an answer this command cannot read: {error}"
         ) from error
-    if result.get("isError"):
-        texts = [c.get("text", "") for c in result.get("content", []) if c.get("type") == "text"]
-        raise Refused("; ".join(texts) or "refused without a reason")
-    structured: dict[str, Any] = result.get("structuredContent") or {}
-    return structured
+    return result
 
 
 def describe(segment: Segment) -> str:
@@ -125,7 +139,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None, post: Post = _post_http) -> int:
+def main(argv: Sequence[str] | None = None, post: Post = post_http) -> int:
     args = _parser().parse_args(argv)
     token = os.environ.get(TOKEN_ENV, "")
     if not token:

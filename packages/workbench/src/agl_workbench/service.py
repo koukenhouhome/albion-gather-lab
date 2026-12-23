@@ -1,8 +1,11 @@
 """The workbench: eyes, the input controller, and the few things callers may do with them.
 
 `Workbench` is the boundary `agl_io.input.controller` relies on (Issue #7): the MCP tools and the
-web page get this object and nothing else. It can trip the emergency stop and has no way to clear
-it. It also starts stopped, so restarting the workbench does not clear a stop either (decision 6).
+web page get this object and nothing else. It can trip the emergency stop. It also starts stopped,
+so restarting the workbench does not clear a stop either (decision 6). The one way it clears the
+stop is `clear_emergency_stop`, for the separate token-only route of the `clear_stop` command, with
+the user's consent and only for the stop it started with or Claude's own (Issue #101); no MCP tool
+reaches it.
 
 Input (Issue #27): Claude's actions become `ActionIntent`s issued by `claude` and go through
 `InputController.execute` with Claude's lease, which Claude takes and gives back explicitly
@@ -92,6 +95,8 @@ from agl_contracts import (
 )
 from agl_io.capture import Frame
 from agl_io.input import (
+    ClearResult,
+    ConsentClear,
     FocusResult,
     InputController,
     Lease,
@@ -123,7 +128,10 @@ from agl_workbench.hands import (
 from agl_workbench.recorder import Recorder, RecordingParams, Via
 from agl_workbench.screenshot import ImageFormat, Region, Screenshot, ScreenshotError, take
 from agl_workbench.status import (
+    PAUSE_ONLY,
+    PAUSE_OR_CONSENT,
     CaptureStatus,
+    ConsentClearStatus,
     FocusStatus,
     GameStatus,
     InputStatus,
@@ -272,7 +280,7 @@ class Workbench:
     def start(self) -> None:
         """Start watching. The emergency stop is tripped before anyone can call anything."""
         self._controller.start(watchdog=self._background)
-        self._controller.emergency_stop(Actor.SYSTEM, "the workbench starts stopped")
+        self._controller.emergency_stop(Actor.SYSTEM, "the workbench starts stopped", startup=True)
         if self._background:
             self._eyes.start()
             self._sampler = threading.Thread(target=self._sample_loop, name="agl-clip", daemon=True)
@@ -456,6 +464,11 @@ class Workbench:
         control = self._controller.status()
         return InputStatus(
             emergency_stopped=control.emergency_stopped,
+            clear_stop_with=PAUSE_OR_CONSENT if control.stop_consent_clearable else PAUSE_ONLY,
+            stop_cause=None if control.stop_cause is None else str(control.stop_cause),
+            last_consent_clear=_consent_clear(
+                control.last_consent_clear, control.since_consent_clear_s
+            ),
             lease_holder=control.lease_holder,
             lease_left_s=_rounded(control.lease_left_s),
             monitor_alive=control.monitor_alive,
@@ -814,8 +827,15 @@ class Workbench:
             ) from error
 
     def emergency_stop(self, actor: Actor, detail: str = "") -> None:
-        """Trip the stop. Clearing it takes the user's physical key; nothing here can."""
+        """Trip the stop. The user's physical key clears it; `clear_emergency_stop` only some."""
         self._controller.emergency_stop(actor, detail[:_MAX_DETAIL])
+
+    def clear_emergency_stop(self, consent: str, reason: str) -> ClearResult:
+        """Clear the stop for Claude with the user's consent (Issue #101).
+
+        Only the `clear_stop` route calls this; no MCP tool does. The input controller decides and
+        records: see `InputController.clear_with_consent`."""
+        return self._controller.clear_with_consent(consent, reason)
 
     # --- input (Issue #27) ----------------------------------------------------------------------
 
@@ -1033,6 +1053,17 @@ def beep() -> None:
         import winsound
 
         winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+
+
+def _consent_clear(clear: ConsentClear | None, ago_s: float | None) -> ConsentClearStatus | None:
+    if clear is None:
+        return None
+    return ConsentClearStatus(
+        cause=str(clear.cause),
+        consent=clear.consent,
+        reason=clear.reason,
+        ago_s=round(ago_s or 0.0, 1),
+    )
 
 
 def _lease_end(end: LeaseEnd | None, ago_s: float | None) -> LeaseEndStatus | None:

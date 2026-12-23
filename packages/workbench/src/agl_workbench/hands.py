@@ -199,8 +199,10 @@ _HINTS: Final[dict[str, str]] = {
     Reason.NO_LEASE: "Call acquire_input first. If you had a lease, the user's input, the "
     "emergency stop or its expiry ended it: stop and ask the user before taking it again.",
     Reason.ISSUER_MISMATCH: "Call acquire_input.",
-    Reason.EMERGENCY_STOP: "The emergency stop is on. Only the user can clear it, with the "
-    "physical Pause key: stop and ask the user.",
+    Reason.EMERGENCY_STOP: "The emergency stop is on. The user clears it with the physical "
+    "Pause key; get_status says (input.clear_stop_with) whether the clear_stop command may clear "
+    "it with the user's consent instead. Stop and ask the user; never clear it without their "
+    "consent in this session.",
     Reason.MONITOR_DOWN: "The input hooks are not running; tell the user.",
     Reason.HUMAN_INPUT: "The user is using the mouse or keyboard: stop and ask the user.",
     Reason.GAME_NOT_FOUND: "The game is not running; ask the user to start it.",
