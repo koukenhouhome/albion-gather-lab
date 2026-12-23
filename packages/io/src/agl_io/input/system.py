@@ -4,6 +4,7 @@
 - `InputMonitor` watches every keyboard and mouse event (low-level hooks) and reports to an
   `InputListener`: human input, the emergency stop key, and our own input coming back.
 - `Clock` gives time and waits; `FrameLookup` finds frames; `AuditSink` stores audit records.
+- `InputOwnership` makes the controller the only one on the machine (Issue #29, ADR 0013).
 """
 
 import threading
@@ -65,6 +66,13 @@ class InputSystem(Protocol):
         ...
 
     def cursor_position(self) -> ScreenPoint: ...
+
+    def pressed(self) -> tuple[RawKey | RawButton, ...]:
+        """Every key and mouse button the system reports as down now, as down events.
+
+        Read once at start after a previous owner died holding input (Issue #29): the controller
+        sends the matching up events. The system cannot tell who pressed them."""
+        ...
 
 
 class FocusMethod(StrEnum):
@@ -175,3 +183,49 @@ class AuditSink(Protocol):
         ...
 
     def append(self, record: InputAudit) -> None: ...
+
+
+# --- one controller per machine (Issue #29, ADR 0013) ------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class InputOwner:
+    """The process whose input controller owns the machine's input."""
+
+    pid: int
+    program: str
+
+    def __str__(self) -> str:
+        return f"pid {self.pid} ({self.program})"
+
+
+class InputOwnedError(RuntimeError):
+    """Another process's input controller is running; this one may not start."""
+
+    def __init__(self, owner: InputOwner | None) -> None:
+        who = "another process" if owner is None else str(owner)
+        super().__init__(
+            f"game input is owned by {who}: one input controller per machine (ADR 0013). "
+            "Stop that program first; the agent runs inside the workbench."
+        )
+        self.owner = owner
+
+
+class InputOwnership(Protocol):
+    """Machine-wide ownership of game input: one emergency stop, one lease, one audit writer.
+
+    The real one is a named mutex (the operating system frees it when the process dies, so no
+    stale lock outlives a crash) plus a marker file naming the owner, deleted on a clean
+    release. A marker found while the mutex is free means the last owner died without
+    releasing, possibly holding keys down."""
+
+    def acquire(self) -> InputOwner | None:
+        """Take ownership, or raise `InputOwnedError` naming the current owner.
+
+        Returns the previous owner when it did not release cleanly (crashed or was killed),
+        else None. Raises `OSError` when the marker cannot be written."""
+        ...
+
+    def release(self) -> None:
+        """Give ownership back cleanly. Harmless when not held."""
+        ...
