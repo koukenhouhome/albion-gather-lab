@@ -180,3 +180,18 @@ sha256 = "4913c2b119a3b426c0f9293fc1c727100aa45167ee0d6899fc2c71324e5b00d3"
 file_list = "assets/datasets/tin_ore_holdout_v2.files.tsv"
 # The label cache Ultralytics writes beside labels/ when it evaluates the flat `val: images` split.
 ignore = ["labels.cache"]
+
+# Issue #88, decision 2: per-node clips for tuning the node-done tracker, from footage that
+# already existed (the three #41 node_done clips and recordings i60/s14-01, i60/s14-04,
+# i46/s4-02). The holdout set is recorded later with #68, after the tracker is fixed.
+# Layout and labelling rules: docs/datasets/node_done.md.
+[[assets]]
+id = "node_done_tune_v1"
+kind = "dataset"
+description = "13 tin ore nodes gathered to 0/9 in 6 clips from 4 game sessions (861 frames), labelled per node with the frame the panel first reads 0/9; for tuning the node-done tracker (#88)."
+purpose = "training"
+path = "datasets/node_done_tune_v1"
+files = 870
+size = 2065574390
+sha256 = "daf9c9d0839b1acaa4633749db2ac117e8932963686db569466aa85c6836bf22"
+file_list = "assets/datasets/node_done_tune_v1.files.tsv"
