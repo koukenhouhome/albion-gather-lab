@@ -748,6 +748,201 @@ describe('followUps', () => {
   });
 });
 
+describe('start with checks (#82)', () => {
+  /** @param {Partial<ReturnType<import('./workspace.mjs').StartGitHub['issue']>>} [issue] */
+  function fakeGitHub(issue = {}, login = 'me') {
+    return {
+      login: () => login,
+      issue: () => ({
+        title: '【维护】流程：例子',
+        state: 'OPEN',
+        body: '### 决定\n\n用户 2026-12-23 决定：选 A。\n\n### 验收标准\n\n- [ ] 1. 待决定的事都写清楚',
+        labels: ['type:chore'],
+        milestone: null,
+        ...issue,
+      }),
+      milestones: () => [
+        { title: 'v0.2 规则 agent 自主采集', number: 3, open: 7 },
+        { title: 'v0.1 Claude 在环采集', number: 2, open: 0 },
+      ],
+      assign: mock.fn(),
+    };
+  }
+  const ok = () => Promise.resolve({ code: 0, output: 'done\n' });
+
+  it('refuses a different GitHub account and changes nothing (标准 3)', async () => {
+    const github = fakeGitHub({}, 'someone-else');
+    await assert.rejects(
+      startWithChecks({
+        cwd: primary,
+        issue: '7',
+        type: 'chore',
+        slug: 'x',
+        github,
+        expectedUser: 'me',
+        run: ok,
+      }),
+      /GitHub 账号不一致：当前是 someone-else，CLAUDE_GH_USER 是 me。没有改动任何东西/,
+    );
+    assert.strictEqual(existsSync(join(root, 'repo-7')), false);
+    assert.strictEqual(exists(primary, 'refs/heads/chore/7-x'), false);
+    assert.strictEqual(github.assign.mock.callCount(), 0);
+  });
+
+  it('refuses when CLAUDE_GH_USER is not set', () => {
+    assert.throws(
+      () => startPreflight({ issue: '7', github: fakeGitHub(), expectedUser: undefined }),
+      /没有设置环境变量 CLAUDE_GH_USER/,
+    );
+  });
+
+  each([
+    [{ state: 'CLOSED' }, /已关闭/],
+    [{ labels: ['status:needs-decision'] }, /status:needs-decision/],
+    [{ labels: ['status:blocked'] }, /status:blocked/],
+  ])('refuses %j', (issue, message) => {
+    assert.throws(
+      () => startPreflight({ issue: '7', github: fakeGitHub(issue), expectedUser: 'me' }),
+      message,
+    );
+  });
+
+  it('stops on “待决定” without a label until the user confirms (标准 5)', () => {
+    const github = fakeGitHub({ body: '### 决定\n\n待决定\n\n### 验收标准\n\n- [ ] 1. x' });
+    assert.throws(
+      () => startPreflight({ issue: '7', github, expectedUser: 'me' }),
+      /“决定”里还有“待决定”[\s\S]*--allow-pending/,
+    );
+    assert.doesNotThrow(() =>
+      startPreflight({ issue: '7', github, expectedUser: 'me', allowPending: true }),
+    );
+  });
+
+  it('reads “待决定” only from the 决定 field', () => {
+    assert.strictEqual(pendingDecision('### 决定\n\n选 A\n\n### 验收标准\n\n待决定的事'), false);
+    assert.strictEqual(pendingDecision('### 决定\r\n\r\n待决定'), true);
+    assert.strictEqual(pendingDecision('### 背景\n\n待决定'), false);
+  });
+
+  it('stops for a milestone that is not the earliest open one until the user confirms', () => {
+    const github = fakeGitHub({ milestone: 'v0.3 以后' });
+    assert.throws(
+      () => startPreflight({ issue: '7', github, expectedUser: 'me' }),
+      /当前最早的未完成里程碑是“v0.2 规则 agent 自主采集”[\s\S]*--allow-milestone/,
+    );
+    const confirmed = startPreflight({
+      issue: '7',
+      github,
+      expectedUser: 'me',
+      allowMilestone: true,
+    });
+    assert.strictEqual(confirmed.milestone, 'v0.3 以后');
+    const current = startPreflight({
+      issue: '7',
+      github: fakeGitHub({ milestone: 'v0.2 规则 agent 自主采集' }),
+      expectedUser: 'me',
+    });
+    assert.deepStrictEqual(current.notes, ['里程碑：v0.2 规则 agent 自主采集']);
+  });
+
+  it('notes a process issue without a milestone', () => {
+    const result = startPreflight({ issue: '7', github: fakeGitHub(), expectedUser: 'me' });
+    assert.match(result.notes[0] ?? '', /里程碑：无/);
+  });
+
+  it('creates the worktree, installs, assigns and times every step (标准 1)', async () => {
+    const github = fakeGitHub();
+    writeFileSync(join(primary, 'pyproject.toml'), '[project]\n');
+    git(primary, 'add', 'pyproject.toml');
+    git(primary, 'commit', '--quiet', '-m', 'python');
+    git(primary, 'push', '--quiet', 'origin', 'main');
+    const result = await startWithChecks({
+      cwd: primary,
+      issue: '7',
+      type: 'chore',
+      slug: 'x',
+      github,
+      expectedUser: 'me',
+      run: ok,
+    });
+    assert.strictEqual(result.path, join(root, 'repo-7'));
+    assert.strictEqual(github.assign.mock.callCount(), 1);
+    assert.deepStrictEqual(
+      result.timings.map((timing) => timing.step),
+      ['git fetch', 'git worktree add', 'npm ci', 'uv sync', 'gh issue edit --add-assignee'],
+    );
+    assert.ok(result.timings.every((timing) => Number.isInteger(timing.ms) && timing.ms >= 0));
+    assert.ok(result.totalMs >= 0);
+  });
+});
+
+describe('install (#82 标准 2)', () => {
+  /** @param {string} dir */
+  function project(dir) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'pyproject.toml'), '[project]\n');
+    return dir;
+  }
+
+  it('runs npm ci and uv sync side by side', async () => {
+    const dir = project(join(root, 'wt'));
+    /** @type {string[]} */
+    const started = [];
+    /** @type {(() => void)[]} */
+    const finish = [];
+    const run = (/** @type {string} */ command) =>
+      new Promise((resolveRun) => {
+        started.push(command);
+        finish.push(() => resolveRun({ code: 0, output: '' }));
+      });
+    const pending = install(dir, run);
+    // Both started before either finished.
+    assert.deepStrictEqual(started, ['npm ci', 'uv sync']);
+    for (const release of finish) release();
+    assert.deepStrictEqual(
+      (await pending).map((timing) => timing.step),
+      ['npm ci', 'uv sync'],
+    );
+  });
+
+  it('runs only npm ci without a Python project', async () => {
+    const dir = join(root, 'wt');
+    mkdirSync(dir);
+    const run = mock.fn(() => Promise.resolve({ code: 0, output: '' }));
+    await install(dir, run);
+    assert.deepStrictEqual(
+      run.mock.calls.map((call) => call.arguments[0]),
+      ['npm ci'],
+    );
+  });
+
+  it('names the command that failed, where to rerun it, and shows only its output', async () => {
+    const dir = project(join(root, 'wt'));
+    const run = (/** @type {string} */ command) =>
+      Promise.resolve(
+        command === 'uv sync'
+          ? { code: 2, output: 'error: lock file is out of date\n' }
+          : { code: 0, output: 'npm noise\n' },
+      );
+    await assert.rejects(install(dir, run), (error) => {
+      assert.ok(error instanceof WorkspaceError);
+      assert.match(
+        error.message,
+        new RegExp(`uv sync 失败（退出码 2）。请在 .*wt 里重新运行 uv sync`),
+      );
+      assert.match(error.message, /lock file is out of date/);
+      assert.doesNotMatch(error.message, /npm/);
+      return true;
+    });
+  });
+
+  it('reports both when both fail', async () => {
+    const dir = project(join(root, 'wt'));
+    const run = () => Promise.resolve({ code: 1, output: 'boom\n' });
+    await assert.rejects(install(dir, run), /npm ci 失败[\s\S]*uv sync 失败/);
+  });
+});
+
 describe('removeLeftovers', () => {
   it('removes a directory that holds only empty directories', () => {
     const dir = join(root, 'shell');
