@@ -491,3 +491,44 @@ def test_rows_are_newest_first(rig: WorkbenchRig) -> None:
     rows = LedgerReader(rig.config.data_root).ledger(Filters(TODAY, TODAY)).rows
     decisions = [r.record.decision for r in rows if r.record is not None]
     assert decisions == ["wait for the bar", "click the node"]
+
+
+# --- code review at /pr ----------------------------------------------------------------------
+
+
+def test_rows_keep_file_order_when_the_clock_restarts(rig: WorkbenchRig) -> None:
+    """After a reboot the monotonic clock starts near zero again: order by the files instead."""
+    record, _ = acted(rig)
+    later = record.model_copy(
+        update={
+            "decision_id": "decision-after-reboot",
+            "intent_id": None,
+            "kind": DecisionKind.WAIT,
+            "decision": "after the reboot",
+            "ts": record.ts.model_copy(update={"monotonic_ns": 1, "session_ns": 1}),
+        }
+    )
+    rig.decisions.records.append(later)
+    save_logs(rig)
+    rows = LedgerReader(rig.config.data_root).ledger(Filters(TODAY, TODAY)).rows
+    decisions = [r.record.decision for r in rows if r.record is not None]
+    assert decisions == ["after the reboot", "wait for the bar", "click the node"]
+
+
+def test_an_audit_line_without_a_decision_sits_after_the_last_matched_one(
+    rig: WorkbenchRig,
+) -> None:
+    one_sided(rig)
+    rows = LedgerReader(rig.config.data_root).ledger(Filters(TODAY, TODAY)).rows
+    # newest first: the lonely decision (written last), the wait, the lonely audit line (right
+    # after the click's request in the audit file), then the click
+    assert [r.pairing for r in rows] == ["decision_only", "no_input", "audit_only", "matched"]
+
+
+def test_saved_files_are_checked_only_for_the_rows_shown(rig: WorkbenchRig) -> None:
+    acted(rig)
+    save_logs(rig)
+    ledger = LedgerReader(rig.config.data_root).ledger(Filters(TODAY, TODAY, limit=1))
+    assert ledger.total == 2
+    (row,) = ledger.rows
+    assert row.files  # the shown row still has its files

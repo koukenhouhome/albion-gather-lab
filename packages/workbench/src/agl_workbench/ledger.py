@@ -15,7 +15,7 @@ The page shows an estimate: the run's start, from its id, plus `session_ns` (dec
 import datetime
 import threading
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final, Literal
 from urllib.parse import urlencode
@@ -178,8 +178,11 @@ class Row:
     """One line of the decisions page: a decision, its audit record, or both."""
 
     day: datetime.date
-    order: tuple[int, int]
-    """(monotonic ns, position in the files): sorts the rows of one day by time."""
+    order: tuple[int, int, int]
+    """Sorts the rows of one day by time: (position of the decision in its file, 0, 0) for a
+    decision; (position of the decision of the nearest earlier matched request, 1, position in
+    the audit file) for an audit line without one. File order, not the monotonic clock, which
+    starts again after a reboot."""
     record: DecisionRecord | None
     audit: InputAudit | None
     pairing: Pairing
@@ -273,29 +276,47 @@ class LedgerReader:
             rows.append(
                 Row(
                     day,
-                    (record.ts.monotonic_ns, position),
+                    (position, 0, 0),
                     record,
                     audit,
                     _pairing(record, duplicates, decisions_only),
-                    saved_files(self.frames_root, record),
                 )
             )
         notes: list[str] = []
         audit_only = {id(a) for a in result.audit_only}
         if filters.run is None and filters.kind in (None, DecisionKind.INPUT):
+            decided = {
+                (day, r.intent_id): position
+                for day, position, r in records
+                if isinstance(r, DecisionRecord) and r.intent_id is not None
+            }
+            anchor = (None, -1)  # (day, decision position) of the last matched request
             for day, position, audit in audits:
-                if id(audit) in audit_only:
-                    assert isinstance(audit, InputAudit)
-                    rows.append(
-                        Row(day, (audit.ts.monotonic_ns, position), None, audit, "audit_only")
-                    )
+                if not _is_request(audit, filters.decider):
+                    continue
+                assert isinstance(audit, InputAudit)
+                if anchor[0] != day:
+                    anchor = (day, -1)
+                found = decided.get((day, intent_id_of(audit)))
+                if found is not None:
+                    anchor = (day, found)
+                elif id(audit) in audit_only:
+                    rows.append(Row(day, (anchor[1], 1, position), None, audit, "audit_only"))
         elif result.audit_only:
             notes.append(
                 f"审计日志里有 {len(result.audit_only)} 条输入没有决策记录。审计记录不带运行编号，"
                 "按运行或非 input 种类筛选时不列出它们"
             )
         rows.sort(key=lambda row: (row.day, row.order), reverse=True)
-        return Ledger(tuple(rows[: filters.limit]), len(rows), result, tuple(notes))
+        # Saved files only for the rows shown: each costs a few stats and a clip index read, and
+        # the list is polled every 2 s.
+        shown = tuple(
+            row
+            if row.record is None
+            else replace(row, files=saved_files(self.frames_root, row.record))
+            for row in rows[: filters.limit]
+        )
+        return Ledger(shown, len(rows), result, tuple(notes))
 
     def mentions(self, run_id: str, frame_id: int, last_day: datetime.date) -> list[Mention]:
         """The decisions of `run_id` that refer to `frame_id`, and how, oldest first.
