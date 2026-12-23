@@ -231,7 +231,6 @@ describe('start', () => {
       issue: '8',
       type: 'fix',
       slug: 'other',
-      install: false,
     });
     assert.strictEqual(second.path, join(root, 'repo-8'));
   });

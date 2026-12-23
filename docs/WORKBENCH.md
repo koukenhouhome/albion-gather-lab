@@ -306,6 +306,12 @@ uv run python -m agl_workbench.reconcile --from 2026-12-18 --to 2026-12-19
 
 “打开 `/mcp` 重新连接”这一步来自 Claude Code 的文档，还没有实测。第一次在某个目录里使用时，Claude Code 可能会先请你批准这个 MCP 服务。
 
+## 代码里的位置
+
+- 包 `packages/workbench`，导入名 `agl_workbench`，依赖 `agent`、`io`、`contracts`，从 `agent` 只导入 `agl_agent.state`（import-linter 检查，ADR 0002）。
+- 网页和 MCP 工具共用一个进程；录像组件 `agl_workbench.recorder`，画面存盘 `agl_workbench.evidence`。
+- 测试用的假对象在 `agl_workbench.testing`。
+
 ## 常见问题
 
 - **`AGL_WORKBENCH_TOKEN is not set`**：按上面设置令牌，再重启终端或 Claude 桌面应用。

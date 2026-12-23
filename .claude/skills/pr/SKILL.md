@@ -18,11 +18,22 @@ disable-model-invocation: true
 ## 1. 自检
 
 1. 确认位置：运行 `node scripts/workspace.mjs check <编号>`。它只在“当前目录是该 Issue 的工作树、分支属于该 Issue”时成功；失败就停下来告诉用户，不要绕过。
-   - **判定通道**（#95）：它比较的是已提交的内容：还有未提交的改动时先按第 2 节提交，再运行 `git fetch origin` 和 `npm run --silent scope`。输出 `docs` 时走**轻量通道**（本节末尾）；输出 `full` 时走下面的第 2、3 步和完整模板，即使 Issue 原本预计只改文档。
-2. 运行 `npm run verify`，全部通过后再继续；失败就先修复。它包含流程脚本的检查和 Python 的检查（`npm run check:py`：ruff、pyright、import-linter、pytest）。
-3. 运行 `/code-review` 审查本分支的改动。处理发现的问题，记录“发现了什么、怎么处理的”。
+   - **判定通道**（#95）：它比较的是已提交的内容：还有未提交的改动时先按第 2 节提交，再运行 `git fetch origin` 和 `npm run --silent scope`。输出 `docs` 时走**轻量通道**（本节末尾）；输出 `full` 时走下面的第 2–4 步和完整模板，即使 Issue 原本预计只改文档。
+2. **先合并最新的 `main`**（#98）：还有未提交的改动时先按第 2 节提交，然后：
 
-**轻量通道**（只改文档，`docs/WORKFLOW.md` 第 2 节“轻量通道”）：第 2、3 步换成下面两步，第 3 节（收集证据）跳过，第 4 节只写轻量正文。
+   ```powershell
+   git fetch origin
+   git rev-list --count HEAD..origin/main   # 0: main has nothing new, skip the merge
+   node scripts/workspace.mjs check <编号> && git merge --no-edit origin/main
+   ```
+
+   输出不是 0 时才合并。有冲突就在工作树里解决（解决后 `git add` 再 `git commit --no-edit`，同样先运行 `check`），冲突在建 PR 之前就能发现。合并放在 `npm run verify` 之前，所以合并后不用另跑一次测试；验证到建 PR 只有几分钟，这期间 `main` 又有新提交时不再追，PR 建好后由严格模式的“Update branch”和 CI 处理（`docs/WORKFLOW.md` 第 4 节）。合并改了 `package-lock.json` 时先 `npm ci`，改了 `uv.lock` 时先 `uv sync`。
+   - **`CLAUDE.md` 不随 PR 更新**（#98）：它的“现状”只是一张不常变的地图，功能细节写进模块自己的文档（`docs/modules/`、`docs/WORKBENCH.md`、模型卡、`docs/game/`）。本分支改了 `CLAUDE.md` 时（`git diff --name-only origin/main...HEAD -- CLAUDE.md` 有输出），在 PR 的“改动说明”里写明原因（例如加了新包、改了长期规则）。
+
+3. 运行 `npm run verify`，全部通过后再继续；失败就先修复。它包含流程脚本的检查和 Python 的检查（`npm run check:py`：ruff、pyright、import-linter、pytest）。
+4. 运行 `/code-review` 审查本分支的改动。处理发现的问题，记录“发现了什么、怎么处理的”。
+
+**轻量通道**（只改文档，`docs/WORKFLOW.md` 第 2 节“轻量通道”）：第 2 步照做，第 3、4 步换成下面两步，第 3 节（收集证据）跳过，第 4 节只写轻量正文。
 
 - 运行 `npm run verify:docs`（钩子检查、Prettier、actionlint），通过后再继续。
 - **交叉引用检查**：列出改动的条目（ADR 编号和标题、小节标题、文件名、验收标准编号、术语），逐个用 `git grep -n "<词>"` 查其他文档、技能和 `CLAUDE.md` 里的引用，确认没有失效、没有说法矛盾，需要时一起改。记下查了哪些词、在哪里找到、怎么处理。
