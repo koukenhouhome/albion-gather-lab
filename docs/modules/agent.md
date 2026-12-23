@@ -24,6 +24,12 @@
 - **基线评估**（#33）：`agl_agent.baseline_eval`。`uv run --group detect python -m agl_agent.baseline_eval` 在 0.01 的容差内重现旧验证集指标，固定阈值审计完全一致；加 `--dataset tin_ore_holdout_v2` 在锡矿独立测试集上评估（#64，只接受用途为 `holdout_test` 的数据集，标注规则和逐帧来源见 `docs/datasets/tin_ore_holdout_v2.md`）。两份结果都在模型卡 `docs/models/tin_ore_v2.md`。
 - **实时节点检测**（#87）：`agl_agent.nodes` 有检测器接口 `NodeDetector`、实时路径 `observe_frame`（BGRA 帧 → 节点观测，默认置信度 ≥ 0.25 两类都输出）、V2 的 Ultralytics 实现（只在 `detect` 组可用）和假检测器 `agl_agent.nodes.testing`。`uv run --group detect python -m agl_agent.nodes` 在锡矿独立测试集上对比实时路径和 `baseline_eval`，并实测单帧耗时。输出的契约见 `docs/modules/contracts.md`。工作台还没接入，接线归 #89。
 
+## 跨帧判定“节点采完”（#88，完成条件 3）
+
+- `agl_agent.node_done` 的 `NodeDoneTracker` 跟一个节点，从点击开始逐帧吃状态快照和节点观测：看到 `gathering`、回到 `operable`、角色附近（客户区约 (960, 470)，半径 180 px）持续 ≥ 0.5 秒且 ≥ 2 帧没有活节点，发出 `NodeDone`（依据帧、置信度）；附近还有活节点时发 `RoundEnded`。不读节点面板。事件类型只在 `agl_agent` 内部，落盘由 #89 写成 `DecisionRecord(node_done)`。
+- 评测命令 `uv run --group detect python -m agl_agent.node_done`：默认评测独立测试集 `node_done_holdout_v1`（2026-12-24 评测一次：23/24 = 95.8%，达到完成条件 3；唯一的错误是两个节点挨着时漏判，见数据卡），对测试集拒绝参数覆盖；`--dataset node_done_tune_v1` 评测调整集。状态树和检测结果缓存在 `AGL_DATA_ROOT/cache/node_done/`。片段集的布局、标注规则、判对规则和调参结果见 `docs/datasets/node_done.md`。
+- 真实数据回归测试 `test_node_done_real.py` 读调整集和缓存，没有本机数据时跳过。
+
 ## 过渡看门狗（#66，v0.2 完成条件 2）
 
 `agl_agent.watchdog` 的 `TransitionWatchdog` 计算画面停在过渡里多久。以下情况都算过渡：任何一层判成“未知”、客户端层是 `loading`、窗口层没有画面、没有新帧。
