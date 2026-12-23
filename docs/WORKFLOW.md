@@ -129,7 +129,7 @@ Claude 用 `/start <编号>` 执行；用户说“开始处理 #编号”时也�
   - 涉及游戏输入的验收步骤必须遵守 ADR 0004 的安全限制；限制没有全部实现并通过测试之前，不写会发送输入的步骤。
 - **自动检查**（Wakarito ADR 0031）：只在创建、重新打开 PR 和推送新提交时运行；编辑 PR 正文（包括勾选验收项）和合并到 `main` 都不触发。一个顺利的 PR 只运行一次，验收中每推送一轮修复再运行一次。
   - `CI`（每个 PR，`.github/workflows/ci.yml`）：PR 标题和正文格式（包括用户验收清单是否从 1 开始连续编号、验收代码块有没有读取不在同一块里设置的 `$env:AGL_*`）、代码格式（prettier）、流程脚本的单元测试、工作流静态检查（actionlint）。标题和正文在推送之后才改的，下一次推送时才检查，所以先改正文再推送，改标题时先在本地运行 `node scripts/check-pr.mjs format`。
-  - `CI` 里的 Python 检查（`python` 任务，跑在 `windows-latest`）：从锁文件 `uv sync --locked`，再运行 `npm run check:py`，即 ruff 格式检查、ruff 代码检查、pyright（strict）、import-linter（ADR 0002 的依赖方向）和 pytest。本地的 `npm run verify` 包含同样的检查（Issue #3）。
+  - `CI` 里的 Python 检查（`python` 任务，跑在 `windows-latest`）：从锁文件 `uv sync --locked`，再运行 `npm run check:py`，即 ruff 格式检查、ruff 代码检查、pyright（strict）、import-linter（ADR 0002 的依赖方向）和 pytest（跳过标了 `slow` 的资产完整校验，见 `assets/README.md`，Issue #76）。本地的 `npm run verify` 包含同样的检查（Issue #3）。
   - 这四个任务都是规则集 `protect-main` 的必过检查，合并前分支还必须是最新的（#12，见第 4 节）。
   - 用户验收清单有没有勾完不是检查：验收由用户自己完成，PR 列表里本来就显示清单进度（例如“3 of 11 tasks”）。
 - **证据放在 Issue 和 PR 里**（Wakarito ADR 0032）：不做本地报告。Issue 记录问题和现状，PR 记录改动和证据，结构由表单、模板和 `check-pr.mjs format` 固定。截图用 `gh --attach` 直接贴进正文或评论，长期保存、点开能看原图；附件不进仓库。详见下面的“截图和证据”。

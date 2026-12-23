@@ -16,7 +16,17 @@ uv run python -m agl_contracts.assets verify --id tin_ore_v2   # only one asset
 uv run python -m agl_contracts.assets verify --data-root D:\other-data
 ```
 
-在仓库根目录运行（`--manifest` 默认是 `assets/manifest.toml`，相对于当前目录）。命令只读，不改数据目录里的任何文件。输出示例：
+在仓库根目录运行（`--manifest` 默认是 `assets/manifest.toml`，相对于当前目录）。命令只读，不改数据目录里的任何文件。
+
+完整校验要把数据目录里约 10 GB 的文件全部重新计算 SHA-256，要几分钟，所以日常的 `npm run verify` 不跑它（Issue #76）：`npm run py:test` 用 `-m "not slow"` 跳过标了 `slow` 的测试 `tests/test_asset_manifest.py::test_real_assets_match_the_manifest`。下面这些时候要单独运行完整校验：
+
+- 新增、修改或删除了数据目录里的模型或数据集（包括重新导出、重新标注、整理文件）之后；
+- 改了 `manifest.toml` 或 `assets/datasets/*.files.tsv` 之后；
+- 从别的机器或备份复制数据目录之后，或者怀疑文件损坏时。
+
+用 `npm run assets:verify`（逐项列出问题），或者 `uv run pytest -m slow`（以 pytest 测试的形式运行同一项校验）。只改了一项资产时，可以用 `--id` 只校验它。
+
+输出示例：
 
 ```text
 data root: F:\agl-data
@@ -104,4 +114,4 @@ TOML，每项资产一个 `[[assets]]` 表。未知的键、错误的类型（�
    ```
 
 3. 把输出的 `size`、`sha256`（目录还有 `files`）填进 `manifest.toml` 的新条目；模型再写一份模型卡。
-4. 运行 `npm run assets:verify` 和 `npm run verify`。
+4. 运行 `npm run assets:verify` 和 `npm run verify`（`verify` 不做完整校验，见上面的“校验”）。

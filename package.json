@@ -21,7 +21,7 @@
     "py:lint": "uv run --locked ruff check",
     "py:types": "uv sync --locked --quiet && pyright",
     "py:imports": "uv run --locked lint-imports",
-    "py:test": "uv run --locked pytest",
+    "py:test": "uv run --locked pytest -m \"not slow\"",
     "check:py": "npm run py:format:check && npm run py:lint && npm run py:types && npm run py:imports && npm run py:test",
     "verify": "npm run check:hooks && npm run format:check && npm run lint:workflows && npm test && npm run check:py",
     "assets:verify": "uv run --locked python -m agl_contracts.assets verify"
