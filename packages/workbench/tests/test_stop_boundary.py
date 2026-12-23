@@ -44,6 +44,11 @@ ROUTES = {
     ("/live", "GET"),  # the live page (Issue #67): read only
     ("/live/state", "GET"),
     ("/live/thumb.jpg", "GET"),
+    ("/decisions", "GET"),  # the decisions page (Issue #78): read only
+    ("/decisions/rows", "GET"),
+    ("/frames/{run_id}/{frame_id}", "GET"),  # the frame page (Issue #78): read only
+    ("/frames/{run_id}/{frame_id}/image", "GET"),
+    ("/frames/{run_id}/{frame_id}/thumb.jpg", "GET"),
     ("/emergency-stop", "POST"),
     ("/recording/start", "POST"),  # Issue #68: needs the page token and our Origin
     ("/recording/stop", "POST"),

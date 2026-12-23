@@ -23,8 +23,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
-from agl_agent.state import GAME_TREE, VISIBLE
-from agl_agent.state_eval.classify import classify_frame, load_frame, prediction
+from agl_agent.state import GAME_TREE, VISIBLE, classify_frame, load_frame
+from agl_agent.state_eval.classify import prediction
 from agl_agent.state_eval.labels import (
     LabeledFrame,
     LabelError,

@@ -14,8 +14,7 @@ import numpy as np
 import pytest
 
 import agl_agent.state_eval.__main__ as cli
-from agl_agent.state import GAME_TREE, VISIBLE, Layer, Scene
-from agl_agent.state_eval.classify import load_frame
+from agl_agent.state import GAME_TREE, VISIBLE, Layer, Scene, load_frame
 from agl_agent.state_eval.labels import (
     INDEX_FILE,
     LABEL_COLUMNS,

@@ -4,6 +4,7 @@ The workbench imports this package (and only this one) from `agl_agent` to run t
 own frames (ADR 0002, decision 3, revised 2026-12-18).
 """
 
+from agl_agent.state.saved import classify_frame, load_frame
 from agl_agent.state.scene import Scene
 from agl_agent.state.screen import (
     CHANNELING,
@@ -61,5 +62,7 @@ __all__ = [
     "Scene",
     "State",
     "StateTree",
+    "classify_frame",
     "has_picture",
+    "load_frame",
 ]

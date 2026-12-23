@@ -22,9 +22,10 @@ from agl_contracts import (
     Issuer,
     MouseButton,
 )
-from agl_io.input import RawButton, RawKey, RawMove
+from agl_io.input import RawButton, RawKey, RawMove, Reason
 from agl_io.testing import GEOMETRY, gradient
 from agl_workbench.eyes import PINNED_FRAMES
+from agl_workbench.hands import hint_for
 from agl_workbench.testing import WorkbenchRig, call_mcp, ready_to_act
 
 PACKAGE = Path(__file__).resolve().parents[1] / "src" / "agl_workbench"
@@ -284,6 +285,19 @@ def test_a_refused_lease_tells_why(rig: WorkbenchRig, client: TestClient) -> Non
     assert "Pause" in message
     rig.monitor.press_hotkey()
     assert "human_input" in tool_error(client, "acquire_input")  # the key itself, just now
+
+
+def test_a_lease_refused_for_the_audit_log_says_to_tell_the_user(
+    rig: WorkbenchRig, client: TestClient
+) -> None:
+    """Issue #57: without a hint Claude did not know what to do about `audit_unavailable`."""
+    rig.see_game()
+    rig.audit.fail = True
+    message = tool_error(client, "acquire_input")
+    assert "audit_unavailable" in message
+    assert "tell the user" in message
+    assert "never edit" in message
+    assert hint_for(Reason.AUDIT_UNAVAILABLE) is not None
 
 
 def test_the_workbench_never_sends_input_itself() -> None:

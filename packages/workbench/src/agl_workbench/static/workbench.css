@@ -475,3 +475,154 @@ main.wide {
 #recording-result:empty {
   display: none;
 }
+
+/* Frame browsing (Issue #78): shared by the frame page, the decisions page and later pages. */
+.frame-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: baseline;
+  margin: 0.5rem 0;
+}
+
+.frame-nav-label {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.frame-nav-end {
+  color: var(--muted);
+}
+
+.frame-full {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0.75rem 0;
+  border: 1px solid var(--line);
+}
+
+.frame-thumb {
+  display: block;
+  max-width: 240px;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.frame-thumb.missing {
+  padding: 0.5rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.missing-note {
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.verdicts,
+.decisions {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 0.875rem;
+}
+
+.verdicts th,
+.verdicts td,
+.decisions th,
+.decisions td {
+  padding: 0.375rem 0.5rem;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.verdicts .differs {
+  color: var(--alert);
+  font-weight: 600;
+}
+
+.decisions .path {
+  font-size: 0.875rem;
+}
+
+.decisions .reason,
+.decisions .expect,
+.decisions .detail {
+  margin-top: 0.25rem;
+}
+
+.decisions .ids,
+.decisions .run,
+.decisions .day {
+  color: var(--muted);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.decisions tr.pairing-audit_only,
+.decisions tr.pairing-decision_only,
+.decisions tr.pairing-duplicate {
+  box-shadow: inset 4px 0 0 var(--alert);
+}
+
+.decider {
+  display: inline-block;
+  padding: 0 0.375rem;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  font-weight: 600;
+}
+
+.decider-agent {
+  color: light-dark(#6a3fb5, #c3a6ff);
+}
+
+.decider-claude {
+  color: light-dark(#a3550f, #ffb36b);
+}
+
+.kind {
+  color: var(--muted);
+}
+
+.outcome-executed {
+  color: var(--on);
+  font-weight: 600;
+}
+
+.outcome-rejected,
+.outcome-aborted,
+.outcome-failed {
+  color: var(--alert);
+  font-weight: 600;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  margin: 0 0 1rem;
+}
+
+.mentions li + li {
+  margin-top: 0.5rem;
+}
+
+.decisions .when {
+  white-space: nowrap;
+}
+
+.decisions .c-outcome {
+  min-width: 9rem;
+}
+
+.decisions .c-frames {
+  min-width: 12rem;
+}
