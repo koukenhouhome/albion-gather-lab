@@ -77,6 +77,9 @@ def test_a_target_plate_while_idle_revokes_the_lease_and_saves_the_frame(
     revoked = lease_records(rig)[-1]
     assert (revoked.outcome, revoked.reason) == (AuditOutcome.REVOKED, "engaged")
     assert f"frame {frame.meta.frame_id}" in revoked.detail
+    end = rig.workbench.status().input.last_lease_end  # Issue #77: the page says why
+    assert end is not None
+    assert (end.reason, end.frame_id) == ("engaged", frame.meta.frame_id)
     rig.workbench.wait_for_evidence()  # saved off the guard's path
     assert frame_path(rig.config.frames_dir, RUN_ID, frame.meta.frame_id).is_file()
 

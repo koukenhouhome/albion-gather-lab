@@ -2,6 +2,7 @@
 
 import csv
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -16,7 +17,7 @@ from agl_agent.state import GAME_TREE
 from agl_contracts import FrameMeta, SessionClock
 from agl_io.capture import Frame
 from agl_io.testing import GEOMETRY, gradient
-from agl_workbench import record
+from agl_workbench import record, web
 from agl_workbench.recorder import (
     DISK_CHECK_S,
     FRAME_COLUMNS,
@@ -340,6 +341,32 @@ def test_the_page_starts_and_stops_a_recording(seen: WorkbenchRig, client: TestC
     assert last is not None
     assert (last.started_via, last.stop_reason) == ("web", "requested")
     assert 'value="s15"' in client.get("/").text  # the next start suggests the same session
+
+
+def test_the_page_offers_one_recording_button_at_a_time(
+    seen: WorkbenchRig, client: TestClient
+) -> None:
+    """Issue #77: start only while nothing records, stop and the progress only while it does;
+    neither looks like the red stop button."""
+    page = client.get("/").text
+    form = page[page.index('<section class="column recording"') :]
+    assert "stop-button" not in form
+    assert "recording-active" not in form
+    assert re.search(r'class="start-only"\s*>\s*开始录制', form)
+    assert re.search(r'class="stop-only"[^>]*>\s*停止录制', form)
+    css = (Path(web.__file__).parent / "static" / "workbench.css").read_text("utf-8")
+    assert ".recording:has(.recording-active) .start-only" in css
+    assert ".recording:not(:has(.recording-active)) .stop-only" in css
+
+    token = page_token(client)
+    assert write(client, "/recording/start", token, BASE_URL, **FORM).status_code == 200
+    fragment = client.get("/status").text
+    assert 'hx-swap-oob="true"' in fragment  # it sits in the other column
+    assert "recording-active" in fragment
+    assert "<progress" in fragment
+    assert "recording-active" in client.get("/").text
+    write(client, "/recording/stop", token, BASE_URL)
+    assert "recording-active" not in client.get("/status").text
 
 
 def test_the_page_says_what_is_wrong_with_the_form(seen: WorkbenchRig, client: TestClient) -> None:

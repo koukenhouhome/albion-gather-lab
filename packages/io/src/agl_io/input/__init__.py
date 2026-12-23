@@ -26,6 +26,7 @@ from agl_io.input.controller import (
     InputController,
     Lease,
     LeaseDeniedError,
+    LeaseEnd,
     Reason,
 )
 from agl_io.input.frames import PinnedFrames, region_change
@@ -64,6 +65,7 @@ __all__ = [
     "InputSystem",
     "Lease",
     "LeaseDeniedError",
+    "LeaseEnd",
     "MemoryAudit",
     "MonotonicClock",
     "PinnedFrames",

@@ -38,6 +38,11 @@ Recording (Issue #68): one `Recorder` takes lossless recordings from the same ca
 page, the MCP tools and the command line share it and only one recording runs at a time. Closing
 the workbench ends a running recording first, while frames still arrive.
 
+Diagnosis (Issue #77): the status also says how the last lease ended (from the controller, which
+sees every revocation: the guard's, human input, the stop, expiry), whether the audit log can take
+records, and how much the frames root holds next to the free disk space. The frames root is
+measured at most every `STORAGE_MEASURE_S`: walking it is the slow part of a status.
+
 Watching (Issue #67): `peek_state` runs the same tree for the live page and changes nothing that
 input depends on: it pins no frame, keeps no snapshot and does not count its frame as seen, so the
 page can poll as often as it likes without pushing out the snapshots Claude's input names.
@@ -45,6 +50,7 @@ page can poll as often as it likes without pushing out the snapshots Claude's in
 
 import contextlib
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -72,7 +78,7 @@ from agl_contracts import (
     StateSnapshot,
 )
 from agl_io.capture import Frame
-from agl_io.input import InputController, Lease, LeaseDeniedError, Reason
+from agl_io.input import InputController, Lease, LeaseDeniedError, LeaseEnd, Reason
 from agl_io.window import GameProbe
 from agl_workbench.change import changed_regions
 from agl_workbench.decisions import DecisionSink, new_run_id
@@ -80,8 +86,10 @@ from agl_workbench.evidence import (
     CLIP_AFTER_S,
     CLIP_BEFORE_S,
     CLIP_FPS,
+    SIZE_LIMIT_BYTES,
     FrameStore,
     RecentFrames,
+    tree_size,
 )
 from agl_workbench.eyes import BACKEND, PINNED_FRAMES, Eyes
 from agl_workbench.hands import ActResult, DecisionReceipt, hint_for
@@ -91,9 +99,11 @@ from agl_workbench.status import (
     CaptureStatus,
     GameStatus,
     InputStatus,
+    LeaseEndStatus,
     RecordingStatus,
     Segment,
     ServiceStatus,
+    StorageStatus,
     WorkbenchStatus,
 )
 
@@ -107,6 +117,8 @@ GUARD_BLIND_S: Final = 1.0
 SNAPSHOTS_KEPT: Final = PINNED_FRAMES
 """How many recent snapshots `act` and `record_decision` can name. As many as pinned frames: a
 snapshot whose frame has been pushed out can no longer be the basis of input."""
+STORAGE_MEASURE_S: Final = 60
+"""How long a measured size of the frames root is shown before it is measured again."""
 
 
 class DecisionError(ValueError):
@@ -160,7 +172,7 @@ class Workbench:
 
         `frames_dir` keeps the frames decisions cite, one directory per run (Issue #55);
         `recordings_dir` the recordings (Issue #68); `disk_free` replaces the free-space probe
-        of the recorder in tests."""
+        of the recorder and the status in tests."""
         self._eyes = eyes
         self._sleep = sleep
         self._session = SessionClock(now_ns)
@@ -178,6 +190,11 @@ class Workbench:
         self._decisions = decisions
         self._run_id = run_id or new_run_id()
         self._store = FrameStore(frames_dir, self._run_id)
+        self._frames_root = frames_dir
+        self._disk_free = disk_free or _disk_free
+        self._frames_size: tuple[int, int | None] | None = None
+        """(measured at, bytes) of the frames root; see `STORAGE_MEASURE_S`."""
+        self._storage_lock = threading.Lock()
         self._recent = RecentFrames()
         self._stop_sampling = threading.Event()
         self._sampler: threading.Thread | None = None
@@ -327,7 +344,10 @@ class Workbench:
     def _guard_revoke(
         self, lease: Lease, reason: Reason, detail: str, frame: Frame | None
     ) -> Reason | None:
-        if not self._controller.revoke_lease(Actor.SYSTEM, detail, reason=reason, lease=lease):
+        ref = None if frame is None else frame.meta.ref
+        if not self._controller.revoke_lease(
+            Actor.SYSTEM, detail, reason=reason, lease=lease, frame=ref
+        ):
             return None
         if frame is not None:  # after the revocation, and off the guard's path: ~0.2 s at 1080p
             saver = threading.Thread(
@@ -381,6 +401,7 @@ class Workbench:
             ),
             input=self.input_status(),
             recording=self._recorder.status(),
+            storage=self.storage_status(),
             service=ServiceStatus(
                 commit=self._commit,
                 uptime_s=round((now - self._started_ns) / 1e9, 1),
@@ -397,6 +418,30 @@ class Workbench:
             lease_left_s=_rounded(control.lease_left_s),
             monitor_alive=control.monitor_alive,
             since_human_input_s=_rounded(control.since_human_input_s),
+            last_lease_end=_lease_end(control.last_lease_end, control.since_lease_end_s),
+            audit_problem=self._controller.audit_problem(),
+        )
+
+    def storage_status(self) -> StorageStatus:
+        """The frames root's size (measured at most every `STORAGE_MEASURE_S`) and free space."""
+        now = self._now_ns()
+        with self._storage_lock:
+            cached = self._frames_size
+            if cached is None or now - cached[0] >= STORAGE_MEASURE_S * 1_000_000_000:
+                try:
+                    size: int | None = tree_size(self._frames_root)
+                except OSError:
+                    size = None
+                cached = self._frames_size = (now, size)
+        try:
+            free: int | None = self._disk_free(_existing(self._frames_root))
+        except OSError:
+            free = None
+        return StorageStatus(
+            frames_dir=str(self._frames_root),
+            frames_bytes=cached[1],
+            frames_limit_bytes=SIZE_LIMIT_BYTES,
+            disk_free_bytes=free,
         )
 
     def screenshot(
@@ -863,6 +908,31 @@ class _SavedClip:
 
 def _joined(first: str | None, second: str) -> str:
     return second if first is None else f"{first}; {second}"
+
+
+def _lease_end(end: LeaseEnd | None, ago_s: float | None) -> LeaseEndStatus | None:
+    if end is None:
+        return None
+    return LeaseEndStatus(
+        holder=end.holder,
+        outcome=end.outcome.value,
+        reason=end.reason.value,
+        actor=end.actor.value,
+        detail=end.detail,
+        ago_s=round(ago_s or 0.0, 1),
+        frame_id=end.frame_id,
+    )
+
+
+def _disk_free(path: Path) -> int:
+    return shutil.disk_usage(path).free
+
+
+def _existing(path: Path) -> Path:
+    """`path`, or its nearest parent that exists: the frames root appears with the first frame."""
+    while not path.exists() and path.parent != path:
+        path = path.parent
+    return path
 
 
 def _rounded(value: float | None) -> float | None:

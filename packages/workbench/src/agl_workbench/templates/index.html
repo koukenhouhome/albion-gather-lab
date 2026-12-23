@@ -1,88 +1,76 @@
-<!doctype html>
-<html lang="zh-CN">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta
-      name="htmx-config"
-      content='{"includeIndicatorStyles": false, "allowEval": false, "timeout": 3000, "responseHandling": [{"code": "204", "swap": false}, {"code": "[23]..", "swap": true}, {"code": "40[39]|41[3]|422", "swap": true, "error": false}, {"code": "...", "swap": false, "error": true}]}'
-    />
-    <title>工作台</title>
-    <link rel="stylesheet" href="/static/workbench.css" />
-    <script src="/static/htmx-2.0.11.min.js" defer></script>
-    <script src="/static/workbench.js" defer></script>
-  </head>
-  <body hx-headers='{"X-AGL-CSRF": "{{ page_token }}"}'>
-    <main>
-      <h1>工作台</h1>
-      <p class="links"><a href="/live">实时检测：状态树每秒的判断</a></p>
-      <p id="offline" role="alert" hidden>连不上工作台，下面是断开之前的状态。</p>
-      <div id="status" hx-get="/status" hx-trigger="every 1s" hx-sync="this:drop">
-        {% include "status.html" %}
-      </div>
-      <form method="post" action="/emergency-stop" hx-post="/emergency-stop" hx-target="#status">
-        <button type="submit">紧急停止</button>
-      </form>
-      <p class="note">急停只能由你按键盘上的 Pause 键解除，网页和 Claude 都解除不了。</p>
-      <section class="recording">
-        <h2>录像</h2>
-        <p class="note">
-          无损 PNG，存到数据目录的
-          recordings/来源/会话-序号/。每段只录一个目标；同一时间只有一段。录像只截屏，不发送任何输入。
-        </p>
-        <form id="recording" hx-post="/recording/start" hx-target="#recording-result">
-          <label
-            >目标
-            <select name="target" required>
-              <optgroup label="状态">
-                {% for target in targets.states %}
-                <option>{{ target }}</option>
-                {% endfor %}
-              </optgroup>
-              <optgroup label="检测要素">
-                {% for target in targets.elements %}
-                <option>{{ target }}</option>
-                {% endfor %}
-              </optgroup>
-              <optgroup label="状态树里没有的画面">
-                <option value="{{ no_target }}">{{ no_target }}（备注必填）</option>
-              </optgroup>
-            </select>
-          </label>
-          <label>备注 <input name="note" maxlength="200" placeholder="例如：召唤坐骑" /></label>
-          <label
-            >会话
-            <input
-              name="session"
-              required
-              pattern="[a-z0-9][a-z0-9_\-]{0,31}"
-              value="{{ session }}"
-              placeholder="例如 s15"
-          /></label>
-          <label
-            >来源 <input name="source" pattern="[a-z0-9][a-z0-9_\-]{0,31}" value="{{ source }}"
-          /></label>
-          <label
-            >帧率 <input type="number" name="fps" min="1" max="{{ max_fps }}" value="{{ fps }}"
-          /></label>
-          <label
-            >最长（分钟）
-            <input
-              type="number"
-              name="max_minutes"
-              min="1"
-              max="{{ max_max_minutes }}"
-              value="{{ max_minutes }}"
-          /></label>
-          <div class="buttons">
-            <button type="submit">开始录制</button>
-            <button type="button" hx-post="/recording/stop" hx-target="#recording-result">
-              停止录制
-            </button>
-          </div>
-        </form>
-        <p id="recording-result" role="status"></p>
-      </section>
-    </main>
-  </body>
-</html>
+{% extends "base.html" %} {% block main_class %}overview{% endblock %} {% block content %}
+<div class="columns">
+  <section class="column" aria-labelledby="overview-title">
+    <h1 id="overview-title">总览</h1>
+    <div id="status" class="poll" hx-get="/status" hx-trigger="every 1s" hx-sync="this:drop">
+      {% include "status.html" %}
+    </div>
+    <p class="note">急停只能由你按键盘上的 Pause 键解除，网页和 Claude 都解除不了。</p>
+  </section>
+  <section class="column recording" aria-labelledby="recording-title">
+    <h2 id="recording-title">录像</h2>
+    <p class="note">
+      无损 PNG，存到数据目录的
+      recordings/来源/会话-序号/。每段只录一个目标；同一时间只有一段。录像只截屏，不发送任何输入。
+    </p>
+    {% with oob = false %}{% include "recording_state.html" %}{% endwith %}
+    <form id="recording" hx-post="/recording/start" hx-target="#recording-result">
+      <fieldset class="start-only">
+        <label
+          >目标
+          <select name="target" required>
+            <optgroup label="状态">
+              {% for target in targets.states %}
+              <option>{{ target }}</option>
+              {% endfor %}
+            </optgroup>
+            <optgroup label="检测要素">
+              {% for target in targets.elements %}
+              <option>{{ target }}</option>
+              {% endfor %}
+            </optgroup>
+            <optgroup label="状态树里没有的画面">
+              <option value="{{ no_target }}">{{ no_target }}（备注必填）</option>
+            </optgroup>
+          </select>
+        </label>
+        <label>备注 <input name="note" maxlength="200" placeholder="例如：召唤坐骑" /></label>
+        <label
+          >会话
+          <input
+            name="session"
+            required
+            pattern="[a-z0-9][a-z0-9_\-]{0,31}"
+            value="{{ session }}"
+            placeholder="例如 s15"
+        /></label>
+        <label
+          >来源 <input name="source" pattern="[a-z0-9][a-z0-9_\-]{0,31}" value="{{ source }}"
+        /></label>
+        <label
+          >帧率 <input type="number" name="fps" min="1" max="{{ max_fps }}" value="{{ fps }}"
+        /></label>
+        <label
+          >最长（分钟）
+          <input
+            type="number"
+            name="max_minutes"
+            min="1"
+            max="{{ max_max_minutes }}"
+            value="{{ max_minutes }}"
+        /></label>
+      </fieldset>
+      <button type="submit" class="start-only">开始录制</button>
+      <button
+        type="button"
+        class="stop-only"
+        hx-post="/recording/stop"
+        hx-target="#recording-result"
+      >
+        停止录制
+      </button>
+    </form>
+    <p id="recording-result" role="status"></p>
+  </section>
+</div>
+{% endblock %}

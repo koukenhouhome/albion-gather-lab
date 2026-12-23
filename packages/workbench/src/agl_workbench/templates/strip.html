@@ -1,0 +1,7 @@
+<ul class="strip-items{% if strip.stopped %} stopped{% endif %}">
+  <li class="stop-state"><span class="k">急停</span> {{ strip.stop }}</li>
+  <li><span class="k">租约</span> {{ strip.lease }}</li>
+  <li><span class="k">截屏</span> {{ strip.capture }}</li>
+  <li class="strip-path"><span class="k">状态</span> {{ strip.path }}</li>
+  <li><span class="k">录像</span> {{ strip.recording }}</li>
+</ul>

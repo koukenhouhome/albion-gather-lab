@@ -138,7 +138,7 @@ class LiveMonitor:
         frame = peek.frame
         age_ms = None if frame is None else max(0, (now_ns - frame.meta.ts.monotonic_ns) // 10**6)
         return LiveView(
-            path=_path_text(peek.result.path),
+            path=path_text(peek.result.path),
             layers=self._rows(peek),
             tree_version=peek.tree_version,
             tree_ms=round(peek.tree_ms, 2),
@@ -159,7 +159,7 @@ class LiveMonitor:
     def _note(self, peek: Peek) -> None:
         """Remember a new look: a timeline entry when the path changed, and its thumbnail."""
         self._last = peek
-        path = _path_text(peek.result.path)
+        path = path_text(peek.result.path)
         frame = peek.frame
         if not self._changes or self._changes[-1][1].path != path:
             change = Change(
@@ -249,7 +249,8 @@ def value_text(value: JsonValue) -> str:
             return str(value)
 
 
-def _path_text(path: Sequence[LayerResult]) -> str:
+def path_text(path: Sequence[LayerResult]) -> str:
+    """The decided states from the root down, `unknown` where the tree stopped undecided."""
     return " > ".join(layer.state or UNKNOWN for layer in path)
 
 

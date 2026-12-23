@@ -212,5 +212,10 @@ def clean_up(root: Path, current_run: str, limit_bytes: int = SIZE_LIMIT_BYTES) 
     return CleanUp(total, tuple(removed), left)
 
 
+def tree_size(root: Path) -> int:
+    """The size of every file under `root`; 0 when it does not exist. Raises `OSError`."""
+    return _size(root.rglob("*")) if root.is_dir() else 0
+
+
 def _size(paths: Iterable[Path]) -> int:
     return sum(p.stat().st_size for p in paths if p.is_file())

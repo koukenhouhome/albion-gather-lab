@@ -7,6 +7,14 @@
   </li>
   {% endfor %}
 </ul>
+<h2>诊断</h2>
+<dl class="details diagnosis">
+  {% for row in diagnosis %}
+  <dt>{{ row.name }}</dt>
+  <dd class="{{ 'alert-text' if row.alert }}">{{ row.text }}</dd>
+  {% endfor %}
+</dl>
+<h2>游戏和服务</h2>
 <dl class="details">
   {% set area = status.game.client_area %} {% if area %}
   <dt>游戏画面</dt>
@@ -21,8 +29,6 @@
   <dt>截屏错误</dt>
   <dd>{{ status.capture.last_error }}</dd>
   {% endif %}
-  <dt>录像</dt>
-  <dd>{{ recording }}</dd>
   <dt>代码版本</dt>
   <dd>{{ status.service.commit }}</dd>
   <dt>已运行</dt>
