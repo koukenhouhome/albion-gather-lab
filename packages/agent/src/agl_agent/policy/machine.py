@@ -514,14 +514,20 @@ class GatherMachine:
             self._give_ups = 0
             self.nodes_done += 1
             place = self._target.place if self._target is not None else self.position
+            gone = f"no live node within {tracker.params.radius_px:g} px of the character"
+            if event.neighbour is not None:
+                at = event.neighbour.box.center
+                gone = (
+                    "the gathered node gone (the live node near the character at client "
+                    f"({at.x}, {at.y}) was there before)"
+                )
             self._reset(Mode.SEEK)
             return Step(
                 (
                     Note(
                         DecisionKind.NODE_DONE,
                         "the tin node is used up",
-                        f"{Rule.NODE_DONE}: cast bar gone and no live node within "
-                        f"{tracker.params.radius_px:g} px of the character for "
+                        f"{Rule.NODE_DONE}: cast bar gone and {gone} for "
                         f"{event.settled_s:.1f} s "
                         f"and {event.settled_frames} frames (operable confidence "
                         f"{event.confidence:.2f}); node at {place}",

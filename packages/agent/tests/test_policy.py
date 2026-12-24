@@ -252,6 +252,16 @@ def test_gathering_until_the_node_is_used_up() -> None:
     assert click(d.see([live(700, 300)])).at == ClientPoint(x=700, y=300)  # a next one
 
 
+def test_a_used_up_node_with_a_live_neighbour_is_done_and_the_neighbour_is_next() -> None:
+    d = Driver()
+    walk_and_gather(d)
+    d.see([live(1040, 450), live(880, 560)], game=GATHERING)
+    steps = d.run(0.75, [(STUMP, 1040, 464, 0.8), live(880, 560)])
+    done = note(steps[0], DecisionKind.NODE_DONE, Rule.NODE_DONE)
+    assert "live node near the character at client (880, 560) was there before" in done.reason
+    assert click(d.see([live(880, 560)])).at == ClientPoint(x=880, y=560)
+
+
 def test_a_round_that_ends_on_a_live_node_clicks_it_again() -> None:
     d = Driver()
     walk_and_gather(d)

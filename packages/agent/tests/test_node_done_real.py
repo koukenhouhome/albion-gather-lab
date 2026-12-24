@@ -1,5 +1,6 @@
 """Regression on real clips: the tracker's defaults judge every node of `node_done_tune_v1`
-right, including the three `node_done` clips of the v0.1 demo (Issue #88, criterion 4).
+right, including the three `node_done` clips of the v0.1 demo (Issue #88, criterion 4), also
+with a made-up live node beside the gathered one (Issue #106, criterion 3).
 
 Needs the local dataset (AGL_DATA_ROOT). The state tree and detector results come from the
 evaluation's cache (`uv run --group detect python -m agl_agent.node_done --dataset
@@ -8,16 +9,19 @@ Skipped when neither is there, e.g. in CI.
 """
 
 import importlib.util
+import math
 import os
 from pathlib import Path
 
 import pytest
 
 from agl_agent.node_done.__main__ import MODEL_ID
-from agl_agent.node_done.labels import load_labels
-from agl_agent.node_done.observe import default_cache, read_cache
-from agl_agent.node_done.score import Verdict, run_all
-from agl_agent.node_done.tracker import NodeDoneParams
+from agl_agent.node_done.labels import Episode, NodeDoneLabels, load_labels
+from agl_agent.node_done.observe import Observed, default_cache, read_cache
+from agl_agent.node_done.score import Verdict, run_all, run_episode
+from agl_agent.node_done.tracker import LIVE_LABELS, NodeDoneParams
+from agl_agent.state import GAME_LAYER, GATHERING
+from agl_contracts import ClientBox, DetectedNode
 from agl_contracts.assets import DATA_ROOT_ENV, MANIFEST_PATH, load_manifest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -26,7 +30,14 @@ V01_DEMO = ("v01-n1", "v01-n2", "v01-n3")
 """The clips of the three `node_done` decisions of #41 (docs/trials/2026-12-23-v01-demo.md)."""
 
 
-def test_every_tune_node_and_the_v01_demo_clips_are_judged_right() -> None:
+HIDDEN = "s14-04-n1"
+"""Hidden by the mount all the time it is gathered: judged by the radius alone."""
+PLAYER = NodeDoneParams().player
+SAME_PLACE_PX = NodeDoneParams().same_place_px
+
+
+@pytest.fixture(scope="module")
+def tune() -> tuple[NodeDoneLabels, list[Observed]]:
     value = os.environ.get(DATA_ROOT_ENV)
     if not value:
         pytest.skip(f"{DATA_ROOT_ENV} is not set (no local assets, e.g. in CI)")
@@ -46,7 +57,14 @@ def test_every_tune_node_and_the_v01_demo_clips_are_judged_right() -> None:
 
         main(["--dataset", DATASET, "--manifest", str(ROOT / MANIFEST_PATH)])
 
-    results = run_all(load_labels(directory), read_cache(cache), NodeDoneParams())
+    return load_labels(directory), read_cache(cache)
+
+
+def test_every_tune_node_and_the_v01_demo_clips_are_judged_right(
+    tune: tuple[NodeDoneLabels, list[Observed]],
+) -> None:
+    labels, observed = tune
+    results = run_all(labels, observed, NodeDoneParams())
 
     wrong = [
         (r.episode.episode, r.verdict.value) for r in results if r.verdict is not Verdict.RIGHT
@@ -57,3 +75,72 @@ def test_every_tune_node_and_the_v01_demo_clips_are_judged_right() -> None:
     for result in results:
         assert result.delay_s is not None
         assert 0.0 <= result.delay_s <= 1.5
+
+
+def _gathering(observed: Observed) -> bool:
+    return any(r.layer == GAME_LAYER and r.state == GATHERING for r in observed.snapshot.path)
+
+
+def _with_neighbour(
+    episode: Episode, observed: list[Observed], distance: float, turn: float
+) -> list[Observed] | None:
+    """The episode's frames up to 1.1 s after `done_frame`, with a made-up live node `distance`
+    from the character, `turn` radians round from the gathered node. It stands there from the
+    first gathering frame. None when it would overlap the gathered node."""
+    frames = [
+        o
+        for o in observed
+        if o.clip == episode.clip
+        and episode.start_frame <= o.nodes.frame.frame_id <= episode.end_frame
+    ]
+    gathering = [o for o in frames if _gathering(o)]
+    centres = [n.box.center for n in gathering[-1].nodes.nodes if n.label in LIVE_LABELS]
+    gathered = min(centres, key=lambda c: math.hypot(c.x - PLAYER.x, c.y - PLAYER.y))
+    angle = math.atan2(gathered.y - PLAYER.y, gathered.x - PLAYER.x) + turn
+    x, y = PLAYER.x + distance * math.cos(angle), PLAYER.y + distance * math.sin(angle)
+    if math.hypot(x - gathered.x, y - gathered.y) < 55:
+        return None
+    neighbour = DetectedNode(
+        label=next(iter(LIVE_LABELS)),
+        box=ClientBox(x1=x - 23, y1=y - 27, x2=x + 23, y2=y + 27),
+        confidence=1.0,
+    )
+    start = gathering[0].snapshot.ts.monotonic_ns
+    done = next(o for o in frames if o.nodes.frame.frame_id == episode.done_frame)
+    end = done.snapshot.ts.monotonic_ns + 1_100_000_000
+    result: list[Observed] = []
+    for o in frames:
+        if o.snapshot.ts.monotonic_ns > end:
+            break
+        nodes = o.nodes
+        if o.snapshot.ts.monotonic_ns >= start:
+            others = (
+                n
+                for n in nodes.nodes
+                if math.hypot(n.box.center.x - x, n.box.center.y - y) > SAME_PLACE_PX
+            )
+            nodes = nodes.model_copy(update={"nodes": (neighbour, *others)})
+        result.append(Observed(clip=o.clip, snapshot=o.snapshot, nodes=nodes))
+    return result
+
+
+@pytest.mark.parametrize("distance", [80, 124, 160])  # node_done missed s19-01 at 124
+def test_a_live_neighbour_does_not_hide_that_a_tune_node_is_used_up(
+    tune: tuple[NodeDoneLabels, list[Observed]], distance: float
+) -> None:
+    labels, observed = tune
+    wrong: list[tuple[str, float, str]] = []
+    judged = 0
+    for episode in labels.episodes:
+        if episode.episode == HIDDEN:
+            continue
+        for turn in (1.2, 3.1, -1.2):
+            frames = _with_neighbour(episode, observed, distance, turn)
+            if frames is None:
+                continue
+            judged += 1
+            result = run_episode(episode, "", frames, labels.intervals, NodeDoneParams())
+            if result.verdict is not Verdict.RIGHT:
+                wrong.append((episode.episode, turn, result.verdict.value))
+    assert wrong == []
+    assert judged >= 30

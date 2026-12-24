@@ -27,9 +27,14 @@
 
 ## 跨帧判定“节点采完”（#88，完成条件 3）
 
-- `agl_agent.node_done` 的 `NodeDoneTracker` 跟一个节点，从点击开始逐帧吃状态快照和节点观测：看到 `gathering`、回到 `operable`、角色附近（客户区约 (960, 470)，半径 180 px）持续 ≥ 0.5 秒且 ≥ 2 帧没有活节点，发出 `NodeDone`（依据帧、置信度）；附近还有活节点时发 `RoundEnded`。不读节点面板。事件类型只在 `agl_agent` 内部，落盘由 #89 写成 `DecisionRecord(node_done)`。
-- 评测命令 `uv run --group detect python -m agl_agent.node_done`：默认评测独立测试集 `node_done_holdout_v1`（2026-12-24 评测一次：23/24 = 95.8%，达到完成条件 3；唯一的错误是两个节点挨着时漏判，见数据卡），对测试集拒绝参数覆盖；`--dataset node_done_tune_v1` 评测调整集。状态树和检测结果缓存在 `AGL_DATA_ROOT/cache/node_done/`。片段集的布局、标注规则、判对规则和调参结果见 `docs/datasets/node_done.md`。
-- 真实数据回归测试 `test_node_done_real.py` 读调整集和缓存，没有本机数据时跳过。
+- `agl_agent.node_done` 的 `NodeDoneTracker` 跟一个节点，从点击开始逐帧吃状态快照和节点观测：看到 `gathering`、回到 `operable`、被采的节点持续 ≥ 0.5 秒且 ≥ 2 帧不见了，发出 `NodeDone`（依据帧、置信度）；还活着时发 `RoundEnded`。不读节点面板。事件类型只在 `agl_agent` 内部，落盘由 #89 写成 `DecisionRecord(node_done)`。
+- 怎样算“不见了”（#106，两个节点挨着时不漏判）：
+  - 角色附近（客户区约 (960, 470)，半径 180 px）没有活节点；或者
+  - 读条消失前最后一帧里，附近的活节点有一个不在原位了（框中心相差超过 25 px），而剩下的活节点都还在原来有节点的位置。不判断采的是哪一个：读条消失时只有被采的那个会变，锁“离角色最近的”在邻居更近时会锁错。
+  - 消失前那一帧就看不到被采的节点（被坐骑、名牌挡住），或者附近出现了原来没有节点的位置上的活节点（画面移动了）：只按第一条判断。
+  - 局限：被采的节点被完全挡住、附近没有别的活节点、状态树又漏看读条时，会误报采完（#106 之前也一样）。
+- 评测命令 `uv run --group detect python -m agl_agent.node_done`：默认评测独立测试集 `node_done_holdout_v1`（2026-12-24 评测一次：23/24 = 95.8%，达到完成条件 3；唯一的错误是两个节点挨着时漏判，见数据卡；这是 #106 之前的判定的成绩，新判定要用 `node_done_holdout_v2` 验证，不要再跑 v1），对测试集拒绝参数覆盖；`--dataset node_done_tune_v1` 评测调整集。状态树和检测结果缓存在 `AGL_DATA_ROOT/cache/node_done/`。片段集的布局、标注规则、判对规则和调参结果见 `docs/datasets/node_done.md`。
+- 真实数据回归测试 `test_node_done_real.py` 读调整集和缓存（另有一组在被采的节点旁边加人造的活节点），没有本机数据时跳过。
 
 ## 过渡看门狗（#66，v0.2 完成条件 2）
 

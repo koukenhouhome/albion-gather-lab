@@ -283,6 +283,8 @@ def test_the_snapshot_and_the_nodes_must_be_of_one_frame() -> None:
 def test_params_are_checked() -> None:
     with pytest.raises(ValueError, match="must be positive"):
         NodeDoneParams(radius_px=0)
+    with pytest.raises(ValueError, match="must be positive"):
+        NodeDoneParams(same_place_px=0)
     with pytest.raises(ValueError, match="at least 1"):
         NodeDoneParams(confirm_frames=0)
 
@@ -318,6 +320,116 @@ NODE_3: list[Step] = [
     (10076, 12.01, OPERABLE, [FAR, (STUMP, 870, 519, 0.80)]),
     (10107, 12.53, OPERABLE, [FAR, (STUMP, 870, 519, 0.83)]),
 ]
+
+
+def with_neighbour(steps: Sequence[Step], neighbour: Box) -> list[Step]:
+    """The steps with a made-up live node added from the first gathering frame on, where the
+    camera stands still."""
+    first = next(i for i, step in enumerate(steps) if step[2] == GATHERING)
+    return [
+        (f, t, state, [*boxes, neighbour] if i >= first else boxes)
+        for i, (f, t, state, boxes) in enumerate(steps)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("x", "y"),
+    [
+        (1010, 584),  # 124 px from the character, like the neighbour node_done missed (#106)
+        (960, 550),  # 80 px: closer than the gathered node (97 px)
+    ],
+)
+def test_node_3_with_a_live_neighbour_is_judged_at_the_same_frame(x: int, y: int) -> None:
+    tracker = NodeDoneTracker(T0)
+    events = feed(tracker, with_neighbour(NODE_3, (LIVE, x, y, 0.95)))
+    assert [frame for frame, event in events if isinstance(event, RoundEnded)] == [9638, 9795, 9982]
+    done = tracker.done
+    assert done is not None
+    assert [f.frame_id for f in done.frames] == [9920, 10045, 10076]
+    assert done.neighbour is not None
+    assert (done.neighbour.box.center.x, done.neighbour.box.center.y) == (x, y)
+
+
+NEIGHBOUR: Box = (LIVE, 1010, 584, 0.95)
+
+
+def test_a_node_hidden_before_the_bar_goes_is_judged_by_the_radius() -> None:
+    # A name plate hides the gathered node while it is gathered; the neighbour stays live.
+    tracker = NodeDoneTracker(T0)
+    events = feed(
+        tracker,
+        [
+            (1, 1.0, GATHERING, [NEAR, NEIGHBOUR]),
+            (2, 1.5, GATHERING, [NEIGHBOUR]),
+            (3, 2.0, OPERABLE, [NEIGHBOUR]),
+            (4, 2.5, OPERABLE, [NEIGHBOUR]),
+            (5, 3.0, OPERABLE, [NEIGHBOUR]),
+        ],
+    )
+    assert [type(event) for _, event in events] == [RoundEnded]
+    assert tracker.done is None
+    # With no neighbour nothing tells hidden from used up: done, as before #106.
+    alone = NodeDoneTracker(T0)
+    feed(alone, [(1, 1.0, GATHERING, []), (2, 1.5, OPERABLE, []), (3, 2.0, OPERABLE, [])])
+    assert alone.done is not None
+    assert alone.done.neighbour is None
+
+
+def test_walking_off_from_a_live_node_with_a_neighbour_is_not_done() -> None:
+    # The picture moves 60 px a frame: no node is where it stood, and both are still live.
+    def shifted(box: Box, dx: float) -> Box:
+        return (box[0], box[1] + dx, box[2], box[3])
+
+    tracker = NodeDoneTracker(T0)
+    events = feed(
+        tracker,
+        [
+            (1, 1.0, GATHERING, [NEAR, NEIGHBOUR]),
+            (2, 1.5, OPERABLE, [shifted(NEAR, 60), shifted(NEIGHBOUR, 60)]),
+            (3, 2.0, OPERABLE, [shifted(NEAR, 120), shifted(NEIGHBOUR, 120)]),
+        ],
+    )
+    assert [type(event) for _, event in events] == [RoundEnded]
+
+
+def test_a_live_node_panning_over_the_place_of_a_stump_is_not_done() -> None:
+    # Gathering is cancelled and the character walks off at 100 px/s: the node, still live,
+    # crosses the place where a stump stood.
+    x, y = NEAR[1], NEAR[2]
+    steps: list[Step] = [(1, 1.0, GATHERING, [NEAR, (STUMP, x + 90, y, 0.8)])]
+    for i in range(1, 7):
+        dx = 25 * i
+        boxes: list[Box] = [(LIVE, x + dx, y, 0.86), (STUMP, x + 90 + dx, y, 0.8)]
+        steps.append((1 + i, 1.0 + 0.25 * i, OPERABLE, boxes))
+    tracker = NodeDoneTracker(T0)
+    feed(tracker, steps)
+    assert tracker.done is None
+
+
+def test_a_neighbour_jittering_out_of_the_radius_has_not_vanished() -> None:
+    tracker = NodeDoneTracker(T0)
+    events = feed(
+        tracker,
+        [
+            (1, 1.0, GATHERING, [NEAR, (LIVE, 960 + 179, 470, 0.9)]),
+            (2, 1.5, OPERABLE, [NEAR, (LIVE, 960 + 182, 470, 0.9)]),
+            (3, 2.0, OPERABLE, [NEAR, (LIVE, 960 + 182, 470, 0.9)]),
+        ],
+    )
+    assert [type(event) for _, event in events] == [RoundEnded]
+
+
+def test_a_neighbour_that_grew_back_from_a_stump_is_known() -> None:
+    tracker = NodeDoneTracker(T0)
+    feed(
+        tracker,
+        [
+            (1, 1.0, GATHERING, [NEAR, (STUMP, 1010, 598, 0.8)]),
+            (2, 1.5, OPERABLE, [(STUMP, 870, 519, 0.8), NEIGHBOUR]),
+            (3, 2.0, OPERABLE, [(STUMP, 870, 519, 0.8), NEIGHBOUR]),
+        ],
+    )
+    assert tracker.done is not None
 
 
 def test_node_3_of_the_v01_demo() -> None:
