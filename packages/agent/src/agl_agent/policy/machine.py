@@ -157,6 +157,9 @@ class GatherParams:
     round_grace_s: float = 1.0
     """After a round ends on a node that is not used up, wait this long for the game to go on
     gathering by itself before clicking it again."""
+    undecided_s: float = 3.0
+    """The cast bar gone this long without the tracker saying anything (the picture moved and the
+    gathered node cannot be told, #106): look for the next node instead of waiting on."""
     gather_timeout_s: float = 120.0
     max_refused_clicks: int = 3
     """This many clicks in a row refused by the input layer (the game behind, the picture
@@ -176,6 +179,7 @@ class GatherParams:
             self.watchdog_timeout_s,
             self.channeling_timeout_s,
             self.gather_timeout_s,
+            self.undecided_s,
         )
         if any(value <= 0 for value in positive):
             raise ValueError("times and distances must be positive")
@@ -277,6 +281,7 @@ class GatherMachine:
         """(what, since) while waiting for a transition or a cast to end."""
         self._gather_ns: int | None = None
         self._round_ended_ns: int | None = None
+        self._bar_gone_ns: int | None = None
         self.nodes_done = 0
         self._refused = 0
         """Clicks refused in a row by the input layer."""
@@ -514,14 +519,20 @@ class GatherMachine:
             self._give_ups = 0
             self.nodes_done += 1
             place = self._target.place if self._target is not None else self.position
+            gone = f"no live node within {tracker.params.radius_px:g} px of the character"
+            if event.neighbour is not None:
+                at = event.neighbour.box.center
+                gone = (
+                    "the gathered node gone (the live node near the character at client "
+                    f"({at.x}, {at.y}) was there before)"
+                )
             self._reset(Mode.SEEK)
             return Step(
                 (
                     Note(
                         DecisionKind.NODE_DONE,
                         "the tin node is used up",
-                        f"{Rule.NODE_DONE}: cast bar gone and no live node within "
-                        f"{tracker.params.radius_px:g} px of the character for "
+                        f"{Rule.NODE_DONE}: cast bar gone and {gone} for "
                         f"{event.settled_s:.1f} s "
                         f"and {event.settled_frames} frames (operable confidence "
                         f"{event.confidence:.2f}); node at {place}",
@@ -534,19 +545,20 @@ class GatherMachine:
             self._round_ended_ns = now
         if tracker.phase is Phase.GATHERING:
             self._round_ended_ns = None
+            self._bar_gone_ns = None
+        elif tracker.phase is Phase.SETTLING and self._bar_gone_ns is None:
+            self._bar_gone_ns = now
         if now - self._gather_ns >= self.params.gather_timeout_s * 1e9:
             return self._hand_back(
                 Rule.GATHER_TOO_LONG,
                 f"one node took longer than {self.params.gather_timeout_s:g} s",
                 sight.snapshot,
             )
-        ended = self._round_ended_ns
-        if (
-            ended is not None
-            and game == OPERABLE
-            and now - ended >= self.params.round_grace_s * 1e9
-        ):
-            self._reset(Mode.SEEK)  # the node is not used up: click it again
+        ended, gone = self._round_ended_ns, self._bar_gone_ns
+        over = ended is not None and now - ended >= self.params.round_grace_s * 1e9
+        undecided = gone is not None and now - gone >= self.params.undecided_s * 1e9
+        if game == OPERABLE and (over or undecided):
+            self._reset(Mode.SEEK)  # not used up, or it cannot be told: click what is live
             return self._seek(sight, now)
         return Step()
 
@@ -571,6 +583,7 @@ class GatherMachine:
         self._mode = Mode.GATHER
         self._gather_ns = now
         self._round_ended_ns = None
+        self._bar_gone_ns = None
         return Step(
             (
                 Note(
@@ -731,6 +744,7 @@ class GatherMachine:
         self._empty = None
         self._gather_ns = None
         self._round_ended_ns = None
+        self._bar_gone_ns = None
 
     def _note_motion(self, sight: Sight, now: int) -> None:
         leg = self._leg

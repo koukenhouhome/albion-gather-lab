@@ -40,6 +40,8 @@ from agl_workbench.testing import BASE_URL, WorkbenchRig, call_mcp
 WAIT_S = 5.0
 BEIGE = (170, 205, 230)
 GROUND = (60, 110, 170)
+BAR_EDGE = (45, 45, 45)
+HEALTH_RED = (45, 70, 210)
 NODE = RawDetection(class_id=0, confidence=0.9, x1=1177, y1=373, x2=1223, y2=427)
 """A live tin node centred at client (1200, 400)."""
 
@@ -51,7 +53,9 @@ def in_game(target: bool = False) -> Pixels:
     image[..., 3] = 255
     image[20:40, 90:190, :3] = BEIGE
     if target:
-        image[20:40, 335:445, :3] = BEIGE
+        image[18:44, 335:457, :3] = BEIGE
+        image[44, 335:457, :3] = BAR_EDGE
+        image[45:57, 335:457, :3] = HEALTH_RED
     return image
 
 

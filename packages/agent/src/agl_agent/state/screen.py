@@ -2,15 +2,16 @@
 
 Every element looks at a fixed rectangle of the game's own interface (`client_px`, calibrated on
 a 1920x1080 client area) and measures the share of its pixels that fall in an HSV colour range.
-The interface is drawn over the scene, so day and night lighting do not change it; the scene
-itself (ground, ore, animals) is never looked at here. The rectangles, ranges and thresholds come
+The interface is drawn over the scene, so day and night lighting do not change it. Where a piece
+of interface is not up, though, its rectangle shows the scene, and sunlit sand has the colour of
+a name plate (#126). The rectangles, ranges and thresholds come
 from the field observations of 2026-12-19 and were tuned on the `state_obs_tune_v1` dataset only
 (`docs/trials/2026-12-19-field-observation-1.md` and `-2.md`); the holdout set is for #46. The
 character banner's threshold and the zone map's button column (#60) were tuned on
 `state_obs_tune_v3` and `state_obs_tune_v4`, which add the #46 and #60 frames, and the cast bar's
-icon (#69) on `state_obs_tune_v5`. The button column and the cast bar's icon compare a fixed
-rectangle with a reference picture instead of measuring a colour share (ADR 0012, decision 1,
-revised 2026-12-22).
+icon (#69) and the target plate's edge (#126) on `state_obs_tune_v5`. The button column, the cast
+bar's icon and the target plate's edge compare a fixed rectangle with a reference picture (ADR
+0012, decision 1, revised 2026-12-22).
 
 Confidence says how sure an element is of its own verdict: 0.5 at the threshold, rising to 1.0 at
 the value seen when the thing is clearly there (or clearly not there).
@@ -181,10 +182,34 @@ ESC_MENU: Final = Feature(
     "esc_menu_box", (ClientRect(1728, 50, 175, 125),), _share(_MENU_GREY), 0.6, 0.23, 0.9
 )
 """The dark grey drop-down of the Esc menu (top right)."""
+_TARGET_RECT: Final = ClientRect(340, 22, 100, 16)
+_TARGET_EDGE_RECT: Final = ClientRect(334, 38, 120, 8)
+_TARGET_EDGE: Final = _load_reference("target_plate_edge.png", _TARGET_EDGE_RECT)
+"""The target plate's lower edge and the dark top edge of the health bar under it, in grey, cut at
+`_TARGET_EDGE_RECT` from the lossless frame `recordings/i60/s14-01` 0161 (2026-12-21; #126).
+
+The strip lies below the name and above the health bar's fill, so neither the length of the name
+nor the health changes it."""
+_TARGET_EDGE_LIKENESS: Final = 0.7
+"""How alike the edge must be. On `state_obs_tune_v5` the 54 target frames read at least 0.99 and
+the other in-game frames at most 0.30; the sunlit sand in `recordings/i106/s22-01` reads at most
+0.14. Slid over the scenery of 58 of those frames, the strip reached 0.69 at worst where the
+colour matched too. A missed target is worse than a false one, so the threshold is not higher."""
+
+
+def _target_plate(parts: tuple[Pixels, ...]) -> float:
+    """The beige share of the target plate's rectangle, or 0 without the plate's lower edge: sunlit
+    sand has the plate's colour but not its shape (#126)."""
+    plate, edge = parts
+    if _likeness(_TARGET_EDGE)((edge,)) < _TARGET_EDGE_LIKENESS:
+        return 0.0
+    return _share(_BEIGE)((plate,))
+
+
 TARGET_PLATE: Final = Feature(
     "target_name_plate",
-    (ClientRect(340, 22, 100, 16),),
-    _share(_BEIGE),
+    (_TARGET_RECT, _TARGET_EDGE_RECT),
+    _target_plate,
     0.5,
     0.06,
     0.85,
@@ -195,7 +220,11 @@ TARGET_PLATE: Final = Feature(
 Only read while the player's name plate is up (tree version 7, #60): on 2026-12-22 a zone map
 zoomed in and dragged laid its light paper over the rectangle (0.57, workbench run
 `20261222-204429-9eaa` frame 74879), which read as `engaged` and made the #65 guard take the
-lease. The inventory and the Esc menu leave the name plate up, so a target is still seen there."""
+lease. The inventory and the Esc menu leave the name plate up, so a target is still seen there.
+
+Only read where the plate's lower edge is, too (tree version 9, #126): on 2026-12-24 sunlit sand
+in Prospector's Hope read 0.41-0.51 with no target (`recordings/i106/s22-01`, workbench run
+`20261224-205927-54f7` frame 285408), and the guard took the lease."""
 GATHER_RAIL: Final = Feature(
     "gather_bar_rail",
     (ClientRect(885, 829, 190, 4),),
