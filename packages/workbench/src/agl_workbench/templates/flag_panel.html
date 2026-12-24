@@ -1,0 +1,57 @@
+{% from "frames_macros.html" import frame_link %} {% if flag_message %}
+<p class="{{ 'alert-text' if flag_failed else '' }}" role="status">{{ flag_message }}</p>
+{% endif %} {% if marked %}
+<form class="flag-form" hx-post="/live/flag" hx-target="#flag-panel">
+  <h2>标记误判：帧 #{{ marked.frame_id }}</h2>
+  <img
+    class="frame-thumb"
+    src="/live/thumb.jpg?frame={{ marked.frame_id }}"
+    width="240"
+    height="135"
+    alt="第 {{ marked.frame_id }} 帧的缩略图"
+  />
+  <div class="flag-fields">
+    <p>
+      {{ marked.clock }}，状态树判断：<strong>{{ marked.path }}</strong>。这一帧已定住，{{
+      hold_minutes }} 分钟内提交都行。
+    </p>
+    <input type="hidden" name="frame" value="{{ marked.frame_id }}" />
+    <label>正确状态 {{ expected_select }}</label>
+    <label
+      >备注
+      <input
+        name="note"
+        maxlength="{{ max_note }}"
+        value="{{ flag_note }}"
+        placeholder="选 {{ no_target }} 时必填：画面是什么"
+    /></label>
+    <p>
+      <button type="submit">保存标记</button>
+      <button
+        type="button"
+        hx-post="/live/flag/cancel"
+        hx-include="closest form"
+        hx-target="#flag-panel"
+      >
+        取消
+      </button>
+    </p>
+  </div>
+</form>
+{% endif %} {% if flags %}
+<section class="flags">
+  <h2>最近的标记（这次运行）</h2>
+  <ol>
+    {% for flag in flags %}
+    <li>
+      <span class="num">{{ flag.flagged_local[11:19] }}</span>
+      {{ frame_link(flag.run_id, flag.frame_id) }}
+      <span
+        >{{ flag.judged }} → <strong>{{ flag.expected }}</strong>{% if flag.note %}（{{ flag.note
+        }}）{% endif %}</span
+      >
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+{% endif %}

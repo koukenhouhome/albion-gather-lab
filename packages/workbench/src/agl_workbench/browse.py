@@ -39,7 +39,8 @@ _THUMBS_KEPT: Final = 256
 
 NOT_SAVED: Final = (
     "这一帧没有存盘。只有这些会写进 frames 目录：决策引用的帧（快照的帧、record_decision 的 "
-    "frames）、node_done 前 20 秒后 5 秒的片段、守卫收回租约时的帧。screenshot 的 save_as 存在 "
+    "frames）、node_done 前 20 秒后 5 秒的片段、守卫收回租约时的帧。在实时检测页标记误判的帧写进 "
+    "flags 目录。screenshot 的 save_as 存在 "
     "screenshots 目录，执行前后的帧（审计日志的 before、after）一般不存。"
 )
 NO_RUN: Final = (
@@ -146,9 +147,15 @@ class FrameView:
         return names
 
 
-def frame_view(frames_root: Path, run_id: str, frame_id: int, mentions: list[Mention]) -> FrameView:
+def frame_view(
+    frames_root: Path,
+    run_id: str,
+    frame_id: int,
+    mentions: list[Mention],
+    flags_root: Path | None = None,
+) -> FrameView:
     """Everything the frame page shows. Raises `ValueError` for a bad run id."""
-    run = scan_run(frames_root, check_id(run_id))
+    run = scan_run(frames_root, check_id(run_id), flags_root)
     saved = run.find(frame_id)
     previous, following = run.neighbours(frame_id)
     places: list[ClipPlace] = []

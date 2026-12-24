@@ -1,14 +1,30 @@
 """The live page: the state tree once a second, read only (Issue #67)."""
 
+import re
+import threading
 from typing import Any
 
 import cv2
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 from markupsafe import escape
 
 from agl_agent.state import GAME_TREE, Layer, Scene
-from agl_workbench.live import THUMB_SIZE, TIMELINE_S, LiveMonitor, value_text
+from agl_agent.state.screen import NAME_PLATE, TARGET_PLATE
+from agl_io.capture import Pixels
+from agl_io.testing import GEOMETRY
+from agl_workbench.live import (
+    LOOKS_KEPT,
+    PAUSED,
+    THUMB_SIZE,
+    TIMELINE_S,
+    WATCH_IDLE_S,
+    LiveMonitor,
+    feature_values,
+    margin,
+    value_text,
+)
 from agl_workbench.service import SNAPSHOTS_KEPT
 from agl_workbench.testing import WorkbenchRig, call_mcp, ready_to_act
 
@@ -191,7 +207,7 @@ def test_the_timeline_lists_changes_newest_first(rig: WorkbenchRig) -> None:
     assert [change.frame_id for change in view.changes] == [None, 0]
 
 
-def test_the_timeline_forgets_changes_older_than_a_minute(rig: WorkbenchRig) -> None:
+def test_the_timeline_forgets_old_changes(rig: WorkbenchRig) -> None:
     live = LiveMonitor(rig.workbench)
     rig.see_game()
     live.view()
@@ -210,6 +226,201 @@ def test_the_state_in_force_stays_however_old(rig: WorkbenchRig) -> None:
     rig.clock.advance(TIMELINE_S * 5)
     rig.windows.processes = {}  # a new probe, same path
     assert [change.path for change in live.view().changes] == ["no_window"]
+
+
+# --- the watcher (Issue #80, criterion 6) -------------------------------------------------------
+
+
+def minimize(rig: WorkbenchRig, minimized: bool = True) -> None:
+    for window in rig.windows.windows.values():
+        window.minimized = minimized
+
+
+def test_changes_are_noted_while_the_page_is_closed(rig: WorkbenchRig) -> None:
+    live = LiveMonitor(rig.workbench)
+    rig.see_game()
+    live.view()  # the page was open once
+    rig.clock.advance(60)
+    minimize(rig)
+    assert live.watch_once()
+    rig.clock.advance(60)
+    minimize(rig, False)
+    rig.push()
+    assert live.watch_once()
+    paths = [change.path for change in live.view().changes]
+    assert paths == ["visible > unknown", "minimized", "visible > unknown"]
+
+
+def test_the_watcher_leaves_the_look_to_an_open_page(rig: WorkbenchRig) -> None:
+    live = LiveMonitor(rig.workbench)
+    rig.see_game()
+    live.view()
+    rig.clock.advance(0.5)
+    rig.push()
+    assert live.watch_once()
+    assert live.thumbnail(1) is None  # the page looked half a second ago
+    rig.clock.advance(0.5)
+    assert live.watch_once()
+    assert live.thumbnail(1) is not None
+
+
+def test_the_watcher_stops_when_nobody_asks_and_says_so(rig: WorkbenchRig) -> None:
+    live = LiveMonitor(rig.workbench)
+    assert not live.watch_once()  # nobody has asked yet
+    rig.see_game()
+    live.view()
+    rig.clock.advance(WATCH_IDLE_S)
+    assert live.watch_once()
+    rig.clock.advance(1)
+    assert not live.watch_once()
+    changes = live.view().changes  # asking again starts a new entry, even on the same frame
+    assert [change.path for change in changes] == ["visible > unknown", PAUSED, "visible > unknown"]
+
+
+def test_a_failing_look_does_not_end_the_watcher(
+    rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live = LiveMonitor(rig.workbench)
+    rig.see_game()
+    live.view()
+    rig.clock.advance(2)
+
+    def broken() -> None:
+        raise RuntimeError("the tree broke")
+
+    monkeypatch.setattr(rig.workbench, "peek_state", broken)
+    assert live.watch_once()
+
+
+def test_the_watcher_thread_starts_with_the_first_request_and_ends_on_close(
+    rig: WorkbenchRig,
+) -> None:
+    def watchers() -> int:
+        return sum(t.name == "agl-live-watcher" for t in threading.enumerate())
+
+    live = LiveMonitor(rig.workbench, background=True)
+    assert watchers() == 0
+    live.view()
+    live.view()
+    assert watchers() == 1
+    live.close()
+    assert watchers() == 0
+    live.view()
+    assert watchers() == 0
+
+
+def test_a_thumbnail_is_of_the_frame_asked_for_or_missing(
+    rig: WorkbenchRig, client: TestClient
+) -> None:
+    rig.see_game()
+    for _ in range(LOOKS_KEPT):
+        client.get("/live/state")
+        rig.push()
+    first = client.get("/live/thumb.jpg?frame=0")
+    assert (first.status_code, first.headers["x-frame-id"]) == (200, "0")
+    client.get("/live/state")  # one look too many for frame 0
+    assert client.get("/live/thumb.jpg?frame=0").status_code == 404
+
+
+# --- the regions, the margins and the folding (Issue #80, criteria 1, 3, 4 and 5) ----------------
+
+
+def with_hud() -> Pixels:
+    """The name plate on black: operable."""
+    image = np.zeros((GEOMETRY.height, GEOMETRY.width, 4), dtype=np.uint8)
+    image[20:40, 90:190, :3] = (170, 205, 230)
+    return image
+
+
+def test_the_boxes_are_the_trees_own_regions(rig: WorkbenchRig, client: TestClient) -> None:
+    rig.see_game()
+    rig.push(pixels=with_hud())
+    view = LiveMonitor(rig.workbench).view()
+    assert view.path == "visible > in_game > operable"
+    boxes = {box.feature: box for box in view.boxes}
+    assert boxes["hud_name_plate"].rects == NAME_PLATE.rects
+    assert boxes["hud_name_plate"].seen
+    # `no_target_frame` passes here, but the plate itself is not there: grey.
+    assert boxes["target_name_plate"].rects == TARGET_PLATE.rects
+    assert not boxes["target_name_plate"].seen
+    assert len(boxes) == 12
+    areas = [sum(r.width * r.height for r in box.rects) for box in view.boxes]
+    assert areas == sorted(areas, reverse=True)
+    html = client.get("/live/state").text
+    assert 'viewBox="0 0 1920 1080"' in html
+    assert '<g class="region seen" data-features="hud_name_plate">' in html
+    assert '<g class="region unseen" data-features="target_name_plate">' in html
+    assert 'id="show-regions"' in client.get("/live").text
+
+
+def test_a_layer_not_reached_has_no_boxes(rig: WorkbenchRig) -> None:
+    rig.see_game()  # unknown at the client layer
+    features = {box.feature for box in LiveMonitor(rig.workbench).view().boxes}
+    assert "login_banner" in features
+    assert "gather_bar_rail" not in features
+
+
+def test_a_row_names_the_regions_it_reads_gates_included(rig: WorkbenchRig) -> None:
+    rig.see_game()
+    rig.push(pixels=with_hud())
+    engaged = next(
+        s for s in LiveMonitor(rig.workbench).view().layers[2].states if s.name == "engaged"
+    )
+    assert engaged.elements[0].regions == ("target_name_plate", "hud_name_plate")
+
+
+def test_only_the_state_gone_into_is_unfolded(rig: WorkbenchRig, client: TestClient) -> None:
+    rig.see_game()
+    rig.push(pixels=with_hud())
+    view = LiveMonitor(rig.workbench).view()
+    unfolded = [s.name for layer in view.layers for s in layer.states if s.expanded]
+    assert unfolded == ["visible", "in_game", "operable"]
+    html = client.get("/live/state").text
+    assert html.count("folded") == sum(len(layer.states) for layer in view.layers) - 3
+
+
+def test_states_that_hold_in_an_unknown_layer_are_unfolded(rig: WorkbenchRig) -> None:
+    image = with_hud()
+    image[330:410, 790:1130, :3] = (20, 20, 110)  # the login banner under the HUD: two states
+    rig.see_game()
+    rig.push(pixels=image)
+    client_layer = LiveMonitor(rig.workbench).view().layers[1]
+    assert client_layer.state is None
+    assert [s.name for s in client_layer.states if s.expanded] == ["login", "in_game"]
+
+
+def test_the_margin_is_scaled_by_absent_and_present() -> None:
+    # NAME_PLATE: absent 0.12, threshold 0.5, present 0.83
+    assert margin(NAME_PLATE, 0.5).percent == 0
+    assert margin(NAME_PLATE, 0.83).percent == 100
+    assert margin(NAME_PLATE, 1.0).percent == 100
+    assert margin(NAME_PLATE, 0.12).percent == -100
+    assert margin(NAME_PLATE, 0.31).percent == -50
+    close = margin(NAME_PLATE, 0.52)
+    assert (close.held, close.near) == (True, True)
+    assert not margin(NAME_PLATE, 0.8).near
+
+
+def test_only_mark_buttons_have_the_mark_class(rig: WorkbenchRig, client: TestClient) -> None:
+    # live.js takes a click on anything of class `mark` as "mark this frame".
+    rig.see_game()
+    rig.push(pixels=with_hud())
+    fragment = client.get("/live/state").text
+    marked = re.findall(r'<(\w+)[^>]*class="mark[ "][^>]*>', fragment)
+    assert marked
+    assert set(marked) == {"button"}
+    assert 'class="zero"' in fragment
+
+
+def test_feature_values_come_from_numbers_only() -> None:
+    both = (NAME_PLATE, TARGET_PLATE)
+    assert feature_values((NAME_PLATE,), 0.4) == {"hud_name_plate": 0.4}
+    assert feature_values(both, {"hud_name_plate": 0.4, "target_name_plate": 0}) == {
+        "hud_name_plate": 0.4,
+        "target_name_plate": 0.0,
+    }
+    assert feature_values(both, {"client_size": [1280, 720], "calibrated": False}) == {}
+    assert feature_values((), {"shown": True}) == {}
 
 
 # --- values -------------------------------------------------------------------------------------

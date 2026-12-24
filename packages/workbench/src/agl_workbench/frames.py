@@ -140,17 +140,20 @@ class RunFrames:
         return [c for _, c in sorted(self.clips.items()) if c.position(frame_id) is not None]
 
 
-def scan_run(frames_root: Path, run_id: str) -> RunFrames:
-    """The saved frames of `run_id` under `frames_root`. Raises `ValueError` for a bad id."""
+def scan_run(frames_root: Path, run_id: str, flags_root: Path | None = None) -> RunFrames:
+    """The saved frames of `run_id` under `frames_root` and, if given, the frames the user marked
+    as misjudged under `flags_root` (Issue #79). Raises `ValueError` for a bad id."""
     run_dir = frames_root / check_id(run_id)
-    if not run_dir.is_dir():
+    roots = [root for root in (flags_root, frames_root) if root and (root / run_id).is_dir()]
+    if not roots:
         return RunFrames(run_id, exists=False)
     found: dict[int, SavedFrame] = {}
-    for path in run_dir.iterdir():
-        if (name := _PNG_NAME.fullmatch(path.name)) is not None and path.is_file():
-            frame_id = int(name.group(1))
-            if path == frame_path(frames_root, run_id, frame_id):
-                found[frame_id] = SavedFrame(frame_id, path, "png")
+    for root in roots:
+        for path in (root / run_id).iterdir():
+            if (name := _PNG_NAME.fullmatch(path.name)) is not None and path.is_file():
+                frame_id = int(name.group(1))
+                if path == frame_path(root, run_id, frame_id):
+                    found[frame_id] = SavedFrame(frame_id, path, "png")
     clips: dict[str, Clip] = {}
     problems: list[str] = []
     clips_dir = run_dir / "clips"

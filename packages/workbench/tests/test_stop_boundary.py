@@ -47,6 +47,9 @@ ROUTES = {
     ("/live", "GET"),  # the live page (Issue #67): read only
     ("/live/state", "GET"),
     ("/live/thumb.jpg", "GET"),
+    ("/live/flag/open", "POST"),
+    ("/live/flag/cancel", "POST"),
+    ("/live/flag", "POST"),
     ("/decisions", "GET"),  # the decisions page (Issue #78): read only
     ("/decisions/rows", "GET"),
     ("/frames/{run_id}/{frame_id}", "GET"),  # the frame page (Issue #78): read only
