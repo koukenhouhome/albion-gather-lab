@@ -9,7 +9,7 @@ reads the labels (docs/datasets/node_done.md), runs the state tree and the detec
 frame (cached in <data root>/cache/node_done/), feeds each episode to a fresh tracker and prints
 one line per episode, then the summary.
 
-The default dataset is the holdout set `node_done_holdout_v1`. A holdout set is evaluated with
+The default dataset is the holdout set `node_done_holdout_v2`. A holdout set is evaluated with
 the tracker's own defaults: the overrides are refused for it, so it cannot be used to tune them.
 
 Exit codes: 0 when the results meet criterion 3 (at least 20 nodes used up from 2 sessions,
@@ -52,7 +52,7 @@ from agl_contracts.assets import (
     verify_manifest,
 )
 
-DEFAULT_DATASET: Final = "node_done_holdout_v1"
+DEFAULT_DATASET: Final = "node_done_holdout_v2"
 MODEL_ID: Final = "tin_ore_v2"
 CONFIG_DIR_ENV: Final = "YOLO_CONFIG_DIR"
 
