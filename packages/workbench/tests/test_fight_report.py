@@ -1,7 +1,7 @@
 """The table of what the counterattack rules would have done next to what the player did, and the
 rules on recorded fights (Issue #139, criterion 3).
 
-`data/fights/*.csv` hold what the fast look and the skill bar read, look by look, in five recorded
+`data/fights/*.csv` hold what the fast look and the skill bar read, look by look, in six recorded
 fights; the pictures stay in `AGL_DATA_ROOT`. `file` is the picture's number in the recording, `ms`
 the time since the first row; an empty cell was not there, `?` could not be read. Every target
 counts as confirmed and the map as allowed: that is what the replay assumes.
@@ -138,6 +138,13 @@ FIGHTS = {
         (691, FightRule.FIGHT_START),
         (812, FightRule.FIGHT_TOO_LONG),
         (845, FightRule.FIGHT_OVER),
+    ],
+    # An arsonist, a groundhog in the target frame in between, and the connection drops: the HUD
+    # goes dark behind "Reconnecting...".
+    "i60-s14-04-disconnect": [
+        (885, FightRule.FIGHT_START),
+        (905, FightRule.FIGHT_START),
+        (952, FightRule.FIGHT_UNREADABLE),
     ],
 }
 
