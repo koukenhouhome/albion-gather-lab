@@ -18,8 +18,9 @@ same way: its lease is given back, which releases everything held; the emergency
 touched. The agent's decision records, `hand_back` when input is lost included, are the task's
 own business (Issue #89).
 
-Entry points (the web page, the MCP tools `start_agent` and `stop_agent`) come with the real task
-in Issue #89; this module is the host they call.
+Entry points (the web page, the MCP tools `start_agent` and `stop_agent`) and the real task
+(`agl_workbench.agent_task`) came with Issue #89; this module is the host they call. The
+workbench's guard watches the running task's lease (`lease`) as it watches Claude's.
 """
 
 import contextlib
@@ -88,6 +89,12 @@ class AgentPort:
     @property
     def stopping(self) -> bool:
         return self._stop.is_set()
+
+    @property
+    def lease(self) -> Lease | None:
+        """The agent's lease as last taken, held or not; the workbench's guard watches it."""
+        with self._lock:
+            return self._lease
 
     def take_input(self, duration_s: float | None = None) -> None:
         """Take the input lease for the agent. Raises `LeaseDeniedError` saying why not (Claude
@@ -215,6 +222,14 @@ class AgentHost:
         """The running task, or how the last one ended; None before the first."""
         with self._lock:
             return self._run
+
+    def lease(self) -> Lease | None:
+        """The running task's lease, held or not; None when no task runs."""
+        with self._lock:
+            port, thread = self._port, self._thread
+        if port is None or thread is None or not thread.is_alive():
+            return None
+        return port.lease
 
     def start(self, task: AgentTask) -> AgentRun:
         """Start `task` on a thread of its own; raises `AgentBusyError` while one runs."""

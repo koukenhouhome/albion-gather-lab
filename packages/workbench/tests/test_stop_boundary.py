@@ -34,6 +34,9 @@ TOOL_CALLS: dict[str, dict[str, Any]] = {
     # Recording only captures (Issue #68); started and stopped again here.
     "start_recording": {"target": "in_game", "session": "s1"},
     "stop_recording": {},
+    # The rule agent (Issue #89): its own lease is refused while the stop is on, so it ends.
+    "start_agent": {},
+    "stop_agent": {},
 }
 REFUSED_WHILE_STOPPED = {"acquire_input"}
 """Tools that answer with an error while the stop is on; the others answer normally."""
@@ -52,6 +55,8 @@ ROUTES = {
     ("/emergency-stop", "POST"),
     ("/recording/start", "POST"),  # Issue #68: needs the page token and our Origin
     ("/recording/stop", "POST"),
+    ("/agent/start", "POST"),  # Issue #89: needs the page token and our Origin
+    ("/agent/stop", "POST"),
     ("/mcp", "*"),
     ("/control/clear-stop", "*"),  # Issue #101: token only, no browser; test_clear_stop.py
     ("/static", "*"),

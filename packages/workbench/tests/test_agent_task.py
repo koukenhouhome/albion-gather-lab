@@ -1,0 +1,297 @@
+"""The rule agent hosted by the workbench (Issue #89, criteria 1-3).
+
+The agent runs on its real thread against the rig's fakes: frames are painted in-game pictures,
+the node detector is `FakeNodeDetector`, and `FakeInput` records what would be sent. The test
+thread plays the user (stop key, mouse, target plate) and Claude.
+"""
+
+import datetime
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from agl_agent.nodes import RawDetection
+from agl_agent.policy import Rule
+from agl_contracts import (
+    Actor,
+    AuditKind,
+    AuditOutcome,
+    DecisionKind,
+    DecisionRecord,
+    InputAudit,
+    Issuer,
+    MouseClick,
+)
+from agl_io.capture import Pixels
+from agl_io.input import AuditLog, LeaseDeniedError, Reason
+from agl_io.testing import GEOMETRY
+from agl_workbench.agent_host import AgentOutcome
+from agl_workbench.agent_task import RuleAgentTask
+from agl_workbench.decisions import DecisionLog
+from agl_workbench.evidence import clip_dir
+from agl_workbench.reconcile import reconcile
+from agl_workbench.service import AgentUnavailableError, Workbench
+from agl_workbench.testing import BASE_URL, WorkbenchRig, call_mcp
+
+WAIT_S = 5.0
+BEIGE = (170, 205, 230)
+GROUND = (60, 110, 170)
+NODE = RawDetection(class_id=0, confidence=0.9, x1=1177, y1=373, x2=1223, y2=427)
+"""A live tin node centred at client (1200, 400)."""
+
+
+def in_game(target: bool = False) -> Pixels:
+    """An in-game frame (the name plate); with `target` the target plate next to it."""
+    image = np.zeros((GEOMETRY.height, GEOMETRY.width, 4), dtype=np.uint8)
+    image[..., :3] = GROUND
+    image[..., 3] = 255
+    image[20:40, 90:190, :3] = BEIGE
+    if target:
+        image[20:40, 335:445, :3] = BEIGE
+    return image
+
+
+@pytest.fixture
+def ready(rig: WorkbenchRig) -> Iterator[WorkbenchRig]:
+    """In game with a tin node in view, the stop cleared by the user's key, quiet enough.
+
+    Ask for `client` first where the service is needed: its lifespan starts the workbench."""
+    own = rig.monitor.listener is None
+    if own:
+        rig.workbench.start()
+    rig.see_game()
+    rig.monitor.press_hotkey()
+    rig.clock.advance(3)
+    rig.push(pixels=in_game())
+    rig.detector.detections = [NODE]
+    yield rig
+    if own:
+        rig.workbench.close()
+
+
+def until(condition: Callable[[], bool], what: str) -> None:
+    deadline = time.monotonic() + WAIT_S
+    while not condition():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.01)
+
+
+def agent_actions(rig: WorkbenchRig) -> list[InputAudit]:
+    return [
+        r
+        for r in rig.audit.records
+        if r.kind is AuditKind.ACTION and r.intent is not None and r.intent.issuer is Issuer.AGENT
+    ]
+
+
+def agent_decisions(rig: WorkbenchRig) -> list[DecisionRecord]:
+    return [r for r in rig.decisions.records if r.decider is Issuer.AGENT]
+
+
+def clicked(rig: WorkbenchRig) -> None:
+    until(lambda: bool(agent_actions(rig)), "the agent never clicked")
+
+
+def start_slow(rig: WorkbenchRig) -> None:
+    """Start the agent with a long tick: after its click it waits, so only the guard or the user
+    can end it, not its own rules."""
+    rig.workbench.agent.start(RuleAgentTask(rig.workbench, lambda: rig.detector, tick_s=WAIT_S))
+    clicked(rig)
+
+
+# --- criterion 1 and 3: started, clicks as `agent`, each click recorded first ------------------
+
+
+def test_the_agent_clicks_the_node_with_a_record_per_input(
+    ready: WorkbenchRig, tmp_path: Path
+) -> None:
+    status = ready.workbench.start_agent()
+    assert status.running
+    clicked(ready)
+    stopped = ready.workbench.stop_agent(Actor.USER, "test")
+
+    assert (stopped.outcome, stopped.running) == ("stopped", False)
+    assert ready.controller.status().lease_holder is None  # stopping gives the lease back
+    (action,) = agent_actions(ready)
+    assert action.outcome is AuditOutcome.EXECUTED
+    assert action.actor is Actor.AGENT
+    assert action.intent is not None
+    assert action.intent.action == MouseClick.model_validate(
+        {"action_type": "mouse_click", "at": {"x": 1200, "y": 400}}
+    )
+    (record,) = [r for r in agent_decisions(ready) if r.kind is DecisionKind.INPUT]
+    assert record.intent_id == action.intent.intent_id
+    assert record.reason.startswith(Rule.CLICK_NEAREST_NODE)
+    assert record.snapshot.frame == action.intent.based_on
+    # reconcile matches the agent's input with its record (criterion 3)
+    audit, decisions = AuditLog(tmp_path / "audit"), DecisionLog(tmp_path / "decisions")
+    for line in ready.audit.records:
+        audit.append(line)
+    for decision in ready.decisions.records:
+        decisions.append(decision)
+    today = datetime.date.today()
+    result = reconcile(tmp_path, today, today, decider=Issuer.AGENT)
+    assert result.clean
+    assert result.matched == 1
+
+
+def test_without_a_record_nothing_is_sent(ready: WorkbenchRig) -> None:
+    ready.decisions.fail = True  # a full disk: the click's record cannot be written
+    ready.workbench.start_agent()
+    run = ready.workbench.agent.join(WAIT_S)
+    assert run is not None
+    assert run.outcome is AgentOutcome.CRASHED
+    assert agent_actions(ready) == []
+    assert ready.controller.status().lease_holder is None
+
+
+# --- criterion 2: the guard, the stop and human input end the agent alike ---------------------
+
+
+def test_a_target_plate_takes_the_lease_from_the_agent(ready: WorkbenchRig) -> None:
+    start_slow(ready)
+    ready.push(pixels=in_game(target=True))
+
+    assert ready.workbench.guard_once() is Reason.ENGAGED
+
+    run = ready.workbench.agent.join(WAIT_S)
+    assert run is not None
+    assert (run.outcome, run.reason) == (AgentOutcome.LOST_INPUT, Reason.ENGAGED.value)
+    hand_back = agent_decisions(ready)[-1]
+    assert hand_back.kind is DecisionKind.HAND_BACK
+    assert hand_back.reason.startswith("lost_input: the lease was taken away (engaged")
+    assert len(agent_actions(ready)) == 1  # nothing after the target plate
+
+
+def test_the_guard_refuses_a_lease_taken_under_a_target_plate(ready: WorkbenchRig) -> None:
+    ready.push(pixels=in_game(target=True))
+    ready.workbench.start_agent()
+    run = ready.workbench.agent.join(WAIT_S)
+    assert run is not None
+    assert (run.outcome, run.reason) == (AgentOutcome.LOST_INPUT, Reason.ENGAGED.value)
+    assert agent_actions(ready) == []
+
+
+def test_the_stop_key_ends_the_agent_and_is_recorded(ready: WorkbenchRig) -> None:
+    start_slow(ready)
+    ready.monitor.press_hotkey()
+    run = ready.workbench.agent.join(WAIT_S)
+    assert run is not None
+    assert run.outcome is AgentOutcome.LOST_INPUT
+    assert ready.controller.status().emergency_stopped
+    assert agent_decisions(ready)[-1].reason.startswith("lost_input:")
+
+
+def test_human_input_ends_the_agent(ready: WorkbenchRig) -> None:
+    start_slow(ready)
+    ready.monitor.human()
+    ready.controller.poll()
+    run = ready.workbench.agent.join(WAIT_S)
+    assert run is not None
+    assert (run.outcome, run.reason) == (AgentOutcome.LOST_INPUT, Reason.HUMAN_INPUT.value)
+    assert agent_decisions(ready)[-1].kind is DecisionKind.HAND_BACK
+
+
+def test_claude_cannot_take_input_while_the_agent_runs(ready: WorkbenchRig) -> None:
+    start_slow(ready)
+    with pytest.raises(LeaseDeniedError) as denied:
+        ready.workbench.acquire_input()
+    assert denied.value.reason is Reason.LEASE_HELD
+    ready.workbench.stop_agent(Actor.CLAUDE)
+
+
+# --- the agent's own hand-back and its evidence -------------------------------------------------
+
+
+def test_no_nodes_in_view_hands_back_and_finishes(ready: WorkbenchRig) -> None:
+    ready.detector.detections = []
+    ready.workbench.start_agent()
+    # The fake clock only moves when the test moves it: 3 s and 3 new frames confirm "none".
+    until(lambda: bool(agent_decisions(ready)), "no wait recorded")
+    for _ in range(4):
+        ready.clock.advance(1)
+        ready.push(pixels=in_game())
+        time.sleep(0.05)
+    run = ready.workbench.agent.join(WAIT_S)
+    assert run is not None
+    assert run.outcome is AgentOutcome.FINISHED
+    kinds = [(r.kind, r.reason.split(":")[0]) for r in agent_decisions(ready)]
+    assert kinds[0] == (DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)
+    assert kinds[-1] == (DecisionKind.HAND_BACK, Rule.NO_NODES_IN_VIEW)
+    assert ready.controller.status().lease_holder is None
+
+
+def test_a_node_done_is_recorded_at_once_and_its_clip_saved_behind(ready: WorkbenchRig) -> None:
+    ready.live = True  # frames keep coming while the clip waits for its "after" part
+    view = ready.workbench.get_state()
+    assert view.frame is not None
+    record = ready.workbench.agent_decision(
+        DecisionKind.NODE_DONE,
+        view.snapshot.snapshot_id,
+        "the tin node is used up",
+        "node_done: test",
+        frames=(view.frame.meta.frame_id,),
+        cited=[view.frame],
+    )
+    assert ready.decisions.records[-1] == record
+    assert record.decider is Issuer.AGENT
+    ready.workbench.wait_for_evidence()
+    clip = clip_dir(ready.config.frames_dir, ready.workbench.run_id, record.decision_id)
+    assert (clip / "clip.json").is_file()
+    assert ready.workbench.agent_status().evidence_problem is None
+
+
+# --- entry points: MCP and the page -------------------------------------------------------------
+
+
+def test_the_mcp_tools_start_and_stop_the_agent(client: TestClient, ready: WorkbenchRig) -> None:
+    started = call_mcp(client, "tools/call", {"name": "start_agent", "arguments": {}})
+    assert not started.get("isError"), started
+    assert started["structuredContent"]["running"]
+    clicked(ready)
+    again = call_mcp(client, "tools/call", {"name": "start_agent", "arguments": {}})
+    assert again.get("isError")  # one at a time
+    stopped = call_mcp(client, "tools/call", {"name": "stop_agent", "arguments": {}})
+    assert stopped["structuredContent"]["outcome"] == "stopped"
+    status = call_mcp(client, "tools/call", {"name": "get_status", "arguments": {}})
+    assert status["structuredContent"]["agent"]["nodes_done"] == 0
+
+
+def test_without_a_detector_the_agent_cannot_start(rig: WorkbenchRig) -> None:
+    workbench = Workbench(
+        rig.eyes,
+        rig.controller,
+        rig.config.screenshot_dir,
+        rig.decisions,
+        frames_dir=rig.config.frames_dir,
+        recordings_dir=rig.config.recordings_dir,
+        background=False,
+        no_detector="no detect group",
+    )
+    with pytest.raises(AgentUnavailableError, match="no detect group"):
+        workbench.start_agent()
+    assert workbench.agent_status().available is False
+
+
+def test_the_page_starts_the_agent_only_with_its_token(
+    client: TestClient, ready: WorkbenchRig
+) -> None:
+    page = client
+    if True:
+        token = page.get("/").text.split('"X-AGL-CSRF": "')[1].split('"')[0]
+        refused = page.post("/agent/start", headers={"origin": BASE_URL})
+        assert refused.status_code == 403
+        assert ready.workbench.agent.status() is None
+        started = page.post(
+            "/agent/start", headers={"origin": BASE_URL, "x-agl-csrf": token, "hx-request": "true"}
+        )
+        assert started.status_code == 200, started.text
+        clicked(ready)
+        stopped = page.post("/agent/stop", headers={"origin": BASE_URL})
+        assert stopped.status_code == 200
+        assert "已停止" in stopped.text
+        assert "规则 agent" in page.get("/").text

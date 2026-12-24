@@ -162,10 +162,36 @@ class RecordingStatus(_Status):
     """The most recent finished recording of this run, so its stop reason stays visible."""
 
 
+class AgentStatus(_Status):
+    """The rule agent hosted by the workbench (Issue #89, ADR 0013)."""
+
+    available: bool
+    """Whether it can start: the workbench loaded with a node detector."""
+    unavailable_reason: str | None
+    task: str | None
+    """The task's name, running or last; None before the first run."""
+    outcome: str | None
+    """`running`, or how the last run ended: `finished`, `stopped`, `lost_input`, `denied`,
+    `crashed`."""
+    reason: str | None
+    """For `lost_input` and `denied`: why, e.g. `engaged`, `human_input`, `emergency_stop`."""
+    detail: str
+    running: bool
+    elapsed_s: float | None
+    """How long the run has lasted, or lasted."""
+    mode: str | None
+    """The state machine's mode: `seek`, `approach`, `detour`, `gather`, `wait`, `finished`."""
+    nodes_done: int
+    """Nodes the agent judged used up in this run."""
+    evidence_problem: str | None
+    """The last failure to save the frames or clip of an agent decision; the record stays."""
+
+
 class WorkbenchStatus(_Status):
     game: GameStatus
     capture: CaptureStatus
     input: InputStatus
+    agent: AgentStatus
     recording: RecordingStatus
     storage: StorageStatus
     service: ServiceStatus

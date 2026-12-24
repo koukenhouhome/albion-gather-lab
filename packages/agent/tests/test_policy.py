@@ -1,0 +1,672 @@
+"""The rule agent's state machine, motion and loop (Issue #89, criteria 4-9).
+
+Every transition of `GatherMachine` is driven here with hand-made snapshots, node observations and
+picture shifts (criterion 5). The machine runs on the snapshots' clock, so time is whatever the
+test says. The real recordings are in `test_policy_real.py` and `test_watchdog_real.py`.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+import pytest
+
+from agl_agent.nodes import RawDetection
+from agl_agent.nodes.testing import FakeNodeDetector
+from agl_agent.policy import (
+    Blacklist,
+    Click,
+    GatherAgent,
+    GatherMachine,
+    GatherParams,
+    Look,
+    Mode,
+    Note,
+    Odometer,
+    PanEstimator,
+    Rule,
+    Shift,
+    Sight,
+    Step,
+    WorldPoint,
+)
+from agl_agent.policy.machine import clickable
+from agl_agent.state import (
+    CHANNELING,
+    CHARACTER_SELECT,
+    CLIENT_LAYER,
+    ENGAGED,
+    GAME_LAYER,
+    GATHERING,
+    IN_GAME,
+    LOADING,
+    LOGIN,
+    OCCLUDED,
+    OPERABLE,
+    VISIBLE,
+    WINDOW_LAYER,
+)
+from agl_contracts import (
+    ClientBox,
+    ClientPoint,
+    DecisionKind,
+    DetectedNode,
+    FrameRef,
+    LayerResult,
+    NodeObservations,
+    SessionClock,
+    StateSnapshot,
+    Timestamp,
+)
+from agl_io.capture import Frame
+from agl_io.testing import GEOMETRY, make_frame
+
+LIVE = "ore_t3_tin_available"
+STUMP = "ore_t3_tin_after"
+T0 = 1_000_000_000_000
+STILL = Shift(0.0, 0.0)
+
+type Box = tuple[str, float, float, float]
+"""(label, centre x, centre y, confidence)."""
+
+
+def layer(name: str, state: str | None) -> LayerResult:
+    if state is None:
+        return LayerResult(layer=name, matched=(), state=None, confidence=None)
+    return LayerResult(layer=name, matched=(state,), state=state, confidence=0.99)
+
+
+def path(client: str | None = IN_GAME, game: str | None = OPERABLE) -> tuple[LayerResult, ...]:
+    """window visible > client > game; the path stops at the first unknown layer."""
+    layers = [layer(WINDOW_LAYER, VISIBLE), layer(CLIENT_LAYER, client)]
+    if client == IN_GAME:
+        layers.append(layer(GAME_LAYER, game))
+    return tuple(layers)
+
+
+def live(x: float, y: float, confidence: float = 0.9) -> Box:
+    return (LIVE, x, y, confidence)
+
+
+def observations(frame_id: int, t_ns: int, boxes: Sequence[Box]) -> NodeObservations:
+    nodes = [
+        DetectedNode(
+            label=label,
+            box=ClientBox(x1=x - 23, y1=y - 27, x2=x + 23, y2=y + 27),
+            confidence=confidence,
+        )
+        for label, x, y, confidence in sorted(boxes, key=lambda b: -b[3])
+    ]
+    return NodeObservations(
+        ts=Timestamp(monotonic_ns=t_ns, session_ns=t_ns - T0),
+        frame=FrameRef(frame_id=frame_id),
+        width=1920,
+        height=1080,
+        model="fake",
+        model_version="1",
+        min_confidence=0.25,
+        inference_ms=1.0,
+        nodes=tuple(nodes),
+    )
+
+
+@dataclass
+class Driver:
+    """Feeds the machine one frame at a time, `dt` seconds apart."""
+
+    params: GatherParams = field(default_factory=GatherParams)
+    t: float = 0.0
+    frame_id: int = 0
+    machine: GatherMachine = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.machine = GatherMachine(Timestamp(monotonic_ns=T0, session_ns=0), self.params)
+
+    def see(
+        self,
+        boxes: Sequence[Box] = (),
+        *,
+        game: str | None = OPERABLE,
+        client: str | None = IN_GAME,
+        shift: Shift | None = STILL,
+        dt: float = 0.25,
+    ) -> Step:
+        self.t += dt
+        self.frame_id += 1
+        ns = T0 + round(self.t * 1e9)
+        snapshot = StateSnapshot(
+            snapshot_id=f"r/{self.frame_id}",
+            run_id="r",
+            ts=Timestamp(monotonic_ns=ns, session_ns=ns - T0),
+            tree_version=8,
+            frame=FrameRef(frame_id=self.frame_id),
+            path=path(client, game),
+            elements=(),
+        )
+        nodes = observations(self.frame_id, ns, boxes)
+        return self.machine.step(Sight(snapshot, nodes, new_frame=True, shift=shift))
+
+    def run(
+        self,
+        seconds: float,
+        boxes: Sequence[Box] = (),
+        *,
+        game: str | None = OPERABLE,
+        client: str | None = IN_GAME,
+        shift: Shift | None = STILL,
+    ) -> list[Step]:
+        """See the same thing every 0.25 s for `seconds`; return the steps with decisions."""
+        steps: list[Step] = []
+        for _ in range(round(seconds / 0.25)):
+            step = self.see(boxes, game=game, client=client, shift=shift)
+            if step.decisions:
+                steps.append(step)
+        return steps
+
+
+def only(step: Step) -> Click | Note:
+    (decision,) = step.decisions
+    return decision
+
+
+def click(step: Step) -> Click:
+    decision = only(step)
+    assert isinstance(decision, Click), decision
+    return decision
+
+
+def note(step: Step, kind: DecisionKind, rule: Rule) -> Note:
+    decision = step.decisions[-1]
+    assert isinstance(decision, Note), decision
+    assert decision.kind is kind
+    assert decision.reason.startswith(f"{rule}: "), decision.reason
+    return decision
+
+
+# --- seek (criteria 4) -----------------------------------------------------------------------
+
+
+def test_seek_clicks_the_nearest_clickable_live_node() -> None:
+    d = Driver()
+    step = d.see(
+        [
+            live(1300, 470),  # 340 px away
+            live(900, 300),  # 180 px away: the one
+            (STUMP, 980, 480, 0.95),  # used up
+            live(1000, 470, 0.3),  # below the confidence floor
+            live(960, 1000),  # behind the skill bar
+        ]
+    )
+    chosen = click(step)
+    assert chosen.at == ClientPoint(x=900, y=300)
+    assert chosen.reason.startswith(f"{Rule.CLICK_NEAREST_NODE}: ")
+    assert "of 2 clickable live nodes" in chosen.reason
+    assert d.machine.mode is Mode.APPROACH
+
+
+def test_no_node_in_view_is_confirmed_then_handed_back() -> None:
+    d = Driver()
+    note(d.see(), DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)  # at 0.25 s
+    assert d.run(2.75) == []  # up to 3.0 s: 2.75 s without a node
+    step = d.see()  # 3.25 s: 3 s and 13 frames
+    assert step.finish
+    note(step, DecisionKind.HAND_BACK, Rule.NO_NODES_IN_VIEW)
+    assert d.machine.mode is Mode.FINISHED
+    assert d.see([live(1200, 400)]) == Step()  # finished: nothing more
+
+
+def test_the_confirmation_needs_frames_as_well_as_time() -> None:
+    d = Driver(GatherParams(no_nodes_frames=20))
+    note(d.see(), DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)
+    assert d.run(3.75) == []  # 3.75 s but 16 frames
+    assert d.run(1.0)[-1].finish
+
+
+def test_a_node_showing_up_while_confirming_is_clicked() -> None:
+    d = Driver()
+    d.see()
+    d.run(1.0)
+    assert click(d.see([live(1200, 400)])).at == ClientPoint(x=1200, y=400)
+
+
+# --- approach, gather, node done (criterion 5) ---------------------------------------------
+
+
+def walk_and_gather(d: Driver) -> None:
+    click(d.see([live(1200, 400)]))
+    d.run(1.0, [live(1100, 430)], shift=Shift(-25, 8))  # walking
+    note(d.see([live(1040, 450)], game=GATHERING), DecisionKind.WAIT, Rule.WAIT_GATHERING)
+    assert d.machine.mode is Mode.GATHER
+    assert d.run(3.0, [live(1040, 450)], game=GATHERING) == []
+
+
+def test_gathering_until_the_node_is_used_up() -> None:
+    d = Driver()
+    walk_and_gather(d)
+    steps = d.run(1.0, [(STUMP, 1040, 450, 0.8)])
+    done = note(steps[0], DecisionKind.NODE_DONE, Rule.NODE_DONE)
+    note(steps[1], DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)  # then nothing left in view
+    assert len(done.frames) == 3
+    assert d.machine.nodes_done == 1
+    assert d.machine.mode is Mode.SEEK
+    assert click(d.see([live(700, 300)])).at == ClientPoint(x=700, y=300)  # a next one
+
+
+def test_a_round_that_ends_on_a_live_node_clicks_it_again() -> None:
+    d = Driver()
+    walk_and_gather(d)
+    # The cast bar goes away, the node is still live (confirmed at 0.75 s): first the game may
+    # go on by itself...
+    assert d.run(1.5, [live(1040, 450)]) == []
+    # ...then, 1 s after the round ended, the agent clicks it again.
+    (step,) = d.run(0.5, [live(1040, 450)])
+    assert click(step).reason.startswith(Rule.CLICK_NEAREST_NODE)
+    assert d.machine.nodes_done == 0
+
+
+def test_a_round_that_goes_on_by_itself_is_not_clicked() -> None:
+    d = Driver()
+    walk_and_gather(d)
+    assert d.run(0.75, [live(1040, 450)]) == []
+    assert d.run(3.0, [live(1040, 450)], game=GATHERING) == []
+    assert d.machine.mode is Mode.GATHER
+
+
+def test_one_node_taking_too_long_hands_back() -> None:
+    d = Driver(GatherParams(gather_timeout_s=10))
+    walk_and_gather(d)
+    (step,) = d.run(8.0, [live(1040, 450)], game=GATHERING)
+    note(step, DecisionKind.HAND_BACK, Rule.GATHER_TOO_LONG)
+
+
+def test_gathering_that_never_starts_gives_up() -> None:
+    d = Driver()
+    click(d.see([live(1800, 200)]))
+    # Walking all the while (no "stuck"), but the cast bar never comes: 15 s after the click.
+    steps = d.run(16.0, [live(1800, 200)], shift=Shift(-3, 0))
+    note(steps[0], DecisionKind.GIVE_UP, Rule.GATHER_NEVER_STARTED)
+
+
+def test_gathering_already_under_way_is_followed_not_clicked() -> None:
+    # #89 review: after a wait (or when the game goes on by itself) the cast bar is up in SEEK.
+    d = Driver()
+    note(d.see([live(1040, 450)], game=GATHERING), DecisionKind.WAIT, Rule.WAIT_GATHERING)
+    assert d.machine.mode is Mode.GATHER
+    assert d.run(2.0, [live(1040, 450)], game=GATHERING) == []
+    steps = d.run(1.0, [(STUMP, 1040, 450, 0.8)])
+    note(steps[0], DecisionKind.NODE_DONE, Rule.NODE_DONE)
+
+
+def test_a_reconnect_mid_gather_does_not_click_into_the_cast() -> None:
+    d = Driver()
+    walk_and_gather(d)
+    note(d.see(client=None, game=None), DecisionKind.WAIT, Rule.WAIT_TRANSITION)
+    step = d.see([live(1040, 450)], game=GATHERING)
+    assert not any(isinstance(x, Click) for x in step.decisions)
+    assert d.machine.mode is Mode.GATHER
+
+
+def test_clicks_refused_again_and_again_hand_back() -> None:
+    d = Driver(GatherParams(max_refused_clicks=3))
+    for _ in range(3):
+        click(d.see([live(1200, 400)]))
+        d.machine.click_failed()
+    step = d.see([live(1200, 400)])
+    assert step.finish
+    note(step, DecisionKind.HAND_BACK, Rule.INPUT_REFUSED)
+
+
+def test_a_click_that_goes_out_resets_the_refusals() -> None:
+    d = Driver(GatherParams(max_refused_clicks=2))
+    click(d.see([live(1200, 400)]))
+    d.machine.click_failed()
+    click(d.see([live(1200, 400)]))
+    d.machine.click_sent()
+    d.machine.click_failed()
+    assert click(d.see([live(1200, 400)])).reason.startswith(Rule.CLICK_NEAREST_NODE)
+
+
+def test_a_refused_click_is_forgotten() -> None:
+    d = Driver()
+    click(d.see([live(1200, 400)]))
+    d.machine.click_failed()
+    assert d.machine.mode is Mode.SEEK
+    assert click(d.see([live(1200, 400)])).at == ClientPoint(x=1200, y=400)
+
+
+# --- stuck, detours, giving up, the blacklist (criteria 6-8) -------------------------------
+
+
+def test_stuck_means_no_walking_for_the_stuck_time() -> None:
+    d = Driver()
+    click(d.see([live(1300, 470)]))
+    assert d.run(1.25, [live(1300, 470)]) == []
+    step = d.see([live(1300, 470)])  # 1.5 s without walking
+    detour = click(step)
+    assert detour.reason.startswith(f"{Rule.DETOUR_LEFT}: stuck (no walking for 1.5 s")
+    # The target is straight right; the left of the way is up: the middle, 150 px off.
+    assert detour.at == ClientPoint(x=1130, y=320)
+    assert d.machine.mode is Mode.DETOUR
+
+
+def test_walking_is_not_stuck_and_an_unknown_shift_counts_as_walking() -> None:
+    d = Driver()
+    click(d.see([live(1800, 470)]))
+    assert d.run(3.0, [live(1800, 470)], shift=Shift(-5, 0)) == []
+    assert d.run(3.0, [live(1800, 470)], shift=None) == []
+
+
+def test_a_target_within_reach_gets_longer_before_it_is_stuck() -> None:
+    d = Driver()
+    click(d.see([live(1060, 470)]))  # 100 px: within reach
+    assert d.run(3.75, [live(1060, 470)]) == []
+    assert click(d.see([live(1060, 470)])).reason.startswith(Rule.DETOUR_LEFT)
+
+
+def give_up_after_both_detours(d: Driver, x: float = 1300, y: float = 470) -> Step:
+    click(d.see([live(x, y)]))
+    left = d.run(1.5, [live(x, y)])
+    assert click(left[0]).reason.startswith(Rule.DETOUR_LEFT)
+    again = d.run(1.5, [live(x, y)])
+    assert click(again[0]).reason.startswith(Rule.CLICK_AFTER_DETOUR)
+    right = d.run(1.5, [live(x, y)])
+    assert click(right[0]).reason.startswith(Rule.DETOUR_RIGHT)
+    again = d.run(1.5, [live(x, y)])
+    assert click(again[0]).reason.startswith(Rule.CLICK_AFTER_DETOUR)
+    (gave_up,) = d.run(1.5, [live(x, y)])
+    return gave_up
+
+
+def test_both_detours_failing_gives_the_node_up_and_blacklists_it() -> None:
+    d = Driver()
+    step = give_up_after_both_detours(d)
+    given_up = note(step, DecisionKind.GIVE_UP, Rule.DETOUR_FAILED)
+    assert "world (340, 0)" in given_up.reason
+    assert given_up.frames
+    # The same node is no target any more: confirming "no nodes" instead.
+    note(d.see([live(1300, 470)]), DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)
+
+
+def test_the_detour_points_lie_on_both_sides_of_the_way() -> None:
+    d = Driver()
+    click(d.see([live(1300, 470)]))
+    left = click(d.run(1.5, [live(1300, 470)])[0])
+    d.run(1.5, [live(1300, 470)])
+    right = click(d.run(1.5, [live(1300, 470)])[0])
+    assert (left.at, right.at) == (ClientPoint(x=1130, y=320), ClientPoint(x=1130, y=620))
+
+
+def test_the_blacklist_is_by_world_position_not_screen_position() -> None:
+    d = Driver()
+    give_up_after_both_detours(d)  # the node at world (340, 0)
+    # The character walks 100 px right: the picture pans 100 px left.
+    d.see(shift=Shift(-100, 0))
+    # The given-up node now shows at client x 1200; a new node shows where it used to be.
+    step = d.see([live(1200, 470), live(1300, 470)])
+    assert click(step).at == ClientPoint(x=1300, y=470)
+
+
+def test_the_blacklist_expires() -> None:
+    d = Driver(GatherParams(blacklist_ttl_s=10))
+    give_up_after_both_detours(d)
+    now = T0 + round(d.t * 1e9)
+    place = WorldPoint(340, 0)
+    assert d.machine.blacklist.blocks(place, now + 9 * 10**9)
+    assert not d.machine.blacklist.blocks(place, now + 10 * 10**9)
+
+
+def test_too_many_give_ups_in_a_row_hand_back() -> None:
+    d = Driver(GatherParams(max_give_ups=2))
+    give_up_after_both_detours(d, 1300, 470)
+    step = give_up_after_both_detours(d, 700, 300)
+    assert step.finish
+    assert [n.kind for n in step.decisions if isinstance(n, Note)] == [
+        DecisionKind.GIVE_UP,
+        DecisionKind.HAND_BACK,
+    ]
+    note(step, DecisionKind.HAND_BACK, Rule.TOO_MANY_GIVE_UPS)
+
+
+def test_a_target_out_of_view_after_a_detour_is_given_up() -> None:
+    d = Driver()
+    click(d.see([live(1300, 470)]))
+    click(d.run(1.5, [live(1300, 470)])[0])  # detour left
+    d.see(shift=Shift(1000, 0))  # walked far left: the target is now off the right edge
+    steps = d.run(1.5)
+    note(steps[0], DecisionKind.GIVE_UP, Rule.TARGET_OFF_SCREEN)
+
+
+def test_clicking_again_snaps_to_the_detected_node() -> None:
+    d = Driver()
+    click(d.see([live(1300, 470)]))
+    click(d.run(1.5, [live(1300, 470)])[0])
+    # The estimate drifted: the node is detected 30 px from where it should be.
+    (step,) = d.run(1.5, [live(1330, 450)])
+    again = click(step)
+    assert again.at == ClientPoint(x=1330, y=450)
+    assert "matched a live node" in again.reason
+
+
+# --- whatever the mode: transitions, the watchdog, the user's states (criterion 9) -----------
+
+
+@pytest.mark.parametrize(
+    ("client", "game", "rule"),
+    [
+        (IN_GAME, ENGAGED, Rule.ENGAGED),
+        (IN_GAME, OCCLUDED, Rule.OCCLUDED),
+        (LOGIN, None, Rule.DROPPED_TO_LOGIN),
+        (CHARACTER_SELECT, None, Rule.DROPPED_TO_LOGIN),
+    ],
+)
+def test_states_that_need_the_user_hand_back_at_once(
+    client: str, game: str | None, rule: Rule
+) -> None:
+    d = Driver()
+    walk_and_gather(d)
+    step = d.see(game=game, client=client)
+    assert step.finish
+    note(step, DecisionKind.HAND_BACK, rule)
+
+
+@pytest.mark.parametrize(
+    ("client", "game"),
+    [(IN_GAME, None), (None, None), (LOADING, None)],
+    ids=["game-unknown", "client-unknown", "loading"],
+)
+def test_a_transition_is_waited_out_without_input(client: str | None, game: str | None) -> None:
+    d = Driver()
+    click(d.see([live(1200, 400)]))
+    note(d.see(client=client, game=game), DecisionKind.WAIT, Rule.WAIT_TRANSITION)
+    assert d.run(20.0, [live(1200, 400)], client=client, game=game) == []  # once only
+    # Settled again: looked at afresh (the old target is forgotten) and clicked.
+    assert click(d.see([live(1200, 400)])).reason.startswith(Rule.CLICK_NEAREST_NODE)
+
+
+def test_a_transition_longer_than_30_s_hands_back() -> None:
+    d = Driver()
+    d.see([live(1200, 400)])
+    steps = d.run(30.5, client=None, game=None)  # unknown from 0.5 s: 30 s at 30.5 s
+    assert len(steps) == 2  # the wait, then the watchdog
+    note(steps[-1], DecisionKind.HAND_BACK, Rule.TRANSITION_WATCHDOG)
+    assert steps[-1].finish
+    assert d.params.watchdog_timeout_s == 30.0  # Issue #89, decision 1
+
+
+def test_a_cast_that_is_not_gathering_is_waited_out_up_to_its_limit() -> None:
+    d = Driver(GatherParams(channeling_timeout_s=5))
+    d.see([live(1200, 400)])
+    note(d.see(game=CHANNELING), DecisionKind.WAIT, Rule.WAIT_CHANNELING)
+    assert d.run(4.5, game=CHANNELING) == []
+    (step,) = d.run(0.5, game=CHANNELING)
+    note(step, DecisionKind.HAND_BACK, Rule.CHANNELING_TOO_LONG)
+
+
+def test_no_click_while_unsettled() -> None:
+    d = Driver()
+    for client, game in ((IN_GAME, None), (None, None), (LOADING, None), (IN_GAME, CHANNELING)):
+        for step in d.run(2.0, [live(1200, 400)], client=client, game=game):
+            assert not any(isinstance(x, Click) for x in step.decisions)
+
+
+def test_bad_params_are_refused() -> None:
+    with pytest.raises(ValueError, match="positive"):
+        GatherParams(stuck_s=0)
+    with pytest.raises(ValueError, match="at least 1"):
+        GatherParams(max_give_ups=0)
+    with pytest.raises(ValueError, match="at least 1"):
+        GatherParams(max_refused_clicks=0)
+
+
+def test_the_click_area_leaves_out_the_hud_and_the_minimap() -> None:
+    assert clickable(960, 470)
+    assert not clickable(960, 50)  # name plates
+    assert not clickable(960, 1000)  # skill bar
+    assert not clickable(1700, 850)  # minimap
+
+
+# --- motion and the blacklist ----------------------------------------------------------------
+
+
+def texture(seed: int = 7) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    small = rng.integers(0, 255, size=(270, 480), dtype=np.uint8)
+    grey = np.kron(small, np.ones((4, 4), dtype=np.uint8))  # 1080 x 1920, blocky like ground
+    return np.dstack([grey, grey, grey, np.full_like(grey, 255)])
+
+
+def test_the_pan_estimator_finds_how_far_the_picture_moved() -> None:
+    pan = PanEstimator()
+    image = texture()
+    assert pan.update(image) is None  # nothing to compare with yet
+    moved = np.roll(image, shift=(-16, 24), axis=(0, 1))  # 24 px right, 16 px up
+    shift = pan.update(moved)
+    assert shift is not None
+    assert shift.dx == pytest.approx(24, abs=1.5)
+    assert shift.dy == pytest.approx(-16, abs=1.5)
+    still = pan.update(moved)
+    assert still is not None
+    assert still.length < 0.5
+
+
+def test_the_pan_estimator_needs_the_calibrated_size() -> None:
+    pan = PanEstimator()
+    small = texture()[:540, :960]
+    assert pan.update(small) is None
+    assert pan.update(small) is None
+
+
+def test_the_pan_estimator_can_be_reset() -> None:
+    pan = PanEstimator()
+    pan.update(texture())
+    pan.reset()
+    assert pan.update(texture()) is None
+
+
+def test_the_odometer_walks_against_the_picture() -> None:
+    odometer = Odometer(ClientPoint(x=960, y=470))
+    odometer.add(Shift(-30, 10))  # picture moved left and down: walked right and up
+    odometer.add(None)
+    assert odometer.position == WorldPoint(30, -10)
+    assert odometer.gaps == 1
+    place = odometer.to_world(ClientPoint(x=1000, y=500))
+    assert place == WorldPoint(70, 20)
+    assert odometer.to_client(place) == (1000, 500)
+
+
+def test_the_blacklist_blocks_near_places_until_they_expire() -> None:
+    blacklist = Blacklist(ttl_s=10, radius_px=60)
+    blacklist.add(WorldPoint(100, 100), now_ns=0)
+    assert blacklist.blocks(WorldPoint(140, 130), now_ns=0)
+    assert not blacklist.blocks(WorldPoint(200, 100), now_ns=0)
+    assert not blacklist.blocks(WorldPoint(100, 100), now_ns=10 * 10**9)
+    assert blacklist.entries(now_ns=10 * 10**9) == ()
+    with pytest.raises(ValueError, match="positive"):
+        Blacklist(ttl_s=0, radius_px=1)
+
+
+# --- the loop ---------------------------------------------------------------------------------
+
+
+class FakeIO:
+    """Looks return the next frame each time the agent waits; calls are recorded in order."""
+
+    def __init__(self, detections: Sequence[RawDetection] = ()) -> None:
+        self.now_ns = T0
+        self.frame_id = 0
+        self.calls: list[str] = []
+        self.clicks: list[ClientPoint] = []
+        self.notes: list[tuple[DecisionKind, str]] = []
+        self.accept = True
+        self._clock = SessionClock(lambda: self.now_ns)
+
+    @property
+    def clock(self) -> SessionClock:
+        return self._clock
+
+    def take_input(self) -> None:
+        self.calls.append("take_input")
+
+    def look(self) -> Look:
+        self.frame_id += 1
+        frame: Frame = make_frame(self.frame_id, self.now_ns, GEOMETRY)
+        snapshot = StateSnapshot(
+            snapshot_id=f"r/{self.frame_id}",
+            run_id="r",
+            ts=Timestamp(monotonic_ns=self.now_ns, session_ns=self.now_ns - T0),
+            tree_version=8,
+            frame=frame.meta.ref,
+            path=path(),
+            elements=(),
+        )
+        return Look(snapshot, frame)
+
+    def click(self, look: Look, at: ClientPoint, decision: str, reason: str, expect: str) -> bool:
+        self.calls.append("click")
+        self.clicks.append(at)
+        return self.accept
+
+    def record(
+        self,
+        look: Look,
+        kind: DecisionKind,
+        decision: str,
+        reason: str,
+        frames: tuple[FrameRef, ...],
+        expect: str | None,
+    ) -> None:
+        self.calls.append(f"record:{kind.value}")
+        self.notes.append((kind, reason))
+
+    def wait(self, seconds: float) -> None:
+        self.now_ns += 500_000_000  # half a second a look, whatever the tick asks
+
+
+def test_the_loop_takes_input_and_hands_back_when_nothing_is_in_view() -> None:
+    io = FakeIO()
+    agent = GatherAgent(FakeNodeDetector(), tick_s=0)
+    agent.run(io)
+    assert io.calls[0] == "take_input"
+    assert io.calls[1] == "record:wait"
+    assert io.calls[-1] == "record:hand_back"
+    assert io.notes[-1][1].startswith(Rule.NO_NODES_IN_VIEW)
+    assert agent.machine is not None
+    assert agent.machine.mode is Mode.FINISHED
+
+
+def test_the_loop_clicks_what_the_detector_finds_and_retries_a_refused_click() -> None:
+    io = FakeIO()
+    io.accept = False
+    node = RawDetection(class_id=0, confidence=0.9, x1=1177, y1=373, x2=1223, y2=427)
+    agent = GatherAgent(FakeNodeDetector(detections=[node]), tick_s=0)
+
+    def stop_after_two_clicks(look: Look, at: ClientPoint, *_: object) -> bool:
+        io.clicks.append(at)
+        if len(io.clicks) == 2:
+            raise RuntimeError("enough")
+        return False
+
+    io.click = stop_after_two_clicks  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="enough"):
+        agent.run(io)
+    assert io.clicks == [ClientPoint(x=1200, y=400)] * 2

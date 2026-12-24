@@ -15,7 +15,7 @@
 | `agent`           | `agl_agent`     | 分层画面状态树、节点检测、评测，将来的规则 agent（ADR 0012）       | `docs/modules/agent.md`、`docs/models/`、`docs/datasets/` |
 | `workbench`       | `agl_workbench` | 本机服务：状态网页、MCP 工具、决策记录、画面存盘、录像（ADR 0011） | `docs/WORKBENCH.md`                                       |
 
-- 依赖方向是 workbench → agent → io → contracts（import-linter 检查，ADR 0002）；工作台只导入 `agl_agent.state`。
+- 依赖方向是 workbench → agent → io → contracts（import-linter 检查，ADR 0002）；工作台从 agent 只导入公开接口（`agl_agent.state`、托管的规则 agent `agl_agent.policy` 和节点检测器），不导入评测工具（ADR 0012 第 9 条）。
 - 流程工具从 Wakarito 移植（ADR 0003）；Python 3.14 和 GPU 推理环境见 ADR 0009；模型和数据集放在 `AGL_DATA_ROOT`，仓库里只有清单和模型卡（ADR 0006）。
 - 实验和评测记录在 `docs/trials/`，游戏知识在 `docs/game/`。
 

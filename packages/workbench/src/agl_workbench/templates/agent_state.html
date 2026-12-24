@@ -1,0 +1,9 @@
+<!-- prettier-ignore -->
+<div id="agent-state" class="agent-state{% if status.agent.running %} agent-running{% endif %}"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <p class="{{ 'recording-now' if status.agent.running else 'note' }}">{{ agent }}</p>
+  {% if status.agent.detail %}
+  <p class="note">{{ status.agent.detail }}</p>
+  {% endif %} {% if status.agent.evidence_problem %}
+  <p class="alert-text">证据没存下：{{ status.agent.evidence_problem }}</p>
+  {% endif %}
+</div>

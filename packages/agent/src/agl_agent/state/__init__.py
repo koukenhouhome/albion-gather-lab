@@ -1,6 +1,7 @@
 """The screen-state tree: the agent's public perception interface (ADR 0012, Issue #44).
 
-The workbench imports this package (and only this one) from `agl_agent` to run the tree on its
+The workbench imports this package (besides the rule agent `agl_agent.policy` it hosts and the
+node detector it loads, #89) from `agl_agent` to run the tree on its
 own frames (ADR 0002, decision 3, revised 2026-12-18).
 """
 

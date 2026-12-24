@@ -1,6 +1,6 @@
 # agent（`agl_agent`）
 
-画面状态树、节点检测、评测，以及将来的规则 agent。依赖 `io` 和 `contracts`；工作台只导入 `agl_agent.state`。
+画面状态树、节点检测、评测，以及规则 agent。依赖 `io` 和 `contracts`；工作台只导入公开接口：`agl_agent.state`、规则 agent `agl_agent.policy` 和节点检测器，不导入评测工具（ADR 0012 第 9 条，#89 修订）。
 
 ## 分层状态树（#44、#45，ADR 0012）
 
@@ -23,7 +23,7 @@
 ## V2 锡矿检测模型
 
 - **基线评估**（#33）：`agl_agent.baseline_eval`。`uv run --group detect python -m agl_agent.baseline_eval` 在 0.01 的容差内重现旧验证集指标，固定阈值审计完全一致；加 `--dataset tin_ore_holdout_v2` 在锡矿独立测试集上评估（#64，只接受用途为 `holdout_test` 的数据集，标注规则和逐帧来源见 `docs/datasets/tin_ore_holdout_v2.md`）。两份结果都在模型卡 `docs/models/tin_ore_v2.md`。
-- **实时节点检测**（#87）：`agl_agent.nodes` 有检测器接口 `NodeDetector`、实时路径 `observe_frame`（BGRA 帧 → 节点观测，默认置信度 ≥ 0.25 两类都输出）、V2 的 Ultralytics 实现（只在 `detect` 组可用）和假检测器 `agl_agent.nodes.testing`。`uv run --group detect python -m agl_agent.nodes` 在锡矿独立测试集上对比实时路径和 `baseline_eval`，并实测单帧耗时。输出的契约见 `docs/modules/contracts.md`。工作台还没接入，接线归 #89。
+- **实时节点检测**（#87）：`agl_agent.nodes` 有检测器接口 `NodeDetector`、实时路径 `observe_frame`（BGRA 帧 → 节点观测，默认置信度 ≥ 0.25 两类都输出）、V2 的 Ultralytics 实现（只在 `detect` 组可用）和假检测器 `agl_agent.nodes.testing`。`uv run --group detect python -m agl_agent.nodes` 在锡矿独立测试集上对比实时路径和 `baseline_eval`，并实测单帧耗时。输出的契约见 `docs/modules/contracts.md`。工作台托管的规则 agent 用它（#89）。Ultralytics 只在 `agl_agent.nodes.yolo` 里导入（#89 从 `baseline_eval.runner` 挪过来，工作台因此不必导入评测工具）。
 
 ## 跨帧判定“节点采完”（#88，完成条件 3）
 
@@ -35,11 +35,31 @@
 
 `agl_agent.watchdog` 的 `TransitionWatchdog` 计算画面停在过渡里多久。以下情况都算过渡：任何一层判成“未知”、客户端层是 `loading`、窗口层没有画面、没有新帧。
 
-- 连续超过 15 秒（`DEFAULT_TIMEOUT_S`，参数可调）就返回一次超时。默认值依据 `recordings/i46/s6-06` 的实测：自己恢复的重连判“未知” 6.3 秒，黑屏卡住 20.3 秒（`docs/game/client.md`）。
+- 连续超过 30 秒（`DEFAULT_TIMEOUT_S`，参数可调；#66 定的是 15 秒，#89 决定 1 改为 30 秒）就返回一次超时。依据：自己恢复的断线最长约 20 秒（`recordings/i88/s18-05`），正常过图的淡出不超过 5.5 秒，30 秒是 20 秒的 1.5 倍；真掉线会落到登录画面，主循环看到就立即交还，不靠计时（`docs/game/client.md`）。
 - 超时能生成决策方为 `agent` 的 `hand_back` 决策记录。触发一次后，要等画面在新的一帧上恢复成确定状态才会再次触发。
-- 时间由调用方传入（单调时钟）：每个新快照调用 `observe`，每轮调用 `check`。接进主循环、写决策日志归 #89。
-- `test_watchdog_real.py` 用 `s6-06` 回放，本机没有录像时跳过。
+- 时间由调用方传入（单调时钟）：每个新快照调用 `observe`，每轮调用 `check`。规则 agent 的状态机每一步都调用它（#89）。
+- `test_watchdog_real.py` 用 `s6-06` 回放，本机没有录像时跳过：30 秒时重连和黑屏都不触发；按 15 秒验证机制时只有黑屏触发；状态机把两段过渡都等过去，掉回登录画面时交还（`dropped_to_login`）。
 
 ## `detect` 依赖组（#54，ADR 0009）
 
 Ultralytics（AGPL-3.0，精确固定版本，Dependabot 忽略）和 torch cu132 只在可选依赖组 `detect` 里，CI 和 `uv sync` 不装（`uv sync` 还会把它卸掉，再用 `--group detect` 时重新安装）。只有 `agl_agent.baseline_eval.runner` 在运行时导入 Ultralytics（`agl_agent.nodes.ultralytics_detector` 通过它拿模型）。
+
+## 规则 agent（#89，v0.2）
+
+`agl_agent.policy` 是不依赖 Claude 的采集 agent：显式状态机（#89 方案 A，ADR 0001 第 3 条），作为工作台的托管任务运行（ADR 0013，工作台一侧见 `docs/WORKBENCH.md`“规则 agent”）。
+
+- **`machine`**：`GatherMachine` 是纯逻辑，每一步吃一个状态快照、同一帧的节点观测和画面平移量，输出决定：`Click`（发输入）或 `Note`（`wait`、`node_done`、`give_up`、`hand_back`），理由以规则名开头（`Rule`）。只在改变做法时出决定，不是每帧一条。
+  - 主线：找矿（点最近的、可点的活矿）→ 走近 → 采集中 → `NodeDone` 判采完（`agl_agent.node_done`）→ 找下一个。一轮结束但节点还活着时，先等 1 秒看游戏是否自己继续，再点一次。
+  - 没有可点的活矿：连续约 3 秒且至少 3 帧（参数）就 `hand_back`（`no_nodes_in_view`）并结束，不走动探索（#89 决定 3）。
+  - 卡住（标准 6）：点击后 1.5 秒画面没有平移、目标还没到手边、没有采集读条。目标在手边（≤ 140 px）时等 4 秒。平移量未知的帧算“在走”。
+  - 绕行和放弃（标准 7）：卡住后先点“角色到目标”连线中点向左偏 150 px 的点，停下后再点目标；不行再试右侧；都不行就 `give_up`（`detour_failed`）。点击后 15 秒还没开始采集也放弃（`gather_never_started`）。连续放弃 3 个就 `hand_back`。
+  - 任何模式下先检查：看门狗（30 秒）→ 登录或选角色画面（立即交还）→ 过渡（“未知”、加载、没画面：不发输入、只记一次 `wait`）→ `engaged`、`occluded`（交还）→ `channeling`（等待，最多 30 秒）。
+  - 找矿时游戏已经在采集（断线等待之后，或游戏自己继续采）：直接进入“采集中”跟着判采完，不再点。
+  - 输入层连续拒绝 3 次点击（游戏在后台切不过来、画面变了等）：`hand_back`（`input_refused`），不无限重试。
+  - 等待只覆盖还有新帧的过渡（重连遮罩、加载、黑屏）。agent 持有租约时，工作台的守卫超过约 1 秒没看到新帧就收回租约（`guard_blind`，失败即关闭，ADR 0012 第 3 条），所以窗口最小化或截屏卡住时 agent 会交还，不会等满 30 秒（#89 审查后决定保留守卫的这条）。
+- **`motion`**：`PanEstimator` 用相邻两帧画面四块地面区域（缩小 4 倍）的相位相关估计平移量，取一致的几块的中位数；`Odometer` 把平移量累加成角色的世界位置（世界像素：相对起点的客户区像素，#89 决定 2）。在 `recordings/i88/s19-03` 上，点击后的走动累计约 133 px，停在石头边后每帧平移量小于 0.3 px。
+- **`blacklist`**：放弃的目标按世界位置拉黑 5 分钟，半径 60 px（标准 8）。
+- **`loop`**：`GatherAgent` 每 0.25 秒看一次最新帧，新帧才跑检测器和平移估计，只处理最新一帧；输入、记录和等待都通过工作台给的 `AgentIO`。
+- 参数（`GatherParams`）是根据 #88 录像的第一版猜测，在 #91 的演示里再调。
+- 已知局限（2026-12-24 实测，`docs/game/gathering.md`）：被角色名牌挡住的矿置信度低于 0.5，不会被选中，只剩这种矿时会提前交还；绕行点只按几何位置取，不看那里有什么，可能落在石头、动物尸体或怪身上。
+- 测试：`test_policy.py` 用假快照和假节点观测覆盖每个转移；`test_policy_real.py` 用 `s19-03` 验证卡住判定：点击后 3.2 秒判卡住，走动期间不误判；本机没有录像时跳过。

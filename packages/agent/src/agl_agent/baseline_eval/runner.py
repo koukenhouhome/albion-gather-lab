@@ -1,19 +1,11 @@
-"""The only module that imports Ultralytics (Issue #33).
+"""Run the V2 model's validation and audit predictions through Ultralytics (Issue #33).
 
-Ultralytics is AGPL-3.0 and lives in the optional `detect` dependency group (license review in
-Issue #33), so it is imported at run time through importlib: the rest of agl_agent never depends
-on it, and pyright and CI, which do not install the group, never see it. Its objects are treated
-as `Any` and converted to plain Python values right here.
-
-Before the import, `configure_ultralytics` keeps Ultralytics off the network and out of AppData:
-YOLO_OFFLINE skips its online checks, `sync=False` turns off its usage analytics (on by default),
-and YOLO_CONFIG_DIR moves its settings and font cache out of AppData (global machine rule).
+Ultralytics is imported by `agl_agent.nodes.yolo` (the only module that does, #89); its objects
+are treated as `Any` and converted to plain Python values right here.
 """
 
 from __future__ import annotations
 
-import importlib
-import os
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -29,53 +21,38 @@ from agl_agent.baseline_eval.audit import (
 )
 from agl_agent.baseline_eval.audit import parse_yolo_labels as _parse_labels
 from agl_agent.baseline_eval.reference import ALL, BoxMetrics
+from agl_agent.nodes.yolo import (
+    IMGSZ,
+    MAX_DET,
+    NMS_IOU,
+    DetectGroupMissingError,
+    configure_ultralytics,
+    load_model,
+    model_names,
+    ultralytics_version,
+)
+
+__all__ = [
+    "IMGSZ",
+    "NMS_IOU",
+    "DetectGroupMissingError",
+    "configure_ultralytics",
+    "load_model",
+    "model_names",
+    "ultralytics_version",
+]
 
 # Settings of the old V2 evaluation (model card `docs/models/tin_ore_v2.md`).
-IMGSZ = 960
 VAL_BATCH = 8  # Ultralytics validates at twice the training batch (4) during training.
-NMS_IOU = 0.7
 AUDIT_FLOOR = 0.01  # The old audit predicted at 0.01, then applied each threshold.
-AUDIT_MAX_DET = 100
+AUDIT_MAX_DET = MAX_DET
 VAL_IMAGE_DIR = "images/val"  # data.yaml `val:` of tin_ore_state_v2
-
-
-class DetectGroupMissingError(RuntimeError):
-    """Ultralytics is not installed: run through `uv run --group detect`."""
 
 
 @dataclass(frozen=True, slots=True)
 class ValResult:
     names: Mapping[int, str]
     metrics: Mapping[str, BoxMetrics]  # class name -> metrics, plus ALL
-
-
-def configure_ultralytics(config_dir: Path) -> Any:
-    """Set the environment, import Ultralytics and turn off analytics; returns the module."""
-    config_dir.mkdir(parents=True, exist_ok=True)
-    os.environ["YOLO_CONFIG_DIR"] = str(config_dir)
-    os.environ["YOLO_OFFLINE"] = "1"
-    try:
-        module: Any = importlib.import_module("ultralytics")
-    except ModuleNotFoundError as error:
-        raise DetectGroupMissingError(
-            "ultralytics is not installed; run with: uv run --group detect python -m "
-            "agl_agent.baseline_eval"
-        ) from error
-    module.settings.update({"sync": False})
-    return module
-
-
-def ultralytics_version(module: Any) -> str:
-    return str(module.__version__)
-
-
-def load_model(module: Any, weights: Path) -> Any:
-    return module.YOLO(str(weights))
-
-
-def model_names(model: Any) -> dict[int, str]:
-    names: Mapping[Any, Any] = model.names
-    return {int(k): str(v) for k, v in names.items()}
 
 
 def run_val(

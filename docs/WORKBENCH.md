@@ -25,7 +25,8 @@ uv run python -m agl_workbench
 - 在 Claude 桌面应用的浏览器面板里：`.claude/launch.json` 有两项，`workbench` 启动工作台并打开页面，`workbench-running` 只打开已经在运行的工作台。
 - 要录像或让 Claude 操作游戏时，在会话里调用 `/play`（`.claude/skills/play/SKILL.md`）：Claude 查工作台、没运行就在浏览器面板启动并打开状态页，再查急停和人类输入，等到可以开始；结束时交还租约并放回急停。
 - 同一时间只能运行一个工作台，第二个会报错退出，端口也不能改。整台机器只能有一个输入控制器（ADR 0013）：工作台运行时 `python -m agl_io input-trial` 会被拒绝，反过来也一样，错误里写着占用输入的进程号和程序名。上一个持有者被强行结束过时，工作台启动时会先松开 Windows 认为还按着的键和鼠标键，审计里记一条 `previous_owner_crashed`。
-- agent 在工作台进程里作为托管任务运行（`AgentHost`，ADR 0013），和 Claude 共用急停、租约和审计：agent 持有租约时 Claude 的 `acquire_input` 被拒绝（`lease_held_by_other`）；agent 失去租约（急停、人类输入、过期、被收回）就结束，解除急停后不会自己恢复。启动和停止的入口（网页、MCP）随 #89 加入。
+- agent 在工作台进程里作为托管任务运行（`AgentHost`，ADR 0013），和 Claude 共用急停、租约和审计：agent 持有租约时 Claude 的 `acquire_input` 被拒绝（`lease_held_by_other`）；agent 失去租约（急停、人类输入、过期、被收回）就结束，解除急停后不会自己恢复。启动和停止见下面“规则 agent”。
+- 要运行规则 agent 时，用 `detect` 依赖组启动：`uv run --group detect python -m agl_workbench`（节点检测模型要 Ultralytics 和 torch，ADR 0009）。不带这个组启动时其他功能照常，只是 agent 不能启动，控制台和状态页会说明原因。
 - 游戏窗口出现后自动开始截屏，消失后自动停止。截屏期间游戏四周有黄框，Windows 10 上关不掉（ADR 0010）。
 
 ## 急停
@@ -68,7 +69,7 @@ uv run python -m agl_workbench
 **总览**（`/`）：宽度 1100px 以上分两栏，窄屏一栏。
 
 - 左栏：五盏灯（游戏、窗口、截屏、输入租约、急停），下面是诊断信息和游戏、服务的细节。
-- 右栏：录像（见下面“录像”）。
+- 右栏：录像（见下面“录像”），下面是规则 agent（见下面“规则 agent”）。
 
 诊断信息回答“Claude 为什么停了”，和 `get_status` 返回的是同一个模型（Issue #7 决定 11）：
 
@@ -218,6 +219,17 @@ uv run python -m agl_workbench.record stop
 
 “紧急停止”按钮仍然不要求令牌：停止总是安全的，页面令牌失效时也必须按得动。
 
+## 规则 agent
+
+v0.2 的规则 agent（Issue #89，ADR 0013）作为工作台的托管任务运行：自己申请输入租约（发起方 `agent`），找画面里的锡矿、走过去采、判采完、找下一个。规则和参数见 `docs/modules/agent.md`“规则 agent”。
+
+- **启动**：总览页右栏的“启动 agent”按钮（要页面令牌和本页的 `Origin`，和录像一样），或 MCP 工具 `start_agent`。启动前先解除急停、手离开键鼠 2 秒以上，Claude 不要持有租约。agent 先加载检测模型（几秒，并按资产清单核对权重），然后申请租约；申请不到（急停、人类输入、目标框还在）就直接结束，状态写“没拿到租约”。
+- **停止**：“停止 agent”按钮（不要求页面令牌，和紧急停止按钮一样）、MCP 工具 `stop_agent`、急停、或者你动一下键鼠。都会先收回租约（松开按住的键和鼠标键），再结束任务。停下的是输入，不是角色：游戏已经收到的点击会继续执行，角色可能仍走到矿边并采完它（`docs/game/gathering.md`）；要角色马上停下，自己在游戏里点一下旁边的地面。
+- **自己交还**：看不到可点的活矿（约 3 秒）、连续放弃 3 个目标、目标框出现、面板被打开、掉回登录画面、画面过渡超过 30 秒时，agent 写一条 `hand_back` 后结束。断线重连期间不发输入、只等待（`wait`）；但游戏窗口最小化或截屏超过约 1 秒没有新帧时，守卫照样收回租约（`guard_blind`），agent 交还。输入层连续拒绝 3 次点击（例如游戏在后台、Windows 不让切到前台）时也交还（`input_refused`），这时请点一下游戏窗口再启动。
+- **守卫**：agent 持有租约时，工作台的守卫同样每 100 ms 看最新帧，出现目标框就收回租约（`engaged`），看不到画面也收回（`guard_blind`）。agent 申请到租约后立即检查一次。
+- **决策记录**：每个决定写一条决策方为 `agent` 的记录，理由以规则名开头（例如 `click_nearest_node: …`、`detour_left: …`、`node_done: …`）；点击先写记录再发输入，写不进去就不发。失去租约时写 `hand_back`，理由 `lost_input: …`。`node_done` 的引用帧和前后片段在后台保存，agent 不停下等 5 秒（#89 决定 4）；存不下时状态页标红“证据没存下”，记录保留。
+- **状态**：总览页和 `get_status` 的 `agent`：是否能启动、运行中还是怎样结束的（`finished`、`stopped`、`lost_input`、`denied`、`crashed`）和原因、状态机所处的阶段（找矿、走向矿、绕行、采集中、等画面稳定）、这次采完几个。
+
 ## MCP 工具
 
 | 工具              | 作用                                                                                                                                                                                                                                         |
@@ -234,10 +246,12 @@ uv run python -m agl_workbench.record stop
 | `record_decision` | 记录不发输入的决定：`wait`（等待）、`node_done`（节点采完）、`hand_back`（交还给用户）、`give_up`（放弃这个目标）                                                                                                                            |
 | `start_recording` | 开始录像（见“录像”），同一时间只有一段                                                                                                                                                                                                       |
 | `stop_recording`  | 停止录像，等最后几帧写完再返回                                                                                                                                                                                                               |
+| `start_agent`     | 启动规则 agent（见“规则 agent”）。agent 自己申请租约；Claude 持有租约时先 `release_input`                                                                                                                                                    |
+| `stop_agent`      | 停止规则 agent：收回它的租约（松开按住的键）并结束任务；没在运行时什么也不做                                                                                                                                                                 |
 
 - 截图存在 `AGL_DATA_ROOT\screenshots\`，文件名是“时间-帧编号-名字.png”。
 - 帧编号和快照编号只在工作台的一次运行里唯一，重启后重新计数。每次运行有一个运行编号（例如 `20261218-153012-a3f9`），写在快照和决策记录里；回查画面时按“运行编号 + 帧编号”定位（见下面“保存的画面”）。
-- 前九个工具在 `.claude/settings.json` 里逐个放行（ADR 0004 第 6 条）。新增工具时不会自动放行：`start_recording`、`stop_recording` 没有放行，Claude 每次调用都要你批准（录像会占用大量磁盘）；`focus_game`（Issue #39）也还没有放行。
+- 前九个工具在 `.claude/settings.json` 里逐个放行（ADR 0004 第 6 条）。新增工具时不会自动放行：`start_recording`、`stop_recording` 没有放行，Claude 每次调用都要你批准（录像会占用大量磁盘）；`focus_game`（Issue #39）也还没有放行；`start_agent`、`stop_agent`（Issue #89）没有放行，Claude 每次启动或停止 agent 都要你批准。
 
 ### 状态快照（`get_state`）
 
@@ -352,7 +366,8 @@ uv run python -m agl_workbench.reconcile --from 2026-12-18 --to 2026-12-19
 ```
 
 - 决策页面（`/decisions`）用同一个函数对账，见“决策页面”。
-- 按 `intent_id` 把审计日志里发起方为 `claude` 的输入请求（类型 `action`）和决策记录一一对上，列出只在审计日志里有的、只在决策记录里有的，以及出现不止一次的 `intent_id`。不发输入的决定只计数，不参与匹配。
+- 按 `intent_id` 把审计日志里的输入请求（类型 `action`）和决策记录一一对上，列出只在审计日志里有的、只在决策记录里有的，以及出现不止一次的 `intent_id`。不发输入的决定只计数，不参与匹配。
+- 命令默认同时对 Claude 和规则 agent 的输入（Issue #89）：发起方和决策方要一致，`claude` 发起的输入由 `claude` 的记录对上，`agent` 发起的由 `agent` 的记录对上，不一致的单独列出。`--issuer claude` 或 `--issuer agent` 只对一方（函数 `reconcile` 的默认仍是只对 Claude，决策页面按筛选条件传入）。
 - `--to` 省略时只看 `--from` 那一天；数据目录默认取 `AGL_DATA_ROOT`，也可以用 `--data-root` 指定。
 - 退出码：0 两边一致，1 有对不上的条目，2 数据目录不存在、文件读不了或参数错误。
 - 两份日志都按本地日期分文件。午夜前后的一次调用可能把决策记录写在前一天、审计记录写在后一天，范围的边界落在那里时把相邻的一天也包括进来。
@@ -373,7 +388,8 @@ uv run python -m agl_workbench.reconcile --from 2026-12-18 --to 2026-12-19
 
 ## 代码里的位置
 
-- 包 `packages/workbench`，导入名 `agl_workbench`，依赖 `agent`、`io`、`contracts`，从 `agent` 只导入 `agl_agent.state`（import-linter 检查，ADR 0002）。
+- 包 `packages/workbench`，导入名 `agl_workbench`，依赖 `agent`、`io`、`contracts`，从 `agent` 只导入公开接口：`agl_agent.state`、规则 agent `agl_agent.policy` 和节点检测器，不导入评测工具（import-linter 检查，ADR 0002、ADR 0012 第 9 条）。
+- 规则 agent 的托管任务 `agl_workbench.agent_task`，加载检测模型 `agl_workbench.detector`（Issue #89）。
 - 网页和 MCP 工具共用一个进程；录像组件 `agl_workbench.recorder`，画面存盘 `agl_workbench.evidence`。
 - 决策页和帧详情页（Issue #78）：读日志和对账 `agl_workbench.ledger`，存盘帧的索引 `agl_workbench.frames`，页面内容 `agl_workbench.browse`。
 - stdio 代理 `agl_workbench.mcp_proxy`，经同意解除急停的命令 `agl_workbench.clear_stop`（Issue #101）。

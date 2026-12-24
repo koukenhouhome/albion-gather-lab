@@ -1,5 +1,6 @@
 """The MCP tools Claude sees: look, take a screenshot, stop (Issue #7), act (Issue #27), read the
-state and record decisions (Issue #44), and record the picture (Issue #68).
+state and record decisions (Issue #44), record the picture (Issue #68), and start and stop the
+rule agent (Issue #89).
 
 The input tools only build requests for `Workbench.act`, which hands them to the input layer's
 `InputController`; nothing here sends input or calls Win32 (ADR 0004).
@@ -17,6 +18,7 @@ from pydantic import Field, ValidationError
 
 from agl_contracts import MAX_DECISION_CHARS, MAX_REASON_CHARS, Action, Actor, DecisionKind
 from agl_io.input import MAX_LEASE_S, LeaseDeniedError
+from agl_workbench.agent_host import AgentBusyError
 from agl_workbench.hands import (
     DEFAULT_OBSERVE_MS,
     MAX_OBSERVE_MS,
@@ -44,8 +46,8 @@ from agl_workbench.recorder import (
     Via,
 )
 from agl_workbench.screenshot import MAX_IMAGE_BYTES, ImageFormat, Region, ScreenshotError, encode
-from agl_workbench.service import DecisionError, Workbench
-from agl_workbench.status import InputStatus, RecordingStatus, WorkbenchStatus
+from agl_workbench.service import AgentUnavailableError, DecisionError, Workbench
+from agl_workbench.status import AgentStatus, InputStatus, RecordingStatus, WorkbenchStatus
 
 SERVER_NAME: Final = "workbench"
 
@@ -66,7 +68,8 @@ INSTRUCTIONS: Final = (
     "acquiring it again. act and act_sequence first bring the game window to the foreground if it "
     "is behind (focus_game does it on request); if Windows refuses, ask the user to click it. "
     "start_recording and stop_recording record the picture as lossless PNGs "
-    "for research material; they send no input."
+    "for research material; they send no input. start_agent runs the rule agent, which takes the "
+    "lease and gathers on its own until it hands back; stop_agent ends it."
 )
 
 type SnapshotId = Annotated[
@@ -401,6 +404,23 @@ def build_mcp(workbench: Workbench) -> MCPServer:
             raise ToolError(str(error)) from error
         return workbench.recording_status()
 
+    def start_agent() -> AgentStatus:
+        """Start the rule agent (Issue #89): it gathers tin nodes in view on its own, as issuer
+        'agent', until none is left or something needs the user, then hands back.
+
+        It takes the input lease itself, so do not hold it (release_input first); it is refused
+        under the same rules as acquire_input (the stop, the user's own input, the target plate).
+        While it runs, Claude's acquire_input is refused. Watch it with get_status (agent)."""
+        try:
+            return workbench.start_agent()
+        except (AgentUnavailableError, AgentBusyError) as error:
+            raise ToolError(f"agent not started: {error}") from error
+
+    def stop_agent() -> AgentStatus:
+        """Stop the rule agent now: its lease is taken back (held keys released) and its task
+        ends. Harmless when it does not run."""
+        return workbench.stop_agent(Actor.CLAUDE, "stop_agent")
+
     server = MCPServer(name=SERVER_NAME, instructions=INSTRUCTIONS, log_level="WARNING")
     server.add_tool(
         get_status, annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False)
@@ -447,6 +467,15 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         idempotent_hint=False,
         open_world_hint=False,
     )
-    for tool in (act, act_sequence):
+    for tool in (act, act_sequence, start_agent):  # the agent clicks in the game
         server.add_tool(tool, annotations=acting)
+    server.add_tool(
+        stop_agent,
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        ),
+    )
     return server

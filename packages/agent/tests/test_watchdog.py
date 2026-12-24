@@ -36,6 +36,10 @@ START_NS = 1_000_000_000_000
 SECOND = 1_000_000_000
 
 
+TIMEOUT = 15.0
+"""The tests below check the mechanism at #66's first timeout; the default is checked on its own."""
+
+
 def at(seconds: float) -> Timestamp:
     """A time `seconds` after the agent started watching."""
     offset = round(seconds * SECOND)
@@ -116,13 +120,14 @@ def test_transition_cause(path: tuple[LayerResult, ...], cause: Cause | None) ->
     assert transition_cause(Feed().snapshot(0, path)) == cause
 
 
-def test_default_timeout_lies_between_the_recorded_reconnect_and_the_stall() -> None:
-    # recordings/i46/s6-06: a reconnect that recovered was unknown for 6.3 s, the stall 20.3 s.
-    assert 6.3 * 2 <= DEFAULT_TIMEOUT_S < 20.3
+def test_default_timeout_covers_the_longest_recorded_reconnect() -> None:
+    # recordings/i88/s18-05: a reconnect that recovered by itself was unknown for about 20 s;
+    # the timeout is that times 1.5 to 2 (#89, decision 1).
+    assert 20 * 1.5 <= DEFAULT_TIMEOUT_S <= 20 * 2
 
 
 def test_a_transition_that_recovers_in_time_does_not_fire() -> None:
-    watchdog = TransitionWatchdog(at(0))
+    watchdog = TransitionWatchdog(at(0), TIMEOUT)
     steps = (
         every(0, 10, OPERABLE_PATH)
         + every(10, 16.5, UNKNOWN_PATH)  # the reconnect dim
@@ -138,43 +143,43 @@ def test_a_transition_that_recovers_in_time_does_not_fire() -> None:
 
 def test_the_timer_restarts_after_a_settled_frame() -> None:
     # Two transitions of 10 s each, split by one settled frame: neither reaches 15 s.
-    watchdog = TransitionWatchdog(at(0))
+    watchdog = TransitionWatchdog(at(0), TIMEOUT)
     steps = [*every(0, 10, UNKNOWN_PATH), (10, OPERABLE_PATH), *every(10.25, 20.25, UNKNOWN_PATH)]
     assert run(watchdog, steps) == []
 
 
 def test_unknown_for_longer_than_the_timeout_fires_once() -> None:
-    watchdog = TransitionWatchdog(at(0))
+    watchdog = TransitionWatchdog(at(0), TIMEOUT)
     steps = every(0, 5, OPERABLE_PATH) + every(5, 40, UNKNOWN_PATH)
     assert run(watchdog, steps) == [(20, Cause.UNKNOWN)]
     assert watchdog.fired
 
 
 def test_mixed_unknown_and_loading_count_as_one_transition() -> None:
-    watchdog = TransitionWatchdog(at(0))
+    watchdog = TransitionWatchdog(at(0), TIMEOUT)
     steps = every(0, 5, UNKNOWN_PATH) + every(5, 10, LOADING_PATH) + every(10, 30, UNKNOWN_PATH)
     assert run(watchdog, steps) == [(15, Cause.UNKNOWN)]
 
 
 def test_a_stuck_loading_screen_fires() -> None:
-    watchdog = TransitionWatchdog(at(0))
+    watchdog = TransitionWatchdog(at(0), TIMEOUT)
     assert run(watchdog, every(0, 20, LOADING_PATH)) == [(15, Cause.LOADING)]
 
 
 def test_no_picture_fires_as_no_picture_not_no_frame() -> None:
-    watchdog = TransitionWatchdog(at(0))
+    watchdog = TransitionWatchdog(at(0), TIMEOUT)
     steps = every(0, 5, OPERABLE_PATH) + every(5, 25, MINIMIZED_PATH)
     assert run(watchdog, steps) == [(20, Cause.NO_PICTURE)]
 
 
 def test_it_fires_again_only_after_the_picture_settles() -> None:
-    watchdog = TransitionWatchdog(at(0))
+    watchdog = TransitionWatchdog(at(0), TIMEOUT)
     steps = every(0, 20, UNKNOWN_PATH) + every(20, 22, OPERABLE_PATH) + every(22, 40, UNKNOWN_PATH)
     assert run(watchdog, steps) == [(15, Cause.UNKNOWN), (37, Cause.UNKNOWN)]
 
 
 def test_no_new_frame_fires_from_check() -> None:
-    watchdog = TransitionWatchdog(at(0))
+    watchdog = TransitionWatchdog(at(0), TIMEOUT)
     feed = Feed()
     assert watchdog.observe(feed.snapshot(1, OPERABLE_PATH, frame_id=7)) is None
     # The main loop keeps judging the same frame: no new frame arrives.
@@ -190,7 +195,7 @@ def test_no_new_frame_fires_from_check() -> None:
 
 
 def test_the_old_frame_after_a_gap_without_picture_is_not_new() -> None:
-    watchdog = TransitionWatchdog(at(0))
+    watchdog = TransitionWatchdog(at(0), TIMEOUT)
     feed = Feed()
     assert watchdog.observe(feed.snapshot(1, OPERABLE_PATH, frame_id=7)) is None
     assert watchdog.observe(feed.snapshot(5, MINIMIZED_PATH)) is None
@@ -202,7 +207,7 @@ def test_the_old_frame_after_a_gap_without_picture_is_not_new() -> None:
 
 
 def test_no_frame_at_all_counts_from_the_start() -> None:
-    watchdog = TransitionWatchdog(at(0))
+    watchdog = TransitionWatchdog(at(0), TIMEOUT)
     assert watchdog.check(at(14)) is None
     expiry = watchdog.check(at(15))
     assert expiry is not None
@@ -220,7 +225,7 @@ def test_a_custom_timeout() -> None:
 
 
 def test_the_hand_back_decision() -> None:
-    watchdog = TransitionWatchdog(at(0))
+    watchdog = TransitionWatchdog(at(0), TIMEOUT)
     feed = Feed()
     first = feed.snapshot(2, UNKNOWN_PATH)
     assert watchdog.observe(first) is None

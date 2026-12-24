@@ -12,9 +12,12 @@ It is plain logic over the snapshots and the monotonic clock the caller passes i
 (#89) feeds it every new snapshot with `observe`, calls `check` on every turn, and writes the
 returned decision to the decision log.
 
-Default timeout, from `recordings/i46/s6-06` run through the tree (#66, decision 1): a
-reconnect that recovered by itself was "unknown" for 6.3 s, the stalled black screen for 20.3 s
-before the client dropped to the login screen.
+Default timeout (#89, decision 1; first set to 15 s by #66): the usual "longest normal duration
+times 1.5 to 2". A reconnect that recovered by itself was "unknown" for up to about 20 s
+(`recordings/i88/s18-05`; 6.3 s in `recordings/i46/s6-06`), the fades of normal zone changes at
+most 5.5 s, so 30 s covers all of them. A connection that is really gone ends on the login screen
+(the stalled black screen of `s6-06` did after 20.3 s), a settled state the main loop hands back
+on at once, so the timer only has to catch a picture that stays stuck.
 """
 
 from dataclasses import dataclass
@@ -31,7 +34,7 @@ from agl_contracts import (
     Timestamp,
 )
 
-DEFAULT_TIMEOUT_S: Final = 15.0
+DEFAULT_TIMEOUT_S: Final = 30.0
 RULE: Final = "transition_watchdog"
 """The rule name the decision records carry as their reason (ADR 0012, decision 6)."""
 
