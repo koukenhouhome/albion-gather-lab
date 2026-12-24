@@ -1,6 +1,7 @@
 """Writing rows: jobs for the `Database` thread, and the one time format (Issue #137).
 
-Only `runs` is written so far. Monsters, characters and encounters follow with Issue #127.
+Only `runs` is written here. Monsters, characters and encounters: `agl_workbench.archive.store`
+(Issue #127).
 """
 
 import sqlite3

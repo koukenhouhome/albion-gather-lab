@@ -39,7 +39,7 @@ def test_back_up_list_check_and_restore(
     assert name.endswith("-i81.db")
     db.add_reading(99)
     assert main(["list"]) == 0
-    assert f"{name}  issue #81 #116, version 1" in capsys.readouterr().out
+    assert f"{name}  issue #81 #116, version 2" in capsys.readouterr().out
     assert main(["check"]) == 0
     assert main(["check", name]) == 0
     assert main(["restore", name]) == 0

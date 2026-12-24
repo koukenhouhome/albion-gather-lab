@@ -40,7 +40,7 @@ about = "玩家角色，包括自己。"
 
 [characters.fields]
 character_id = "编号"
-name = "角色名"
+name = "角色名，从自己的名牌读出来；还没读到时是“自己”"
 first_seen_at = "第一次见到的时间"
 last_seen_at = "最后一次见到的时间"
 
@@ -57,20 +57,20 @@ first_seen_at = "这一版第一次见到的时间，也就是什么时候变的
 last_seen_at = "这一版最后一次见到的时间"
 
 [monsters]
-about = "怪物和 NPC。名称相同、等级不同的算两种。重复建档时标成“已合并”，不删除。"
+about = "怪物和 NPC，由 `agl_workbench.archive` 自动建档（#127）。名称相同、等级不同的算两种。重复建档时标成“已合并”，不删除。"
 
 [monsters.fields]
 monster_id = "编号"
-name = "名称，多帧投票的结果"
-tier = "等级 1–8"
+name = "名称；只在核对通过以后才写，读不准或没有装 OCR 时为空（只有候选可以为空），读出的原文在 `observations.name_raw`"
+tier = "等级 1–8；罗马数字还不认识时为空（只有候选可以为空）"
 status = "`candidate`（候选）、`confirmed`（已确认）、`merged`（已合并）"
 merged_into = "合并到哪一种；只有状态是 `merged` 时才有，也必须有"
-name_image_id = "名称的图片，用来核对"
+name_image_id = "名称的图片，用来核对；同一个名称每次的像素都相同，所以名称为空时靠它认出是不是同一种"
 first_seen_at = "第一次见到的时间"
 last_seen_at = "最后一次见到的时间"
 
 [monster_versions]
-about = "怪物的历次版本，规则和 `character_versions` 相同。"
+about = "怪物的历次版本，规则和 `character_versions` 相同。头像读到以前可以为空，读到后补上，不另加一版。"
 
 [monster_versions.fields]
 version_id = "编号"
@@ -91,10 +91,11 @@ map_id = "在哪张地图"
 monster_id = "遇到哪种怪物；还没认出来时为空"
 started_at = "开始时间"
 ended_at = "结束时间；空表示还没结束，或者没有正常结束"
-outcome = "结果；取哪些值由写入它的功能（#127）决定"
-attacked_us = "它是否攻击了我们：1 是，0 否，空表示不知道"
+outcome = "怎么结束的：`defeated`（目标血量读到 0）、`target_gone`（目标框消失，血量没读到 0：打死前的最后一下没拍到、走开、取消选中都可能）、`target_changed`（换了目标）、`cut_off`（没看到结局：录像或运行结束、画面切走）"
+attacked_us = "它是否攻击了我们：1 是，0 否，空表示不知道。依据是目标框还在时我们掉了血，旁边有别的怪时可能算错"
 damage_taken = "我们掉了多少血"
-attacks_made = "我们攻击了几次"
+attacks_made = "目标掉了几次血；持续伤害也算，所以不等于按键次数"
+first_blow = "谁先掉血：`target` 是它先打我们（主动攻击），`us` 是我们先打它；空表示没有人掉血、没看到开头，或者分不清先后"
 first_frame_id = "第一帧的编号；和运行编号一起防止同一段录像导入两次"
 last_frame_id = "最后一帧的编号"
 
@@ -114,7 +115,8 @@ hp = "当前 HP"
 max_hp = "HP 上限"
 mp = "当前 MP"
 max_mp = "MP 上限"
-image_id = "这次读数存下来的图片"
+image_id = "名称的图片"
+portrait_id = "头像的图片；这一帧的头像正在变红时为空"
 monster_id = "认成哪种怪物"
 character_id = "认成哪个玩家；和 `monster_id` 最多有一个"
 encounter_id = "属于哪次遭遇"
