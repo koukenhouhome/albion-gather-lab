@@ -47,6 +47,11 @@ const LIGHT_MENTIONS = ['verify:docs', '交叉引用'];
 const REQUIRED = [SECTIONS.issue, SECTIONS.change, SECTIONS.evidence];
 const OPTIONAL = [SECTIONS.acceptance, SECTIONS.risks];
 const CLOSING_KEYWORD = /\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #\d+\b/i;
+// A number after `Closes #80` that has no keyword of its own, such as `Closes #80, #79`: GitHub
+// closes only the first (#115). A blank or plain new line ends the list, so a line that only
+// mentions another issue is fine.
+const BARE_AFTER_CLOSING =
+  /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) #\d+(?:[ \t]*[（(][^（）()\n]*[）)])?(?:(?:\s*(?:[,，、;；/&+]|and\b|以及|和|与|及))+\s*|[ \t]+)#(\d+)/i;
 const NONE_WITH_REASON = /^无[（(].+[）)]/;
 const BOX = /^\s*[-*] \[( |x|X)\] (.*)$/gm;
 const NUMBER = /^(\d+)\. /;
@@ -129,10 +134,7 @@ export function checkFormat({ title, body, scope = 'full' }) {
     if (content === undefined) continue;
     if (!content || content.startsWith('无')) problems.push(`必填小节“${name}”不能为空或写“无”`);
   }
-  const issue = sections.get(SECTIONS.issue);
-  if (issue && !CLOSING_KEYWORD.test(issue)) {
-    problems.push(`“${SECTIONS.issue}”需要写成 Closes #编号`);
-  }
+  problems.push(...checkClosing(sections.get(SECTIONS.issue)));
   for (const name of OPTIONAL) {
     const content = sections.get(name);
     if (content === undefined) continue;
@@ -160,6 +162,20 @@ export function checkFormat({ title, body, scope = 'full' }) {
 }
 
 /**
+ * @param {string | undefined} content the 关联 Issue section
+ * @returns {string[]}
+ */
+function checkClosing(content) {
+  if (!content) return [];
+  if (!CLOSING_KEYWORD.test(content)) return [`“${SECTIONS.issue}”需要写成 Closes #编号`];
+  const bare = BARE_AFTER_CLOSING.exec(content);
+  if (!bare) return [];
+  return [
+    `“${SECTIONS.issue}”里的 #${bare[1]} 前面没有关键字，GitHub 不会关闭它；每个 Issue 单独写一行 Closes #编号，只是提到的 Issue 另起一行`,
+  ];
+}
+
+/**
  * The light body of a docs-only PR: 关联 Issue, 改动说明 and the light section are required; the
  * full track's other sections are not.
  * @param {Map<string, string>} sections
@@ -174,10 +190,7 @@ function checkLight(sections) {
       problems.push(`必填小节“${name}”不能为空或写“无”`);
     }
   }
-  const issue = sections.get(SECTIONS.issue);
-  if (issue && !CLOSING_KEYWORD.test(issue)) {
-    problems.push(`“${SECTIONS.issue}”需要写成 Closes #编号`);
-  }
+  problems.push(...checkClosing(sections.get(SECTIONS.issue)));
   const light = sections.get(LIGHT_SECTION);
   if (light) {
     for (const mention of LIGHT_MENTIONS) {

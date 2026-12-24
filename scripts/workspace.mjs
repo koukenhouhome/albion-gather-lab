@@ -2,10 +2,12 @@
 // One issue = one branch = one worktree next to the primary checkout (Wakarito ADR 0016, adopted by ADR 0003).
 // The primary checkout stays on main and is never edited; all work happens in the issue's worktree.
 //
-//   node scripts/workspace.mjs start <issue> <type> <slug> [--allow-milestone] [--allow-pending]
+//   node scripts/workspace.mjs start <issue> <type> <slug> [--with <issue>[,<issue>...]]
+//        [--allow-milestone] [--allow-pending]
 //        checks the GitHub account and the issue, then creates the branch and the worktree from
 //        origin/main with its .work/ scratch folders, runs npm ci and uv sync side by side, and
-//        assigns the issue; prints how long each step took (#82)
+//        assigns the issue; prints how long each step took (#82). --with puts more issues into the
+//        same worktree and pull request (#115): the first one is the main issue and names both
 //   node scripts/workspace.mjs check <issue>
 //        exit 0 only inside that issue's worktree, on its branch
 //   node scripts/workspace.mjs done <issue>... [--dry-run] [--since <commit>]
@@ -55,6 +57,13 @@ export const TOOLING_DIRS = ['.claude/', 'scripts/', '.githooks/'];
 
 /** Marks the PR comment that records the post-merge checks of `/done`, so a rerun can skip them (#16, 做法 4). */
 export const DONE_MARKER = '<!-- done-checks -->';
+
+/**
+ * The branch setting that lists every issue of a worktree shared by several (#115), main issue
+ * first: `branch.<branch>.aglIssues` = "80 79". All worktrees read the same configuration, and
+ * `git branch -D` removes it with the branch. A branch with one issue does not have it.
+ */
+export const ISSUES_KEY = 'aglIssues';
 
 /** A problem the user can fix; the message is shown as is. */
 export class WorkspaceError extends Error {}
@@ -169,6 +178,66 @@ export function issueOfBranch(branch) {
  */
 const belongsToIssue = (issue, branch) => issueOfBranch(branch) === Number(issue);
 
+/** @param {readonly (string | number)[]} issues e.g. `#80、#79` */
+export const issueList = (issues) => issues.map((issue) => `#${issue}`).join('、');
+
+/**
+ * @param {string} branch
+ * @param {string} value the value of ISSUES_KEY
+ * @returns {number[]} the main issue (from the branch name) first
+ */
+function parseIssues(branch, value) {
+  const main = issueOfBranch(branch);
+  const listed = value.split(/[\s,]+/).filter((issue) => /^[1-9]\d*$/.test(issue));
+  return [...new Set([...(main === undefined ? [] : [main]), ...listed.map(Number)])];
+}
+
+/**
+ * Every issue a branch works on: the one in its name, then the ones merged into it (#115).
+ * @param {string} cwd
+ * @param {string} branch
+ * @returns {number[]} empty when the name has no issue and nothing is listed
+ */
+export function issuesOfBranch(cwd, branch) {
+  return parseIssues(
+    branch,
+    git(cwd, ['config', '--get', `branch.${branch}.${ISSUES_KEY}`]).stdout,
+  );
+}
+
+/**
+ * The branch another issue's worktree shares with this issue, when it was merged into one (#115).
+ * @param {string} primary
+ * @param {string} issue
+ * @returns {{ branch: string, main: number, path: string } | undefined}
+ */
+export function sharedWith(primary, issue) {
+  // Git prints the key in lower case but keeps the branch name as it is.
+  const lines = git(primary, [
+    'config',
+    '--get-regexp',
+    `^branch\\..*\\.${ISSUES_KEY.toLowerCase()}$`,
+  ]);
+  for (const line of lines.stdout.split('\n')) {
+    const match = /^branch\.(.+)\.aglissues (.*)$/.exec(line);
+    const branch = match?.[1] ?? '';
+    const main = issueOfBranch(branch);
+    if (main === undefined || main === Number(issue)) continue;
+    if (parseIssues(branch, match?.[2] ?? '').includes(Number(issue))) {
+      return { branch, main, path: worktreePath(primary, String(main)) };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Says where a merged issue is worked on and which number the commands take.
+ * @param {string} issue
+ * @param {{ branch: string, main: number, path: string }} shared
+ */
+const sharedMessage = (issue, { branch, main, path }) =>
+  `Issue #${issue} 已并入 Issue #${main} 的工作树 ${path}（分支 ${branch}），主编号是 ${main}`;
+
 /**
  * @param {string} primary
  * @returns {{ path: string, branch: string | undefined }[]}
@@ -193,11 +262,16 @@ function timed(fn) {
  * Creates the branch and the worktree for an issue from the latest origin/main.
  * Checks everything first, so a refusal leaves the repository untouched. Installing the
  * dependencies is a separate step (`install`), so that npm ci and uv sync can run side by side.
- * @param {{ cwd: string, issue: string, type: string, slug: string }} options
+ * @param {{ cwd: string, issue: string, type: string, slug: string, others?: string[] }} options
+ *   `others` are the issues merged into this worktree (#115); they get the same checks
  * @returns {{ path: string, branch: string, timings: { step: string, ms: number }[] }}
  */
-export function start({ cwd, issue, type, slug }) {
+export function start({ cwd, issue, type, slug, others = [] }) {
   const branch = branchName(issue, type, slug);
+  const issues = [issue, ...others.map(validIssue)];
+  if (new Set(issues).size !== issues.length) {
+    throw new WorkspaceError(`Issue 编号重复：${issueList(issues)}，没有改动任何东西`);
+  }
   const primary = primaryRoot(cwd);
   const path = worktreePath(primary, issue);
   const timings = [];
@@ -207,10 +281,18 @@ export function start({ cwd, issue, type, slug }) {
     step: 'git fetch',
     ms: timed(() => mustGit(primary, ['fetch', '--quiet', '--prune', 'origin'])),
   });
-  if (existsSync(path)) throw new WorkspaceError(`目录已经存在，没有改动任何东西：${path}`);
-  const taken = localAndRemoteBranches(primary).find((name) => belongsToIssue(issue, name));
-  if (taken) {
-    throw new WorkspaceError(`Issue #${issue} 已经有分支 ${taken}，没有改动任何东西`);
+  const branches = localAndRemoteBranches(primary);
+  for (const each of issues) {
+    const directory = worktreePath(primary, each);
+    if (existsSync(directory)) {
+      throw new WorkspaceError(`目录已经存在，没有改动任何东西：${directory}`);
+    }
+    const taken = branches.find((name) => belongsToIssue(each, name));
+    if (taken) {
+      throw new WorkspaceError(`Issue #${each} 已经有分支 ${taken}，没有改动任何东西`);
+    }
+    const shared = sharedWith(primary, each);
+    if (shared) throw new WorkspaceError(`${sharedMessage(each, shared)}。没有改动任何东西`);
   }
 
   // --no-track: the new branch must not get origin/main as its upstream, or a bare `git push`
@@ -228,6 +310,9 @@ export function start({ cwd, issue, type, slug }) {
         path,
         'origin/main',
       ]);
+      if (others.length > 0) {
+        mustGit(primary, ['config', `branch.${branch}.${ISSUES_KEY}`, issues.join(' ')]);
+      }
       for (const dir of WORK_DIRS) mkdirSync(join(path, '.work', dir), { recursive: true });
     }),
   });
@@ -443,7 +528,7 @@ export function pendingDecision(body) {
  * @param {{
  *   cwd: string, issue: string, type: string, slug: string,
  *   github?: StartGitHub, expectedUser?: string | undefined, run?: Runner,
- *   allowMilestone?: boolean, allowPending?: boolean,
+ *   allowMilestone?: boolean, allowPending?: boolean, others?: string[],
  * }} options
  */
 export async function startIssue({
@@ -456,17 +541,43 @@ export async function startIssue({
   run = runCommand,
   allowMilestone = false,
   allowPending = false,
+  others = [],
 }) {
   const begin = performance.now();
   branchName(issue, type, slug);
-  const preflight = startPreflight({ issue, github, expectedUser, allowMilestone, allowPending });
+  // Every issue is checked before anything changes, and all refusals are shown together, so the
+  // user can answer them at once (#115). The same refusal (the account) is shown only once.
+  const checked = [];
+  const refusals = new Set();
+  for (const each of [issue, ...others]) {
+    try {
+      const result = startPreflight({
+        issue: each,
+        github,
+        expectedUser,
+        allowMilestone,
+        allowPending,
+      });
+      checked.push({ issue: each, ...result });
+    } catch (error) {
+      if (!(error instanceof WorkspaceError)) throw error;
+      refusals.add(error.message);
+    }
+  }
+  const main = checked[0];
+  if (refusals.size > 0 || !main) throw new WorkspaceError([...refusals].join('\n\n'));
   emptyTrash(primaryRoot(cwd));
-  const created = start({ cwd, issue, type, slug });
+  const created = start({ cwd, issue, type, slug, others });
   const installed = await install(created.path, run);
-  const assignMs = timed(() => github.assign(issue));
+  const assignMs = timed(() => {
+    for (const each of checked) github.assign(each.issue);
+  });
   return {
     ...created,
-    ...preflight,
+    title: main.title,
+    milestone: main.milestone,
+    notes: main.notes,
+    issues: checked,
     timings: [
       ...created.timings,
       ...installed,
@@ -487,8 +598,16 @@ export function check({ cwd, issue }) {
   validIssue(issue);
   const top = git(cwd, ['rev-parse', '--show-toplevel']);
   if (!top.ok) return { ok: false, message: `这里不是 Git 仓库：${cwd}` };
-  const expected = worktreePath(primaryRoot(cwd), issue);
+  const primary = primaryRoot(cwd);
+  const expected = worktreePath(primary, issue);
   if (!samePath(top.stdout, expected)) {
+    const shared = sharedWith(primary, issue);
+    if (shared) {
+      return {
+        ok: false,
+        message: `${sharedMessage(issue, shared)}。请运行 check ${shared.main}`,
+      };
+    }
     return {
       ok: false,
       message: `当前目录不是 Issue #${issue} 的工作树。\n  期望：${expected}\n  实际：${resolve(top.stdout)}`,
@@ -501,7 +620,8 @@ export function check({ cwd, issue }) {
       message: `工作树 ${expected} 当前不在 Issue #${issue} 的分支上，实际是：${branch || '（游离的 HEAD）'}`,
     };
   }
-  return { ok: true, message: `Issue #${issue}：${expected}（${branch}）` };
+  const issues = issuesOfBranch(primary, branch);
+  return { ok: true, message: `Issue ${issueList(issues)}：${expected}（${branch}）` };
 }
 
 /**
@@ -718,6 +838,11 @@ export function preflight({ cwd, issue, mergedPrs = findMergedPrs }) {
     commitsInPr: false,
     problems,
   };
+  const shared = !registered && !branch ? sharedWith(primary, issue) : undefined;
+  if (shared) {
+    problems.push(`${sharedMessage(issue, shared)}。请运行 done ${shared.main}`);
+    return report;
+  }
   if (!registered && !branch) {
     problems.push(
       directory
@@ -1057,7 +1182,7 @@ export function holdersOf(path, processes, self = process.pid) {
  * @typedef {{
  *   issue: (issue: string) => { state: string, title: string, milestone: string | null },
  *   milestoneOpen: (title: string) => number | null,
- *   pr: (pr: number) => { body: string, comments: string[] },
+ *   pr: (pr: number) => { body: string, comments: string[], closes?: number[] },
  * }} DoneGitHub
  */
 
@@ -1085,9 +1210,15 @@ export function doneGithubCli(cwd) {
       return all.find((milestone) => milestone.title === title)?.open_issues ?? null;
     },
     pr: (pr) => {
-      /** @type {{ body: string, comments: { body: string }[] }} */
-      const data = JSON.parse(gh(cwd, ['pr', 'view', String(pr), '--json', 'body,comments']));
-      return { body: data.body, comments: data.comments.map((comment) => comment.body) };
+      /** @type {{ body: string, comments: { body: string }[], closingIssuesReferences: { number: number }[] }} */
+      const data = JSON.parse(
+        gh(cwd, ['pr', 'view', String(pr), '--json', 'body,comments,closingIssuesReferences']),
+      );
+      return {
+        body: data.body,
+        comments: data.comments.map((comment) => comment.body),
+        closes: data.closingIssuesReferences.map((reference) => reference.number),
+      };
     },
   };
 }
@@ -1095,7 +1226,10 @@ export function doneGithubCli(cwd) {
 /**
  * `done --dry-run` (#16, 做法 1): the preflight plus what the skill needs to finish in one go,
  * changing nothing: the issue and its milestone, the PR's follow-ups and decision record, the
- * comment of an earlier `/done` run, and the processes that hold the worktree.
+ * comment of an earlier `/done` run, and the processes that hold the worktree. When the pull
+ * request or the branch covers more than one issue, `issues` lists the state of each (#115);
+ * `linked` is false for one the pull request does not close: a hint for the report, not a
+ * refusal, because the code is merged and an issue may have been split off on purpose.
  * @param {{
  *   cwd: string,
  *   issue: string,
@@ -1115,6 +1249,19 @@ export function dryRun({
   const hub = github ?? doneGithubCli(report.primary);
   const info = hub.issue(issue);
   const pr = report.pr === null ? null : hub.pr(report.pr);
+  const listed = report.branch ? issuesOfBranch(report.primary, report.branch) : [];
+  const all = [...new Set([Number(issue), ...listed, ...(pr?.closes ?? [])])];
+  const issues = all.map((number) => {
+    const each = number === Number(issue) ? info : hub.issue(String(number));
+    return {
+      issue: number,
+      state: each.state,
+      title: each.title,
+      milestone: each.milestone,
+      milestoneOpen: each.milestone === null ? null : hub.milestoneOpen(each.milestone),
+      linked: pr?.closes?.includes(number) ?? null,
+    };
+  });
   const previous = pr?.comments.filter((comment) => comment.includes(DONE_MARKER)).at(-1) ?? null;
   return {
     ok: report.problems.length === 0,
@@ -1122,7 +1269,8 @@ export function dryRun({
     issueState: info.state,
     title: info.title,
     milestone: info.milestone,
-    milestoneOpen: info.milestone === null ? null : hub.milestoneOpen(info.milestone),
+    milestoneOpen: issues[0]?.milestoneOpen ?? null,
+    ...(issues.length > 1 ? { issues } : {}),
     followUps: pr ? followUps(pr.body) : null,
     doneComment: previous,
     holders: report.directory ? holdersOf(report.path, processes()) : [],
@@ -1172,26 +1320,33 @@ export function leftoverReport({ path, leftover, removeError }) {
 const seconds = (ms) => `${(ms / 1000).toFixed(1)} 秒`;
 
 const USAGE = `Usage:
-  node scripts/workspace.mjs start <issue> <type> <slug> [--allow-milestone] [--allow-pending]
+  node scripts/workspace.mjs start <issue> <type> <slug> [--with <issue>[,<issue>...]] [--allow-milestone] [--allow-pending]
   node scripts/workspace.mjs check <issue>
   node scripts/workspace.mjs done <issue>... [--dry-run] [--since <commit>]`;
 
 /**
  * @param {string[]} argv
- * @returns {{ positional: string[], flags: Set<string>, since: string | undefined }}
+ * @returns {{ positional: string[], flags: Set<string>, since: string | undefined, others: string[] | undefined }}
  */
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const positional = [];
   const flags = new Set();
   let since;
+  /** @type {string[] | undefined} */
+  let others;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i] ?? '';
     // An empty value is kept, so mainDone can refuse it instead of silently comparing from HEAD.
     if (arg === '--since') since = argv[++i] ?? '';
-    else if (arg.startsWith('--')) flags.add(arg);
+    else if (arg === '--with' || arg.startsWith('--with=')) {
+      // PowerShell splits an unquoted `79,81` into two arguments, so all numbers that follow count.
+      const values = arg === '--with' ? [] : [arg.slice('--with='.length)];
+      while (/^[\d,]+$/.test(argv[i + 1] ?? '')) values.push(argv[++i] ?? '');
+      others = [...(others ?? []), ...values.flatMap((value) => value.split(',')).filter(Boolean)];
+    } else if (arg.startsWith('--')) flags.add(arg);
     else positional.push(arg);
   }
-  return { positional, flags, since };
+  return { positional, flags, since, others };
 }
 
 /**
@@ -1272,18 +1427,30 @@ function mainDone(cwd, issues, flags, since) {
  * @param {string} cwd
  * @param {string[]} args
  * @param {Set<string>} flags
+ * @param {string[] | undefined} others
  */
-async function mainStart(cwd, [issue = '', type = '', slug = ''], flags) {
+async function mainStart(cwd, [issue = '', type = '', slug = ''], flags, others) {
+  if (others?.length === 0) {
+    throw new WorkspaceError('--with 后面要写 Issue 编号，例如 --with 79,81；没有改动任何东西');
+  }
   const result = await startIssue({
     cwd,
     issue,
     type,
     slug,
+    others: others ?? [],
     allowMilestone: flags.has('--allow-milestone'),
     allowPending: flags.has('--allow-pending'),
   });
-  console.log(`Issue #${issue}：${result.title}`);
-  for (const note of result.notes) console.log(note);
+  for (const each of result.issues) {
+    console.log(`Issue #${each.issue}：${each.title}`);
+    for (const note of each.notes) console.log(note);
+  }
+  if (result.issues.length > 1) {
+    console.log(
+      `共用一个工作树和一个 PR：${issueList(result.issues.map((each) => each.issue))}，主编号是 ${issue}`,
+    );
+  }
   console.log(`已创建工作树：${result.path}（分支 ${result.branch}），已指派给自己`);
   console.log('耗时：');
   for (const { step, ms } of result.timings) console.log(`  ${step}：${seconds(ms)}`);
@@ -1293,11 +1460,11 @@ async function mainStart(cwd, [issue = '', type = '', slug = ''], flags) {
 
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
-  const { positional, flags, since } = parseArgs(rest);
+  const { positional, flags, since, others } = parseArgs(rest);
   const cwd = process.cwd();
   try {
     if (command === 'start' && positional.length === 3) {
-      await mainStart(cwd, positional, flags);
+      await mainStart(cwd, positional, flags, others);
     } else if (command === 'check' && positional.length === 1) {
       const result = check({ cwd, issue: positional[0] ?? '' });
       (result.ok ? console.log : console.error)(result.message);

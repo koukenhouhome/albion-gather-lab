@@ -7,6 +7,8 @@ disable-model-invocation: true
 
 要收尾的 Issue：$ARGUMENTS（可以是多个编号，例如 `86 87 95`，按顺序逐个收尾）
 
+几个 Issue 共用一个工作树时（#115）只给主编号；给了并入的编号，脚本会提示主编号是哪个，改用主编号重新运行。PR 的验收框没有勾完不影响收尾，不用提醒。
+
 流程和约定以 `docs/WORKFLOW.md` 第 4 节为准，本技能只说明操作步骤。合并由用户执行；PR 还没合并时不要合并，停下来告诉用户。
 
 确定性的检查都在脚本里（`scripts/workspace.mjs done`），本技能只调用它、处理例外。**整个 `/done` 最多问用户一次**（#16）：受阻的东西在第 2 节一次列全，用户确认一次后全部处理。`/done` 可以重复运行：中断后再运行，已完成的步骤不再重做。
@@ -25,20 +27,21 @@ node scripts/workspace.mjs done <编号>... --dry-run
 
 主目录不在 `main` 上或有改动时 `git pull --ff-only` 会失败：停下来告诉用户。
 
-试运行不改任何东西，每个编号输出一份 JSON：`ok`、`problems`（拒绝的原因）、工作树 `path`、`branch`、`registered`（Git 是否还登记着这个工作树；`false` 表示上一次删到一半）、`pr`、`commitsInPr`、`behind`、`uncommitted`、`issueState`、`milestone` 和 `milestoneOpen`（里程碑还剩几个未关闭）、`followUps`（PR 的 `### 后续` 按执行者分好：`claude`、`user`、`issue`、`untagged`，另有 `decisions` 是 `### 决定记录` 的原文）、`doneComment`（上一次 `/done` 留的检查记录）、`holders`（可执行文件或命令行在工作树里的进程）。
+试运行不改任何东西，每个编号输出一份 JSON：`ok`、`problems`（拒绝的原因）、工作树 `path`、`branch`、`registered`（Git 是否还登记着这个工作树；`false` 表示上一次删到一半）、`pr`、`commitsInPr`、`behind`、`uncommitted`、`issueState`、`milestone` 和 `milestoneOpen`（里程碑还剩几个未关闭）、`followUps`（PR 的 `### 后续` 按执行者分好：`claude`、`user`、`issue`、`untagged`，另有 `decisions` 是 `### 决定记录` 的原文）、`doneComment`（上一次 `/done` 留的检查记录）、`holders`（可执行文件或命令行在工作树里的进程）。PR 或工作树有多个 Issue 时另有 `issues`：每个 Issue 的状态、里程碑和 `linked`（PR 有没有关联它）。
 
 - `ok` 为 `false` 的编号：把 `problems` 原样告诉用户，这个编号**不收尾**（其余编号照常）。脚本拒绝的情况（有未提交的改动、本地有 PR 里没有的提交、PR 没合并、取不到 PR 的最新提交）不放宽，也不绕过：不用 `git worktree remove --force`，不手动删目录，不自己 `git branch -D`。
-- Issue 还开着（`issueState` 不是 `CLOSED`）：告诉用户，不要自己关闭。
+- Issue 还开着（`issueState` 或 `issues` 里的 `state` 不是 `CLOSED`）：告诉用户，不要自己关闭。`linked` 为 `false` 的是清单里有、PR 却没有关联的：可能是中途拆出去的，也可能是漏写了 `Closes`，写进汇报，不阻止收尾。
 
 ## 2. 列出受阻的东西，最多问一次
 
 对每个要收尾的工作树：
 
 1. 用 `mcp__ccd_session_mgmt__list_sessions` 找出工作目录是该工作树、还没归档的会话（先 `linked: true`，找不到再不加）。分成：空闲的；开着 Remote Control 的（`remoteControlActive`）；正在运行的；命令行里开的（Claude 归档不了）。
+   - **在主目录里运行的专属会话**（远程操作时的交接，#115）：再找工作目录是主目录、标题以 `#<编号>` 开头（后面是 `+`、`【` 或空格，`#80` 不匹配 `#801`）的会话。标题只是线索，不当作证明：每一个都放进下面的提问，请用户确认后才归档。当前会话、标题以“调度”开头的会话不算，永远不归档。
 2. 试运行的 `holders`：在工作树里运行的程序（例如工作树 `.venv` 里的 Python 跑着工作台或录像）。
 3. 只把“当前目录”放在工作树里的终端，Windows 不用管理员权限查不到，这里不列；第 3 节删不掉时再报告，不提权。
 
-**全部空闲、没有 Remote Control、没有占用进程**：不问，直接进入第 3 节（调用 `/done` 就是同意归档空闲的会话、删除工作树和分支、快进主目录，`docs/WORKFLOW.md` 第 4 节第 6 条）。
+**全部空闲、没有 Remote Control、没有占用进程，也没有在主目录里运行的专属会话**：不问，直接进入第 3 节（调用 `/done` 就是同意归档空闲的会话、删除工作树和分支、快进主目录，`docs/WORKFLOW.md` 第 4 节第 6 条）。
 
 **否则问一次**，把所有编号的受阻项放进同一个问题：每项写会话链接或进程（PID、名字、路径）和原因，说明确认后会做什么（断开 Remote Control、停止会话、结束进程，然后归档、删除）。命令行里开的会话 Claude 处理不了，请用户自己关掉。用户不同意的编号跳过，其余照常。
 
@@ -52,7 +55,7 @@ node scripts/workspace.mjs done <编号>... --dry-run
    - `followUps.untagged`（旧 PR 没有执行者标记）：判断能否由 Claude 完成；要登录网页、在游戏里操作的归给用户。
    - `followUps.decisions`（#13）：“跟进”一列写的 Issue 都要已经存在（`gh issue view <编号> --json state,title`）；缺的列进汇报，先问用户再建。
 2. **处理受阻项**（只在第 2 节用户确认之后）：开着 Remote Control 的会话先用 `mcp__ccd_session_mgmt__set_remote_control` 断开；正在运行的会话用 `mcp__ccd_session_mgmt__stop_session` 停止；占用进程用 `Stop-Process -Id <PID>` 结束（只结束试运行列出、用户确认过的）。
-3. **归档会话**：用 `mcp__ccd_session_mgmt__archive_session` 归档工作目录是该工作树的会话，记下归档了哪些。归档后等会话进程退出再删（#16）：`list_sessions` 返回了 `pid` 的，运行 `Wait-Process -Id <pid> -Timeout 15 -ErrorAction SilentlyContinue`；没有 `pid` 时跳过。
+3. **归档会话**：用 `mcp__ccd_session_mgmt__archive_session` 归档工作目录是该工作树的会话，以及用户在第 2 节确认过的主目录里的专属会话，记下归档了哪些。归档后等会话进程退出再删（#16）：`list_sessions` 返回了 `pid` 的，运行 `Wait-Process -Id <pid> -Timeout 15 -ErrorAction SilentlyContinue`；没有 `pid` 时跳过。
 
 然后在主目录一次运行所有编号：
 
@@ -73,7 +76,7 @@ node scripts/workspace.mjs done <编号>... --since <第 1 节记下的提交号
 
 所有编号合在一份汇报里：
 
-- 每个编号：删除了哪个工作树和分支、PR 编号；`接着上一次没做完的收尾`、移到回收目录的文件、落后于 PR 最新提交（转告：验收时工作树可能没有按 `docs/WORKFLOW.md` 第 4 节第 1 步同步）这些提示原样转告；没有收尾的编号和原因；
+- 每个编号：删除了哪个工作树和分支、PR 编号，共用时列出全部 Issue 和各自的状态；`接着上一次没做完的收尾`、移到回收目录的文件、落后于 PR 最新提交（转告：验收时工作树可能没有按 `docs/WORKFLOW.md` 第 4 节第 1 步同步）这些提示原样转告；没有收尾的编号和原因；
 - 完成了哪些合并后的检查（PR 评论的链接）；
 - **交给用户的清单**：所有 `[用户]` 条目，以及没有链接的 `[另开 Issue]` 条目；
 - 归档、停止、断开了哪些会话，结束了哪些进程；还要用户自己关闭的；

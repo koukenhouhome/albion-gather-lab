@@ -16,7 +16,7 @@ import {
   refuseEdit,
   unfinishedWorktrees,
 } from './claude-hooks.mjs';
-import { issueOfBranch, listWorktrees, primaryRoot } from './workspace.mjs';
+import { issueOfBranch, issuesOfBranch, listWorktrees, primaryRoot } from './workspace.mjs';
 
 /** node:test has no `it.each`; this adds a table form (rows spread, %s and %j in titles). */
 function each(table) {
@@ -387,6 +387,16 @@ describe('describeRole', () => {
     assert.ok(!line.includes('读不出 Issue 编号'));
   });
 
+  it('names every issue of a shared worktree, main issue first (#115 标准 6)', () => {
+    const line = describeRole('worktree', 'feat/80-example', [80, 79]);
+    assert.ok(line.includes('这是 Issue #80、#79 的专属会话，只处理这 2 个 Issue'));
+    assert.ok(line.includes('命令里用主编号 80'));
+    assert.strictEqual(
+      describeRole('worktree', 'feat/80-example', [80]),
+      describeRole('worktree', 'feat/80-example'),
+    );
+  });
+
   it('falls back to a line without a number when the branch name has none', () => {
     for (const branch of ['claude/quirky-name', '（游离的 HEAD）']) {
       const line = describeRole('worktree', branch);
@@ -516,7 +526,10 @@ describe('with the real repository', () => {
     const branch = head.stdout.trim() || '（游离的 HEAD）';
     const here = placeOf(REPO) === 'primary' ? 'primary' : 'worktree';
     const description = describeWorkspace(REPO, { merged: () => undefined });
-    assert.strictEqual(description?.split('\n')[1], describeRole(here, branch));
+    assert.strictEqual(
+      description?.split('\n')[1],
+      describeRole(here, branch, issuesOfBranch(REPO, branch)),
+    );
   });
 
   it('recognises its own checkout and nothing else', () => {
