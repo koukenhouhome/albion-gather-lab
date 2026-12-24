@@ -90,10 +90,10 @@ node scripts/workspace.mjs done <编号>... --since <第 1 节记下的提交号
 先数一次收集箱（所有编号处理完之后，只数一次）：
 
 ```powershell
-gh issue view 117 --json state,comments --jq '.state, ([.comments[].body | splits("\r?\n") | select(startswith("- [ ]"))] | {open: (map(select(test("→ *观察") | not)) | length), watching: (map(select(test("→ *观察"))) | length)})'
+gh issue view 117 --json state,comments --jq '.state, ([.comments[].body | splits("\r?\n") | select(startswith("- [ ]"))] | {open: (map(select(test("→ *观察[：:]") | not)) | length), watching: (map(select(test("→ *观察[：:]"))) | length)})'
 ```
 
-第一行是 #117 的状态，不是 `OPEN` 时不提收集箱；`open` 是没处理的条数，`watching` 是回顾后写了 `→ 观察` 的条数（不算没处理）。命令失败时写“没查到”，不写 0。
+第一行是 #117 的状态，不是 `OPEN` 时不提收集箱；`open` 是没处理的条数，`watching` 是回顾后写了 `→ 观察：…` 的条数（不算没处理）。命令失败时写“没查到”，不写 0。
 
 所有编号合在一份汇报里：
 
