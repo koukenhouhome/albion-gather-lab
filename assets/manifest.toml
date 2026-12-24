@@ -234,3 +234,16 @@ files = 2284
 size = 6973773495
 sha256 = "4b6546120237668b95865a47a4f6f52d45122c34d8254521b805e6bbf0bce188"
 file_list = "assets/datasets/node_done_tune_v2.files.tsv"
+
+# Recorded after the tracker's rules were fixed (commit 8b38844); labelled by eye without running
+# any detector, the state tree or the tracker; evaluated once.
+[[assets]]
+id = "node_done_holdout_v3"
+kind = "dataset"
+description = "25 clips from 2 or more game logins (s23, s24, s25), night to day: 23 tin ore nodes gathered to 0/9, 2 of them with a live tin node close by, and 4 gatherings broken off; never used to tune the node-done tracker (#106)."
+purpose = "holdout_test"
+path = "datasets/node_done_holdout_v3"
+files = 1586
+size = 4870440495
+sha256 = "180c530effcb845b765f2a021d5bdd6d4d07293a6fb776abfee46f2e67685b0f"
+file_list = "assets/datasets/node_done_holdout_v3.files.tsv"
