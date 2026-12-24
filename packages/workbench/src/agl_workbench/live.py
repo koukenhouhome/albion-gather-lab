@@ -290,7 +290,9 @@ class LiveMonitor:
             run_id=self._workbench.run_id,
             changes=changes,
             boxes=self._boxes(peek),
-            combat=combat_lines(combat, now_ns),
+            combat=combat_lines(
+                combat, now_ns, None if frame is None else (frame.meta.width, frame.meta.height)
+            ),
             hits=tuple(
                 HitLine(
                     clock=self._clock((now_ns - hit.ts.monotonic_ns) // 10**6),
@@ -487,8 +489,11 @@ class LiveMonitor:
         return tuple(sorted(boxes.values(), key=_area, reverse=True))
 
 
-def combat_lines(view: CombatView, now_ns: int) -> tuple[CombatLine, ...]:
-    """The fast look's last reading in words."""
+def combat_lines(
+    view: CombatView, now_ns: int, size: tuple[int, int] | None
+) -> tuple[CombatLine, ...]:
+    """The fast look's last reading in words. A picture of another `size` than the rectangles were
+    measured on is said to be that, and not to lack the name plate."""
     lines: list[CombatLine] = []
     if view.problem is not None:
         lines.append(CombatLine("读取出错", view.problem, alert=True))
@@ -498,10 +503,16 @@ def combat_lines(view: CombatView, now_ns: int) -> tuple[CombatLine, ...]:
         return tuple(lines)
     age_s = max(0.0, (now_ns - reading.ts.monotonic_ns) / 1e9)
     old = age_s > STALE_READING_S
-    situation = "左上角没有玩家名牌" if reading.situation is None else SITUATIONS[reading.situation]
-    lines.append(
-        CombatLine("情况", situation, alert=reading.situation is Situation.FIGHTING and not old)
-    )
+    wrong_size = None if size == CALIBRATED_SIZE else size
+    if wrong_size is not None:
+        wanted = "x".join(map(str, CALIBRATED_SIZE))
+        situation = f"读不了：画面是 {wrong_size[0]}x{wrong_size[1]}，只校准过 {wanted}"
+    elif reading.situation is None:
+        situation = "左上角没有玩家名牌"
+    else:
+        situation = SITUATIONS[reading.situation]
+    fighting = reading.situation is Situation.FIGHTING and not old
+    lines.append(CombatLine("情况", situation, alert=wrong_size is not None or fighting))
     if reading.hp is not None and reading.mp is not None:
         lines.append(
             CombatLine("玩家", f"HP {gauge_text(reading.hp)}，MP {gauge_text(reading.mp)}")

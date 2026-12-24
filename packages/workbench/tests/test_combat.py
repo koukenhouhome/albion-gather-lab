@@ -23,7 +23,7 @@ from agl_workbench.combat import (
     CombatMonitor,
 )
 from agl_workbench.evidence import frame_path
-from agl_workbench.live import LiveMonitor
+from agl_workbench.live import LiveMonitor, combat_lines
 from agl_workbench.testing import RUN_ID, WorkbenchRig
 
 LOOK_S = 0.05
@@ -263,6 +263,17 @@ def test_the_live_page_shows_the_reading_and_the_hits(
 def _shown(rig: WorkbenchRig, client: TestClient) -> str:
     rig.workbench.combat.look_once()
     return client.get("/live/state").text
+
+
+def test_a_picture_of_another_size_is_said_to_be_that(rig: WorkbenchRig) -> None:
+    rig.see_game()
+    rig.workbench.combat.look_once()
+    view = rig.workbench.combat.view()
+    now_ns = rig.workbench.now_ns()
+    situation = combat_lines(view, now_ns, (3840, 2160))[0]
+    assert situation.text == "读不了：画面是 3840x2160，只校准过 1920x1080"
+    assert situation.alert
+    assert combat_lines(view, now_ns, (1920, 1080))[0].text == "左上角没有玩家名牌"
 
 
 def test_an_old_reading_is_marked_as_old(watching: WorkbenchRig) -> None:
