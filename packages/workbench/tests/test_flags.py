@@ -2,8 +2,10 @@
 
 import csv
 import html
+import threading
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -14,7 +16,8 @@ from fastapi.testclient import TestClient
 from agl_agent.state import GAME_TREE, VISIBLE
 from agl_agent.state_eval.labels import leaf_paths
 from agl_io.capture import Pixels
-from agl_io.testing import GEOMETRY
+from agl_io.testing import GEOMETRY, make_frame
+from agl_workbench import flags
 from agl_workbench.flags import FLAG_COLUMNS, FLAGS_FILE, FlagStore, leaf_states
 from agl_workbench.live import HELD_KEPT, HOLD_S, LOOKS_KEPT, WATCH_IDLE_S, LiveMonitor
 from agl_workbench.recorder import MAX_NOTE_CHARS, TARGETS
@@ -214,6 +217,64 @@ def test_a_failed_write_leaves_nothing_and_keeps_the_form(
     assert 'value="kept"' in failed.text
     assert not (rig.config.flags_dir / RUN_ID / "f0.png").exists()
     assert send("/live/flag", frame=0, expected="login").status_code == 200
+
+
+def test_a_cut_off_row_is_taken_back(
+    rig: WorkbenchRig, client: TestClient, send: Send, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.see_game()
+    client.get("/live/state")
+    send("/live/flag/open", frame=0)
+    send("/live/flag", frame=0, expected="login")
+    whole = flags.append_bytes
+
+    def disk_full(path: Path, data: bytes) -> None:
+        whole(path, data[: len(data) // 2])
+        raise OSError("no space left on device")
+
+    send("/live/flag/open", frame=0)
+    with monkeypatch.context() as patch:
+        patch.setattr(flags, "append_bytes", disk_full)
+        assert send("/live/flag", frame=0, expected="loading").status_code == 409
+    assert (rig.config.flags_dir / RUN_ID / "f0.png").exists()  # the first mark still needs it
+    assert send("/live/flag", frame=0, expected="none", note="again").status_code == 200
+    assert [row["expected"] for row in rows(rig)] == ["login", "none"]
+
+
+def test_the_list_of_marks_does_not_wait_for_a_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FlagStore(tmp_path, RUN_ID, TARGETS)
+    writing, go_on = threading.Event(), threading.Event()
+
+    def slow(path: Path, data: bytes) -> None:
+        writing.set()
+        assert go_on.wait(10)
+
+    monkeypatch.setattr(flags, "append_bytes", slow)
+    now = datetime(2026, 12, 24, 12, 0, 0)
+    saver = threading.Thread(
+        target=lambda: store.save(
+            make_frame(1, 1, GEOMETRY),
+            judged="unknown",
+            tree_version=8,
+            captured=now,
+            flagged=now,
+            expected="login",
+            note="",
+        )
+    )
+    reader = threading.Thread(target=lambda: store.recent(5), daemon=True)
+    saver.start()
+    try:
+        assert writing.wait(10)
+        reader.start()
+        reader.join(5)
+        assert not reader.is_alive()
+    finally:
+        go_on.set()
+        saver.join(10)
+    assert [flag.frame_id for flag in store.recent(5)] == [1]
 
 
 # --- criterion 4: only our own page may write ---------------------------------------------------

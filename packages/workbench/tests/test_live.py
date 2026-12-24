@@ -1,5 +1,6 @@
 """The live page: the state tree once a second, read only (Issue #67)."""
 
+import re
 import threading
 from typing import Any
 
@@ -398,6 +399,17 @@ def test_the_margin_is_scaled_by_absent_and_present() -> None:
     close = margin(NAME_PLATE, 0.52)
     assert (close.held, close.near) == (True, True)
     assert not margin(NAME_PLATE, 0.8).near
+
+
+def test_only_mark_buttons_have_the_mark_class(rig: WorkbenchRig, client: TestClient) -> None:
+    # live.js takes a click on anything of class `mark` as "mark this frame".
+    rig.see_game()
+    rig.push(pixels=with_hud())
+    fragment = client.get("/live/state").text
+    marked = re.findall(r'<(\w+)[^>]*class="mark[ "][^>]*>', fragment)
+    assert marked
+    assert set(marked) == {"button"}
+    assert 'class="zero"' in fragment
 
 
 def test_feature_values_come_from_numbers_only() -> None:

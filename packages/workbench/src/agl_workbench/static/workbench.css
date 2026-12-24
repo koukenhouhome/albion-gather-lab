@@ -504,7 +504,7 @@ main:has(#show-regions:not(:checked)) .regions {
   font-weight: 600;
 }
 
-.margin .mark {
+.margin .zero {
   fill: var(--text);
 }
 

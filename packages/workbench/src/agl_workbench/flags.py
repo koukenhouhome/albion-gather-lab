@@ -11,8 +11,10 @@ A frame marked twice has two rows; the later one is the correction. Nothing is e
 the size limit of the frames directory (`evidence.clean_up`) does not cover the flags.
 """
 
+import contextlib
 import csv
 import io
+import os
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -86,7 +88,10 @@ class FlagStore:
     def __init__(self, root: Path, run_id: str, targets: Targets) -> None:
         self.states = leaf_states(targets)
         self._frames = FrameStore(root, run_id)
+        self._write_lock = threading.Lock()
+        """Held while a PNG and its row are written (some tenths of a second)."""
         self._lock = threading.Lock()
+        """Guards `_saved` only, so that `recent` never waits for the disk."""
         self._saved: list[Flag] = []
 
     @property
@@ -136,7 +141,7 @@ class FlagStore:
             expected=expected,
             note=note,
         )
-        with self._lock:
+        with self._write_lock:
             new = not path.exists()
             self._frames.save_frame(frame)
             try:
@@ -145,15 +150,27 @@ class FlagStore:
                 if new:
                     path.unlink(missing_ok=True)
                 raise
-            self._saved.append(flag)
+            with self._lock:
+                self._saved.append(flag)
         return flag
 
     def _append(self, flag: Flag) -> None:
+        """Add the row, whole or not at all: a cut-off one would swallow the next."""
         table = self.directory / FLAGS_FILE
+        size = table.stat().st_size if table.exists() else 0
         text = io.StringIO()
         writer = csv.writer(text, lineterminator="\n")
-        if not table.exists():
+        if size == 0:
             writer.writerow(FLAG_COLUMNS)
         writer.writerow([getattr(flag, column) for column in FLAG_COLUMNS])
-        with table.open("a", encoding="utf-8", newline="") as file:
-            file.write(text.getvalue())
+        try:
+            append_bytes(table, text.getvalue().encode("utf-8"))
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.truncate(table, size)
+            raise
+
+
+def append_bytes(path: Path, data: bytes) -> None:
+    with path.open("ab") as file:
+        file.write(data)
