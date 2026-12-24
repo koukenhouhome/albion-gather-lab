@@ -234,14 +234,13 @@ class NodeDoneTracker:
             return None  # neither confirms nor resets a run (module docstring)
         self._phase = Phase.SETTLING
         shift = self._picture_shift(nodes, now)
-        if shift != STILL and (shift is None or not self._shift_decides(nodes, shift)):
+        if shift is None or (shift != STILL and not self._shift_decides(nodes, shift)):
             self._run = None  # moved, and the gathered node cannot be told: undecided
             return None
-        live = (
-            self._gathered_node_live(nodes)
-            if shift == STILL
-            else self._shifted_node_live(nodes, shift)
-        )
+        if shift == STILL:
+            live = self._gathered_node_live(nodes)
+        else:
+            live = self._shifted_node_live(nodes, shift)
         run = self._run
         if run is None or run.live != (live is not None):
             run = _Run(
