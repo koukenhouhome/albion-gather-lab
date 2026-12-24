@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from agl_agent.nodes import RawDetection
 from agl_agent.policy import Rule
+from agl_agent.state.combat.testing import draw_hud
 from agl_contracts import (
     Actor,
     AuditKind,
@@ -171,6 +172,22 @@ def test_a_target_plate_takes_the_lease_from_the_agent(ready: WorkbenchRig) -> N
     assert len(agent_actions(ready)) == 1  # nothing after the target plate
 
 
+def test_a_fight_without_a_target_plate_takes_the_lease_from_the_agent(
+    ready: WorkbenchRig,
+) -> None:
+    """The gap the guard had before the glow counted (Issue #134, criterion 6)."""
+    start_slow(ready)
+    ready.push(pixels=draw_hud(glow=True))
+
+    assert ready.workbench.guard_once() is Reason.ENGAGED
+
+    run = ready.workbench.agent.join(WAIT_S)
+    assert run is not None
+    assert (run.outcome, run.reason) == (AgentOutcome.LOST_INPUT, Reason.ENGAGED.value)
+    assert agent_decisions(ready)[-1].kind is DecisionKind.HAND_BACK
+    assert len(agent_actions(ready)) == 1
+
+
 def test_the_guard_refuses_a_lease_taken_under_a_target_plate(ready: WorkbenchRig) -> None:
     ready.push(pixels=in_game(target=True))
     ready.workbench.start_agent()
@@ -273,6 +290,7 @@ def test_without_a_detector_the_agent_cannot_start(rig: WorkbenchRig) -> None:
         rig.decisions,
         frames_dir=rig.config.frames_dir,
         recordings_dir=rig.config.recordings_dir,
+        avatars_dir=rig.config.avatars_dir,
         background=False,
         no_detector="no detect group",
     )

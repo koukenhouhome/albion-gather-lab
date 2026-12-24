@@ -26,7 +26,8 @@ but it does stop a `node_done`, whose only purpose is to leave that evidence.
 
 The guard (Issue #56, ADR 0012 decision 3): while Claude holds the lease, a thread looks at the
 newest frame every `GUARD_INTERVAL_S` and runs the state tree on it when it is new. When the game
-layer reads `engaged` (the target plate is up: attacked, or only a target selected), it revokes
+layer reads `engaged` (the target plate is up: attacked, or only a target selected; or, since #134,
+the player's portrait glows: in a fight, even while the target plate is missing), it revokes
 Claude's lease through the controller, which releases everything held and cuts a running sequence
 short; the frame is saved as evidence on a thread of its own, so saving never delays the next
 check, and a failure to save is printed to the workbench's console. Claude's next input call is
@@ -66,6 +67,11 @@ saved on threads of their own, a `node_done` clip included (Issue #89, decision 
 not stop for five seconds after every node. A failure to save shows in the agent's status and on
 the console, and the record stays.
 
+The fast look (Issue #134): a `CombatMonitor` reads the health bars and the portraits from the
+newest frame about 20 times a second for the live page and, later, the counterattack rules. The
+guard does not use it: the guard judges its own frame with the state tree, whose `engaged` includes
+the glow, so nothing that goes wrong in the fast look can weaken it.
+
 Watching (Issue #67): `peek_state` runs the same tree for the live page and changes nothing that
 input depends on: it pins no frame, keeps no snapshot and does not count its frame as seen, so the
 page can poll as often as it likes without pushing out the snapshots Claude's input names.
@@ -88,7 +94,7 @@ from typing import Final
 from pydantic import ValidationError
 
 from agl_agent.policy import GatherParams
-from agl_agent.state import ENGAGED, GAME_TREE, Classification, Scene, has_picture
+from agl_agent.state import ENGAGED, FIGHTING, GAME_TREE, Classification, Scene, has_picture
 from agl_contracts import (
     Action,
     ActionIntent,
@@ -115,7 +121,9 @@ from agl_io.input import (
 from agl_io.window import GameProbe
 from agl_workbench.agent_host import AgentHost, AgentOutcome
 from agl_workbench.agent_task import DetectorFactory, RuleAgentTask
+from agl_workbench.avatars import AvatarFiles
 from agl_workbench.change import changed_regions
+from agl_workbench.combat import CombatMonitor
 from agl_workbench.decisions import DecisionSink, new_run_id
 from agl_workbench.evidence import (
     CLIP_AFTER_S,
@@ -211,6 +219,7 @@ class Workbench:
         *,
         frames_dir: Path,
         recordings_dir: Path,
+        avatars_dir: Path,
         run_id: str | None = None,
         commit: str = "unknown",
         now_ns: Callable[[], int] = time.monotonic_ns,
@@ -226,8 +235,9 @@ class Workbench:
         """`background=False` starts no watcher threads; tests drive those by hand.
 
         `frames_dir` keeps the frames decisions cite, one directory per run (Issue #55);
-        `recordings_dir` the recordings (Issue #68); `disk_free` replaces the free-space probe
-        of the recorder and the status in tests; `alert` the beep when the game cannot be
+        `recordings_dir` the recordings (Issue #68); `avatars_dir` the pictures of the player's
+        portrait the fast look compares hits with (Issue #134); `disk_free` replaces the free-space
+        probe of the recorder and the status in tests; `alert` the beep when the game cannot be
         brought to the foreground (Issue #39); `detector` loads the agent's node detector, and
         `no_detector` says why there is none (Issue #89); `agent_params` and `agent_tick_s` replace
         the agent's rules' settings and pace in tests."""
@@ -294,6 +304,14 @@ class Workbench:
             background=background,
             disk_free=disk_free,
         )
+        self._combat = CombatMonitor(
+            eyes.latest,
+            AvatarFiles(avatars_dir),
+            run_id=self._run_id,
+            save_frame=self._save_unknown_level,
+            now_ns=now_ns,
+            background=background,
+        )
 
     @property
     def background(self) -> bool:
@@ -319,6 +337,17 @@ class Workbench:
             self._sampler.start()
             self._guard = threading.Thread(target=self._guard_loop, name="agl-guard", daemon=True)
             self._guard.start()
+            self._combat.start()
+
+    @property
+    def combat(self) -> CombatMonitor:
+        """The fast look at the health bars and the hits it saw (Issue #134)."""
+        return self._combat
+
+    def _save_unknown_level(self, frame: Frame) -> None:
+        """Keep a frame whose target has a level nobody has cut a picture of yet (Issue #135)."""
+        path = self._store.save_frame(frame)
+        print(f"combat: a target of unknown level, frame saved: {path}", flush=True)
 
     @property
     def agent(self) -> AgentHost:
@@ -446,6 +475,9 @@ class Workbench:
         try:
             self._controller.close()
         finally:
+            # After the controller: letting go of held keys never waits for the fast look.
+            with contextlib.suppress(Exception):
+                self._combat.close()
             self._eyes.close()
 
     @property
@@ -530,7 +562,8 @@ class Workbench:
         if ENGAGED not in result.states:
             return None
         self._note_frame(frame)
-        detail = f"target plate in frame {frame_id} (run {self._run_id})"
+        seen = "fight" if FIGHTING in result.states else "target plate"
+        detail = f"{seen} in frame {frame_id} (run {self._run_id})"
         return self._guard_revoke(lease, Reason.ENGAGED, detail, frame)
 
     def _guard_revoke(
@@ -995,7 +1028,8 @@ class Workbench:
         """Take the input lease for Claude; raises `LeaseDeniedError` saying why not.
 
         The guard looks at the newest frame for the new lease before this returns: while the
-        target plate is up the lease is revoked at once and refused with `engaged` (Issue #56)."""
+        target plate is up, or the portrait glows from a fight, the lease is revoked at once and
+        refused with `engaged` (Issues #56 and #134)."""
         with self._lease_lock:
             self._lease = self._controller.acquire_lease(Issuer.CLAUDE, duration_s)
             lease = self._lease

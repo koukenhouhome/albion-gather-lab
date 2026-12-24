@@ -78,6 +78,7 @@ class WorkbenchRig:
             self.decisions,
             frames_dir=self.config.frames_dir,
             recordings_dir=self.config.recordings_dir,
+            avatars_dir=self.config.avatars_dir,
             run_id=RUN_ID,
             commit="abc1234",
             now_ns=self.clock.now_ns,

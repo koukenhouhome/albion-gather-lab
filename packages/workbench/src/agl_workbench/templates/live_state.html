@@ -58,6 +58,32 @@
   {% endif %}
 </div>
 
+<section class="combat timeline">
+  <h2>战斗读数（左上角，和下面的状态树分开读）</h2>
+  <dl class="details">
+    {% for line in view.combat %}
+    <dt>{{ line.name }}</dt>
+    <dd class="{{ 'alert-text' if line.alert else '' }}">{{ line.text }}</dd>
+    {% endfor %}
+  </dl>
+  {% if view.hits %}
+  <h3>最近的挨打</h3>
+  <ol>
+    {% for hit in view.hits %}
+    <li>
+      <span class="num">{{ hit.clock }}</span>
+      <span class="num"
+        ><a class="frame-link" href="/frames/{{ view.run_id }}/{{ hit.frame_id }}"
+          >#{{ hit.frame_id }}</a
+        ></span
+      >
+      <span>{{ hit.text }}</span>
+    </li>
+    {% endfor %}
+  </ol>
+  {% endif %}
+</section>
+
 {% for layer in view.layers %}
 <section class="layer">
   <h2>
