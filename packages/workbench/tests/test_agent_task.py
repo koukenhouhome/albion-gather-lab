@@ -214,9 +214,10 @@ def test_claude_cannot_take_input_while_the_agent_runs(ready: WorkbenchRig) -> N
 def test_no_nodes_in_view_hands_back_and_finishes(ready: WorkbenchRig) -> None:
     ready.detector.detections = []
     ready.workbench.start_agent()
-    # The fake clock only moves when the test moves it: 3 s and 3 new frames confirm "none".
+    # The fake clock only moves when the test moves it: 3 s and 3 new frames confirm "none", twice:
+    # before and after the step aside (#113).
     until(lambda: bool(agent_decisions(ready)), "no wait recorded")
-    for _ in range(4):
+    for _ in range(8):
         ready.clock.advance(1)
         ready.push(pixels=in_game())
         time.sleep(0.05)
@@ -224,8 +225,11 @@ def test_no_nodes_in_view_hands_back_and_finishes(ready: WorkbenchRig) -> None:
     assert run is not None
     assert run.outcome is AgentOutcome.FINISHED
     kinds = [(r.kind, r.reason.split(":")[0]) for r in agent_decisions(ready)]
-    assert kinds[0] == (DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)
-    assert kinds[-1] == (DecisionKind.HAND_BACK, Rule.NO_NODES_IN_VIEW)
+    assert kinds == [
+        (DecisionKind.WAIT, Rule.CONFIRM_NO_NODES),
+        (DecisionKind.INPUT, Rule.STEP_ASIDE),
+        (DecisionKind.HAND_BACK, Rule.NO_NODES_IN_VIEW),
+    ]
     assert ready.controller.status().lease_holder is None
 
 
