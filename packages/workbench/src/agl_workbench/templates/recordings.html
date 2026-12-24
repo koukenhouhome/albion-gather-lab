@@ -1,0 +1,64 @@
+{% extends "base.html" %} {% block title %}录像 · 工作台{% endblock %} {% block main_class %}wide{%
+endblock %} {% block content %}
+<h1>录像</h1>
+<p class="note">
+  {{ root }} 里的录像，最新的在上面。只读：页面不改、不删任何文件。没有 recording.json 的是 #68
+  之前手工录的目录，只知道目录名和帧数。
+</p>
+
+<form class="filters" method="get" action="/recordings">
+  <label>来源 {{ source_select }}</label>
+  <label>会话 {{ session_select }}</label>
+  <label>目标 {{ target_select }}</label>
+  <label>停止原因 {{ stop_select }}</label>
+  <button type="submit">筛选</button>
+  <a href="/recordings">全部</a>
+</form>
+
+{% if read_error %}
+<p class="alert-text">读不了录像目录：{{ read_error }}</p>
+{% endif %}
+<p role="status">
+  {{ recordings | length }} 段{% if recordings | length != total %}（共 {{ total }} 段）{% endif %}
+</p>
+{% if recordings %}
+<table class="decisions recordings">
+  <thead>
+    <tr>
+      <th>录像</th>
+      <th>目标</th>
+      <th>备注</th>
+      <th>帧数</th>
+      <th>丢帧</th>
+      <th>时长</th>
+      <th>停止原因</th>
+      <th>开始时间</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in recordings %}
+    <tr>
+      <th scope="row">
+        {% if r.url %}<a href="{{ r.url }}">{{ r.source }}/{{ r.segment }}</a>{% else %}{{ r.source
+        }}/{{ r.segment }}{% endif %}
+      </th>
+      <td class="path">{{ r.target or "-" }}</td>
+      <td class="note">{{ r.note or "" }}</td>
+      <td class="num when">{{ r.frames }}</td>
+      <td class="num {{ 'alert-text' if r.dropped }}">
+        {{ "-" if r.dropped is none else r.dropped }}
+      </td>
+      <td class="num when">{{ r.duration_s | duration }}</td>
+      <td class="{{ 'alert-text' if r.stop in ('unfinished', 'unreadable', 'write_failed') }}">
+        {{ r.stop_text }}{% if r.detail %}
+        <div class="detail">{{ r.detail }}</div>
+        {% endif %}
+      </td>
+      <td class="num when">{{ r.started.strftime("%Y-%m-%d %H:%M:%S") if r.started else "-" }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% elif not read_error %}
+<p class="note">没有符合条件的录像。</p>
+{% endif %} {% endblock %}

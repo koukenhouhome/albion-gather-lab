@@ -1,5 +1,6 @@
-{% extends "base.html" %} {% from "frames_macros.html" import frame_nav %} {% block title %}帧 #{{
-view.frame_id }} · 工作台{% endblock %} {% block main_class %}wide{% endblock %} {% block content %}
+{% extends "base.html" %} {% from "frames_macros.html" import frame_nav, verdict_table %} {% block
+title %}帧 #{{ view.frame_id }} · 工作台{% endblock %} {% block main_class %}wide{% endblock %} {%
+block content %}
 <h1>帧 #{{ view.frame_id }}</h1>
 <dl class="details">
   <dt>运行编号</dt>
@@ -31,35 +32,7 @@ format(place.frame.offset_ms / 1000)) ~ " 秒") }} {% endfor %} {% if view.missi
 
 <section>
   <h2>状态树的判断</h2>
-  {% if view.rerun %}
-  <table class="verdicts">
-    <thead>
-      <tr>
-        <th>层</th>
-        <th>用状态树版本 {{ view.rerun.tree_version }} 重跑</th>
-        {% for original in view.originals %}
-        <th>当时的快照（版本 {{ original.tree_version }}，{{ original.decision_id }}）</th>
-        {% endfor %}
-      </tr>
-    </thead>
-    <tbody>
-      {% for name in view.layer_names %} {% set layer = view.rerun.at(name) %}
-      <tr>
-        <th scope="row">{{ name }}</th>
-        <td>
-          {% if layer %}{{ layer.state }}{% if layer.confidence is not none %}（{{ "%.2f" |
-          format(layer.confidence) }}）{% endif %}{% else %}-{% endif %}
-        </td>
-        {% for original in view.originals %} {% set old = original.at(name) %}
-        <td class="{{ 'differs' if old and (not layer or old.state != layer.state) }}">
-          {% if old %}{{ old.state }}{% if old.confidence is not none %}（{{ "%.2f" |
-          format(old.confidence) }}）{% endif %}{% else %}-{% endif %}
-        </td>
-        {% endfor %}
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  {% if view.rerun %} {{ verdict_table(view.rerun, view.layer_names, view.originals) }}
   <p class="note">
     重跑用的是现在的状态树（版本 {{ view.rerun.tree_version }}），结果可能和当时不同。{% if
     view.rerun.lossy %}这一帧只有片段里的 JPEG，有损压缩可能让数值和原画面略有差别。{% endif %}{% if
