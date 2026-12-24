@@ -6,6 +6,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from agl_agent.nodes.testing import FakeNodeDetector
+from agl_agent.zone import RecognizerFactory
 from agl_contracts import SessionClock
 from agl_io.capture import Pixels
 from agl_io.input import InputController, MemoryAudit
@@ -44,7 +45,12 @@ class FakeWindowSource(FakeFrameSource):
 class WorkbenchRig:
     """Everything a test may want to poke, plus the workbench itself."""
 
-    def __init__(self, directory: Path, database: Database | None = None) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        database: Database | None = None,
+        recognizer: RecognizerFactory | None = None,
+    ) -> None:
         self.clock = FakeClock()
         self.monitor = FakeMonitor()
         self.input = FakeInput(monitor=self.monitor, clock=self.clock)
@@ -80,6 +86,7 @@ class WorkbenchRig:
             frames_dir=self.config.frames_dir,
             recordings_dir=self.config.recordings_dir,
             avatars_dir=self.config.avatars_dir,
+            zones_dir=self.config.zones_dir,
             run_id=RUN_ID,
             commit="abc1234",
             now_ns=self.clock.now_ns,
@@ -90,6 +97,7 @@ class WorkbenchRig:
             detector=lambda: self.detector,
             agent_tick_s=0.01,
             database=database,
+            recognizer=recognizer,
         )
 
     def _beep(self) -> None:

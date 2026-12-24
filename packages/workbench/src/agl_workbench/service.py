@@ -76,6 +76,10 @@ Watching (Issue #67): `peek_state` runs the same tree for the live page and chan
 input depends on: it pins no frame, keeps no snapshot and does not count its frame as seen, so the
 page can poll as often as it likes without pushing out the snapshots Claude's input names.
 
+The zone (Issue #92): a `ZoneMonitor` reads the line under the minimap twice a second. `zones`
+answers which zone the player is in and whether self-defence is allowed there; both say no when it
+cannot tell.
+
 The database (Issue #137, ADR 0014): the workbench is the only writer of the local database. It
 hands jobs to `Database.submit`, which never waits and never raises; the database's own thread
 does the rest. It is started last and closed last, so nothing before it depends on it.
@@ -99,6 +103,7 @@ from pydantic import ValidationError
 
 from agl_agent.policy import GatherParams
 from agl_agent.state import ENGAGED, FIGHTING, GAME_TREE, Classification, Scene, has_picture
+from agl_agent.zone import RecognizerFactory
 from agl_contracts import (
     Action,
     ActionIntent,
@@ -166,6 +171,8 @@ from agl_workbench.status import (
     StorageStatus,
     WorkbenchStatus,
 )
+from agl_workbench.zone_files import ZoneFiles
+from agl_workbench.zones import ZoneMonitor
 
 _MAX_DETAIL: Final = 200
 _NO_LEASE: Final = Lease(lease_id="none", holder=Issuer.CLAUDE)
@@ -226,6 +233,7 @@ class Workbench:
         frames_dir: Path,
         recordings_dir: Path,
         avatars_dir: Path,
+        zones_dir: Path,
         run_id: str | None = None,
         commit: str = "unknown",
         now_ns: Callable[[], int] = time.monotonic_ns,
@@ -238,17 +246,20 @@ class Workbench:
         agent_params: GatherParams | None = None,
         agent_tick_s: float | None = None,
         database: Database | None = None,
+        recognizer: RecognizerFactory | None = None,
     ) -> None:
         """`background=False` starts no watcher threads; tests drive those by hand.
 
         `frames_dir` keeps the frames decisions cite, one directory per run (Issue #55);
         `recordings_dir` the recordings (Issue #68); `avatars_dir` the pictures of the player's
-        portrait the fast look compares hits with (Issue #134); `disk_free` replaces the free-space
+        portrait the fast look compares hits with (Issue #134); `zones_dir` the pictures of learned
+        zones (Issue #92); `disk_free` replaces the free-space
         probe of the recorder and the status in tests; `alert` the beep when the game cannot be
         brought to the foreground (Issue #39); `detector` loads the agent's node detector, and
         `no_detector` says why there is none (Issue #89); `agent_params` and `agent_tick_s` replace
         the agent's rules' settings and pace in tests; `database` is the local database, started
-        and closed with the workbench (Issue #137)."""
+        and closed with the workbench (Issue #137); `recognizer` loads the text recogniser for zones
+        without a picture (Issue #92)."""
         self._eyes = eyes
         self._alert = alert or beep
         self._last_focus: tuple[FocusResult, bool, int] | None = None
@@ -321,6 +332,15 @@ class Workbench:
             now_ns=now_ns,
             background=background,
         )
+        self._zones = ZoneMonitor(
+            eyes.latest,
+            ZoneFiles(zones_dir),
+            run_id=self._run_id,
+            database=database,
+            recognizer=recognizer,
+            save_frame=self._save_unread_zone,
+            now_ns=now_ns,
+        )
 
     @property
     def background(self) -> bool:
@@ -347,6 +367,7 @@ class Workbench:
             self._guard = threading.Thread(target=self._guard_loop, name="agl-guard", daemon=True)
             self._guard.start()
             self._combat.start()
+            self._zones.start()
         if self._database is not None:
             self._database.start()
             self._database.submit(
@@ -368,6 +389,16 @@ class Workbench:
     def combat(self) -> CombatMonitor:
         """The fast look at the health bars and the hits it saw (Issue #134)."""
         return self._combat
+
+    @property
+    def zones(self) -> ZoneMonitor:
+        """Which zone the player is in, and whether self-defence is allowed there (Issue #92)."""
+        return self._zones
+
+    def _save_unread_zone(self, frame: Frame) -> None:
+        """Keep a frame whose zone could not be read, to find out why (Issue #92)."""
+        path = self._store.save_frame(frame)
+        print(f"zone: a line that cannot be read, frame saved: {path}", flush=True)
 
     def _save_unknown_level(self, frame: Frame) -> None:
         """Keep a frame whose target has a level nobody has cut a picture of yet (Issue #135)."""
@@ -503,6 +534,8 @@ class Workbench:
             # After the controller: letting go of held keys never waits for the fast look.
             with contextlib.suppress(Exception):
                 self._combat.close()
+            with contextlib.suppress(Exception):  # before the database, which it writes to
+                self._zones.close()
             try:
                 self._eyes.close()
             finally:
@@ -659,6 +692,7 @@ class Workbench:
             recording=self._recorder.status(),
             storage=self.storage_status(),
             database=None if self._database is None else self._database.status(),
+            zone=self._zones.status(),
             service=ServiceStatus(
                 commit=self._commit,
                 uptime_s=round((now - self._started_ns) / 1e9, 1),

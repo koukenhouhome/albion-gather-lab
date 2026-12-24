@@ -82,6 +82,11 @@ class WorkbenchConfig:
         return self.data_root / "avatars"
 
     @property
+    def zones_dir(self) -> Path:
+        """The pictures of the zones the workbench has learned (Issue #92)."""
+        return self.data_root / "zones"
+
+    @property
     def hosts(self) -> tuple[str, ...]:
         """The `Host` values a local client sends; anything else is DNS rebinding."""
         return (f"{HOST}:{self.port}", f"localhost:{self.port}")

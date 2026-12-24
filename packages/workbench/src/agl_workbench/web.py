@@ -99,6 +99,7 @@ from agl_workbench.status import (
     InputStatus,
     LeaseEndStatus,
     WorkbenchStatus,
+    ZoneStatus,
 )
 
 MCP_PATH: Final = "/mcp"
@@ -369,7 +370,33 @@ def diagnosis(
             alert=control.audit_problem is not None,
         ),
         _database_row(status.database),
+        _zone_row(status.zone),
     ]
+
+
+_UNKNOWN_ZONE: Final = {
+    "no_picture": "没有新的画面",
+    "not_shown": "画面上没有小地图下方那一行（加载、黑屏，或者被面板挡住）",
+    "confirming": "正在确认",
+    "learning": "没见过的地图，换到不同的背景前多读几次后登记",
+    "not_read": "没见过的地图，名字读不准",
+    "too_alike": "读到的名字和见过的地图只差一两个字母，多半是读错了",
+    "no_ocr": "没见过的地图，文字识别用不了",
+}
+
+
+def _zone_row(zone: ZoneStatus) -> Row:
+    """Which zone the player is in, or why nobody knows (Issue #92)."""
+    if zone.problem is not None:
+        return Row("当前地图", f"未知：读取出错（{zone.problem}）", alert=True)
+    if zone.name is None:
+        why = _UNKNOWN_ZONE.get(zone.unknown_because or "", zone.unknown_because)
+        read = f"，这次读到 {zone.text}" if zone.text else ""
+        ocr = f"：{zone.ocr_problem}" if zone.unknown_because == "no_ocr" else ""
+        return Row("当前地图", f"未知：{why}{ocr}{read}")
+    tier = "等级未知" if zone.tier is None else f"等级 {zone.tier}"
+    allowed = "可以自卫" if zone.allowed else "不能自卫"
+    return Row("当前地图", f"{zone.name}（{tier}），置信度 {zone.confidence:.2f}，{allowed}")
 
 
 def _database_row(database: DatabaseStatus | None) -> Row:

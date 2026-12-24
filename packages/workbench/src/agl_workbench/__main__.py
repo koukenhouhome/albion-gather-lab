@@ -5,9 +5,11 @@ import contextlib
 import socket
 import sys
 from collections.abc import Sequence
+from functools import partial
 
 import uvicorn
 
+from agl_agent.ocr import load_recognizer
 from agl_io.input import AuditLog
 from agl_io.input.win32 import open_input_controller
 from agl_io.window import default_system
@@ -60,10 +62,12 @@ def open_workbench(config: WorkbenchConfig) -> Workbench:
         frames_dir=config.frames_dir,
         recordings_dir=config.recordings_dir,
         avatars_dir=config.avatars_dir,
+        zones_dir=config.zones_dir,
         commit=commit,
         detector=detector,
         no_detector=no_detector,
         database=Database(DatabaseFiles(config.database_dir), config.backup_root, commit=commit),
+        recognizer=partial(load_recognizer, config.data_root),
     )
 
 
