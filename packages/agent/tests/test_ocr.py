@@ -22,6 +22,7 @@ from agl_agent.ocr import (
     load_recognizer,
     target_name_image,
 )
+from agl_agent.ocr.check import edit_distance
 from agl_agent.ocr.evaluate import (
     ORIGIN,
     NameDatasetError,
