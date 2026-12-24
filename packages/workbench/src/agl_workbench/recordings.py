@@ -96,7 +96,8 @@ class Recording:
 def read_frames(directory: Path) -> list[RecordedFrame]:
     """The frames of a recording, in `frames.csv` order; by file name when it has no usable one.
 
-    A line cut off by a crash gives a frame without the missing values, or no frame at all."""
+    A line cut off by a crash gives a frame without the missing values, or no frame at all.
+    A directory that cannot be read gives no frames."""
     rows: list[dict[str, str | None]] = []
     try:
         with (directory / FRAMES_FILE).open(encoding="utf-8", errors="replace", newline="") as file:
@@ -104,7 +105,10 @@ def read_frames(directory: Path) -> list[RecordedFrame]:
     except OSError, csv.Error:
         rows = []
     if not rows:
-        names = sorted(p.name for p in directory.iterdir() if _PNG_NAME.fullmatch(p.name))
+        try:
+            names = sorted(p.name for p in directory.iterdir() if _PNG_NAME.fullmatch(p.name))
+        except OSError:  # one directory that is gone or closed to us must not hide the others
+            names = []
         rows = [{"file": name} for name in names]
     return [
         RecordedFrame(

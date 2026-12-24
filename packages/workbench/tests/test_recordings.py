@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -297,6 +298,24 @@ def test_odd_directories_do_not_break_the_list(seen: WorkbenchRig, client: TestC
     assert "i46/_discarded" in html
     assert set(listed(html)) == {"i68/s15-01", "i46/s4-01"}  # nothing to see in the others
     assert client.get("/recordings/i46/empty").status_code == 200
+
+
+def test_an_unreadable_directory_does_not_hide_the_others(
+    seen: WorkbenchRig, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make(seen)
+    closed = make_old(seen, csv=False)
+    iterdir = Path.iterdir
+
+    def guarded(path: Path) -> Iterator[Path]:
+        if path == closed:
+            raise PermissionError("access denied")
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", guarded)
+    html = client.get("/recordings").text
+    assert listed(html) == ["i68/s15-01"]
+    assert "i46/s4-01" in html  # listed, with no frames to open
 
 
 # --- criterion 5: record the current state ------------------------------------------------------

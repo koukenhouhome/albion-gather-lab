@@ -19,6 +19,10 @@ must be ours: `LocalOnly` lets requests without one through, for programs that a
 and those use the MCP tools instead. The stop button and the agent's stop button keep needing
 neither: stopping is always safe, and must work from a page whose token went stale.
 
+The recordings pages (`/recordings`, Issue #81) only read; `recordings` finds what they show.
+`POST /recording/start-current` starts a recording of what the state tree concludes at that moment
+and is a write like the others.
+
 Every page extends `base.html` (Issue #77): one `<head>`, the top navigation (`NAV`) and the
 safety strip, a fragment of its own (`/status/strip`) polled every second, with the stop button
 next to it. So every page shows whether the stop is on and can trip it, and every page carries the
