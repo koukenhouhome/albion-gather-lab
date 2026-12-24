@@ -30,6 +30,8 @@ from agl_workbench.testing import RUN_ID, WorkbenchRig, ready_to_act
 # BGR colours of the game's interface, as in the agent's screen-layer tests.
 BEIGE = (170, 205, 230)
 GROUND = (60, 110, 170)
+BAR_EDGE = (45, 45, 45)
+HEALTH_RED = (45, 70, 210)
 W = 0x11
 
 
@@ -40,7 +42,9 @@ def in_game(target: bool = False) -> Pixels:
     image[..., 3] = 255
     image[20:40, 90:190, :3] = BEIGE
     if target:
-        image[20:40, 335:445, :3] = BEIGE
+        image[18:44, 335:457, :3] = BEIGE
+        image[44, 335:457, :3] = BAR_EDGE
+        image[45:57, 335:457, :3] = HEALTH_RED
     return image
 
 
