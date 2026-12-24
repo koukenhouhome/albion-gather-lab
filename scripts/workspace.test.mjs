@@ -551,6 +551,29 @@ describe('done', () => {
     assert.throws(() => done({ cwd: primary, issue: '7', mergedPrs: notMerged }), /没有找到/);
   });
 
+  it('removes the empty directory of a worktree that is already gone (#119 标准 4)', () => {
+    const path = join(root, 'repo-7');
+    mkdirSync(join(path, '.venv', 'Lib'), { recursive: true });
+    assert.throws(() => done({ cwd: path, issue: '7', mergedPrs: notMerged }));
+    advanceRemoteMain();
+    const result = done({ cwd: primary, issue: '7', mergedPrs: notMerged });
+    assert.strictEqual(existsSync(path), false);
+    assert.strictEqual(result.pr, null);
+    assert.strictEqual(result.synced, true);
+    assert.strictEqual(leftoverReport(result), null);
+  });
+
+  it('refuses a directory without worktree and branch that still holds a file (#119 标准 4)', () => {
+    const path = join(root, 'repo-7');
+    mkdirSync(join(path, 'sub'), { recursive: true });
+    writeFileSync(join(path, 'sub', 'note.txt'), 'keep\n');
+    assert.throws(
+      () => done({ cwd: primary, issue: '7', mergedPrs: notMerged }),
+      /只剩目录[\s\S]*请用户确认后手动删除/,
+    );
+    assert.ok(existsSync(join(path, 'sub', 'note.txt')));
+  });
+
   it('does not touch a primary checkout that is not on main', () => {
     const issue = pushedIssue();
     advanceRemoteMain();

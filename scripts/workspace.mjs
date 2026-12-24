@@ -806,6 +806,18 @@ function locate(primary, issue) {
 }
 
 /**
+ * Whether a directory holds no file at all. One that cannot be read counts as not empty.
+ * @param {string} path
+ */
+function isEmptyShell(path) {
+  try {
+    return filesUnder(path).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The checks `done` makes before it deletes anything, shared by `--dry-run` and the real run.
  * Refusals are collected, not thrown, so a dry run can show all of them at once.
  * @param {{
@@ -837,11 +849,21 @@ export function preflight({ cwd, issue, mergedPrs = findMergedPrs }) {
     uncommitted: null,
     commitsInPr: false,
     problems,
+    /** Only the empty directory of a worktree that is already gone is left (#119). */
+    emptyShell: false,
   };
   const shared = !registered && !branch ? sharedWith(primary, issue) : undefined;
   if (shared) {
     problems.push(`${sharedMessage(issue, shared)}。请运行 done ${shared.main}`);
     return report;
+  }
+  if (!registered && !branch && directory && isEmptyShell(path)) {
+    // An earlier run removed the worktree and the branch, but a session still held the directory
+    // (#119). Nothing in it can be lost, so there is no pull request to ask about.
+    if (isInside(path, cwd)) {
+      problems.push(`不能在要删除的工作树里运行。请先进入主目录：${primary}`);
+    }
+    return { ...report, emptyShell: true };
   }
   if (!registered && !branch) {
     problems.push(
@@ -902,9 +924,9 @@ export function preflight({ cwd, issue, mergedPrs = findMergedPrs }) {
  * }} options
  * @returns {{
  *   path: string,
- *   branch: string,
- *   pr: number,
- *   headSha: string,
+ *   branch: string | null,
+ *   pr: number | null,
+ *   headSha: string | null,
  *   behind: number,
  *   primary: string,
  *   synced: boolean,
@@ -920,7 +942,8 @@ export function preflight({ cwd, issue, mergedPrs = findMergedPrs }) {
  *   `before` and `after` are the primary checkout's commit around the fast-forward.
  *   `leftover` lists files that are still in the worktree directory; normally it is empty.
  *   `trashed` lists the held files moved to the recycle folder.
- *   `removeError` is why the directory itself could not be removed (e.g. in use by a process)
+ *   `removeError` is why the directory itself could not be removed (e.g. in use by a process).
+ *   `branch`, `pr` and `headSha` are null when only an empty directory was left (#119)
  */
 export function done({
   cwd,
@@ -935,6 +958,23 @@ export function done({
   const report = preflight({ cwd, issue, mergedPrs });
   if (report.problems.length > 0) throw new WorkspaceError(report.problems.join('\n'));
   const { primary, path, branch } = report;
+  if (report.emptyShell) {
+    // Not `all`: a file that appeared since the check stops the removal and is reported.
+    const { files, trashed, error } = removeLeftovers(path, remove);
+    return {
+      path,
+      branch: null,
+      pr: null,
+      headSha: null,
+      behind: 0,
+      primary,
+      ...syncPrimary(primary),
+      resumed: true,
+      leftover: files,
+      trashed,
+      removeError: error,
+    };
+  }
   if (!branch || report.pr === null || report.headSha === null) {
     throw new WorkspaceError(`内部错误：预检查通过，却缺少分支或 PR（Issue #${issue}）`);
   }
@@ -973,14 +1013,6 @@ export function done({
   });
   mustGit(primary, ['branch', '-D', branch]);
 
-  // Bring the primary checkout up to date, but only in its normal state: on main and clean.
-  const before = mustGit(primary, ['rev-parse', 'HEAD']);
-  mustGit(primary, ['fetch', '--quiet', '--prune', 'origin']);
-  const onMain = git(primary, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout === 'main';
-  const clean = mustGit(primary, ['status', '--porcelain']) === '';
-  const synced =
-    onMain && clean && git(primary, ['merge', '--quiet', '--ff-only', 'origin/main']).ok;
-  const after = mustGit(primary, ['rev-parse', 'HEAD']);
   return {
     path,
     branch,
@@ -988,14 +1020,26 @@ export function done({
     headSha: report.headSha,
     behind: report.behind,
     primary,
-    synced,
+    ...syncPrimary(primary),
     resumed,
-    before,
-    after,
     leftover,
     trashed,
     removeError,
   };
+}
+
+/**
+ * Brings the primary checkout up to date, but only in its normal state: on main and clean.
+ * @param {string} primary
+ */
+function syncPrimary(primary) {
+  const before = mustGit(primary, ['rev-parse', 'HEAD']);
+  mustGit(primary, ['fetch', '--quiet', '--prune', 'origin']);
+  const onMain = git(primary, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout === 'main';
+  const clean = mustGit(primary, ['status', '--porcelain']) === '';
+  const synced =
+    onMain && clean && git(primary, ['merge', '--quiet', '--ff-only', 'origin/main']).ok;
+  return { synced, before, after: mustGit(primary, ['rev-parse', 'HEAD']) };
 }
 
 /**
@@ -1279,11 +1323,11 @@ export function dryRun({
 
 /**
  * Builds the note for a branch that `done` removed while it was behind its pull request's head.
- * @param {{ pr: number, headSha: string, behind: number }} result
+ * @param {{ pr: number | null, headSha: string | null, behind: number }} result
  * @returns {string | null} null when the branch was at the head
  */
 export function behindReport({ pr, headSha, behind }) {
-  if (behind === 0) return null;
+  if (behind === 0 || pr === null || headSha === null) return null;
   return [
     `注意：本地分支落后于 PR #${pr} 合并时的最新提交 ${headSha.slice(0, 7)} 共 ${behind} 个提交（通常是 Update branch 生成的合并提交）。`,
     '本地的提交都已进了 PR，所以照常删除；但验收时工作树可能没有同步到 PR 的最新提交。',
@@ -1390,9 +1434,14 @@ function mainDone(cwd, issues, flags, since) {
   for (const issue of issues) {
     try {
       const result = done({ cwd, issue });
-      console.log(
-        `Issue #${issue}：PR #${result.pr} 已合并：已删除工作树 ${result.path} 和分支 ${result.branch}${result.resumed ? '（接着上一次没做完的收尾）' : ''}`,
-      );
+      const report = leftoverReport(result);
+      if (result.pr === null) {
+        if (!report) console.log(`Issue #${issue}：已删除只剩空文件夹的目录 ${result.path}`);
+      } else {
+        console.log(
+          `Issue #${issue}：PR #${result.pr} 已合并：已删除工作树 ${result.path} 和分支 ${result.branch}${result.resumed ? '（接着上一次没做完的收尾）' : ''}`,
+        );
+      }
       if (result.trashed.length > 0) {
         console.log(
           `  有 ${result.trashed.length} 个被占用的文件移到了回收目录 ${trashPath(primary)}`,
@@ -1405,7 +1454,6 @@ function mainDone(cwd, issues, flags, since) {
           ? `主目录已同步到最新的 main：${result.primary}`
           : `主目录没有同步（不在 main 上、有未提交的改动，或无法快进）：${result.primary}`,
       );
-      const report = leftoverReport(result);
       if (report) {
         console.error(report);
         failed = true;
