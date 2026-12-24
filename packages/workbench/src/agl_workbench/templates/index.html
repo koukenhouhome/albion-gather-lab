@@ -63,6 +63,17 @@
       <button type="submit" class="start-only">开始录制</button>
       <button
         type="button"
+        class="start-only"
+        hx-post="/recording/start-current"
+        hx-target="#recording-result"
+      >
+        录当前状态
+      </button>
+      <p class="note start-only">
+        “录当前状态”不看上面选的目标，用状态树点击时的判断（安全条上的“状态”），其余项照表单。
+      </p>
+      <button
+        type="button"
         class="stop-only"
         hx-post="/recording/stop"
         hx-target="#recording-result"

@@ -19,6 +19,10 @@ must be ours: `LocalOnly` lets requests without one through, for programs that a
 and those use the MCP tools instead. The stop button and the agent's stop button keep needing
 neither: stopping is always safe, and must work from a page whose token went stale.
 
+The recordings pages (`/recordings`, Issue #81) only read; `recordings` finds what they show.
+`POST /recording/start-current` starts a recording of what the state tree concludes at that moment
+and is a write like the others.
+
 Every page extends `base.html` (Issue #77): one `<head>`, the top navigation (`NAV`) and the
 safety strip, a fragment of its own (`/status/strip`) polled every second, with the stop button
 next to it. So every page shows whether the stop is on and can trip it, and every page carries the
@@ -69,6 +73,16 @@ from agl_workbench.recorder import (
     RecordingParams,
     Via,
 )
+from agl_workbench.recordings import (
+    STOPS,
+    Recording,
+    RecordingFilters,
+    find_picture,
+    find_recording,
+    list_recordings,
+    recorded_frame_view,
+    thumbnail_page,
+)
 from agl_workbench.security import BearerToken, LocalOnly
 from agl_workbench.service import AgentUnavailableError, Workbench
 from agl_workbench.status import (
@@ -91,6 +105,8 @@ _HERE: Final = Path(__file__).parent
 _GB: Final = 10**9
 _SAVED_FOREVER: Final = {"cache-control": "private, max-age=31536000, immutable"}
 """Saved frames never change (`FrameStore` writes each once), so browsers may keep them."""
+_ASK_AGAIN: Final = {"cache-control": "no-cache"}
+"""A recording's pictures: once a recording is deleted, a new one may take its name."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +115,12 @@ class NavItem:
     label: str
 
 
-NAV: Final = (NavItem("/", "总览"), NavItem("/live", "实时检测"), NavItem("/decisions", "决策"))
+NAV: Final = (
+    NavItem("/", "总览"),
+    NavItem("/live", "实时检测"),
+    NavItem("/decisions", "决策"),
+    NavItem("/recordings", "录像"),
+)
 """The top navigation of every page; a new page adds its item here."""
 
 
@@ -357,6 +378,14 @@ def frame_url(run_id: str, frame_id: int) -> str:
     return f"/frames/{run_id}/{frame_id}"
 
 
+def duration_text(seconds: float | None) -> str:
+    """`m:ss`, or `-` when it is not known."""
+    if seconds is None:
+        return "-"
+    whole = round(seconds)
+    return f"{whole // 60}:{whole % 60:02d}"
+
+
 def recording_text(status: WorkbenchStatus) -> str:
     """One line on the status page about the recording, running or last."""
     recording = status.recording
@@ -431,6 +460,7 @@ def create_routes(
 
     `wall` is the wall clock the page shows times on; tests fix it."""
     templates = Jinja2Templates(directory=_HERE / "templates")
+    templates.env.filters["duration"] = duration_text
     page_token = secrets.token_urlsafe(32)
     """The synchronizer token of this start; a page from an earlier start has a stale one."""
     live = LiveMonitor(workbench, wall=wall)
@@ -492,17 +522,18 @@ def create_routes(
     # Plain `def`: Win32 calls and locks block, so FastAPI runs these in its thread pool.
     def page(request: Request) -> Response:
         status = workbench.status()
-        last = workbench.recorder.last_session()
+        last = workbench.recorder.last_params()
         context = {
             **shell(request, status),
             **status_context(status),
             "targets": workbench.recorder.targets,
             "no_target": NO_TARGET,
-            "source": DEFAULT_SOURCE if last is None else last[0],
-            "session": "" if last is None else last[1],
-            "fps": DEFAULT_FPS,
+            "source": DEFAULT_SOURCE if last is None else last.source,
+            "session": "" if last is None else last.session,
+            "fps": DEFAULT_FPS if last is None else last.fps,
             "max_fps": MAX_FPS,
-            "max_minutes": DEFAULT_MAX_MINUTES,
+            # The form takes whole minutes; other entry points may have asked for less than one.
+            "max_minutes": DEFAULT_MAX_MINUTES if last is None else max(1, round(last.max_minutes)),
             "max_max_minutes": MAX_MINUTES,
         }
         return templates.TemplateResponse(request, "index.html", context)
@@ -525,12 +556,37 @@ def create_routes(
         )
 
     async def start_recording(request: Request) -> Response:
+        return await begin_recording(request, current=False)
+
+    async def start_recording_current(request: Request) -> Response:
+        return await begin_recording(request, current=True)
+
+    async def begin_recording(request: Request, *, current: bool) -> Response:
+        """Start with the form's values; with `current`, the target is what the state tree
+        concludes now and the form's is ignored (Issue #81)."""
         if (refusal := refused_write(request)) is not None:
             return refusal
         body = await request.body()
         if len(body) > _MAX_FORM_BYTES:
             return answer(request, "拒绝：表单太大", 413)
         form = dict(parse_qsl(body.decode("utf-8", errors="replace")))
+        undecided = ""
+        if current:
+            try:
+                peek = await run_in_threadpool(workbench.peek_state)
+            except Exception as error:  # as in `peek_path`: say so, whatever broke in the tree
+                return answer(request, f"没有开始：状态树出错：{type(error).__name__}", 409)
+            path = peek.result.path
+            found = workbench.recorder.targets.of_path(path)
+            if found is None:
+                return answer(
+                    request,
+                    f"没有开始：状态树判不出现在是什么画面（{path_text(path)}）。请手选目标，"
+                    f"或者选 {NO_TARGET} 并写备注",
+                    409,
+                )
+            form["target"], decided = found
+            undecided = "" if decided else "，下一层判不出来"
         try:
             # Form values are text; the model turns "4" into 4.
             params = RecordingParams.model_validate(
@@ -553,7 +609,7 @@ def create_routes(
             return answer(request, f"没有开始：{error}", 409)
         except RecordingError as error:
             return answer(request, f"没有开始：{error}", 422)
-        return answer(request, f"已开始：{segment.directory}")
+        return answer(request, f"已开始录 {segment.target}{undecided}：{segment.directory}")
 
     async def stop_recording(request: Request) -> Response:
         if (refusal := refused_write(request)) is not None:
@@ -691,6 +747,74 @@ def create_routes(
             return Response(str(failure), status_code=500, media_type="text/plain")
         return Response(jpeg, media_type="image/jpeg", headers=_SAVED_FOREVER)
 
+    def recordings_page(request: Request) -> Response:
+        filters = RecordingFilters.parse(request.query_params)
+        # The status first: a recording that ends after it is still treated as running, so its
+        # `recording.json` is left alone while the recorder writes it.
+        active = workbench.recording_status().active
+        try:
+            found, error = list_recordings(config.recordings_dir, active), None
+        except OSError as failure:
+            found, error = [], str(failure)
+
+        def choices(name: str, chosen: str | None, texts: dict[str, str] | None = None) -> Any:
+            values = {getattr(r, name) for r in found} | {chosen}
+            return select(name, sorted(v for v in values if v), chosen, texts=texts)
+
+        context = {
+            **shell(request, workbench.status()),
+            "recordings": [r for r in found if filters.accepts(r)],
+            "total": len(found),
+            "read_error": error,
+            "root": config.recordings_dir,
+            "source_select": choices("source", filters.source),
+            "session_select": choices("session", filters.session),
+            "target_select": choices("target", filters.target),
+            "stop_select": choices("stop", filters.stop, dict(STOPS)),
+        }
+        return templates.TemplateResponse(request, "recordings.html", context)
+
+    def recording_of(source: str, segment: str) -> Recording | None:
+        active = workbench.recording_status().active
+        return find_recording(config.recordings_dir, source, segment, active)
+
+    def recording_page(request: Request, source: str, segment: str) -> Response:
+        recording = recording_of(source, segment)
+        if recording is None:
+            return Response("no such recording", status_code=404, media_type="text/plain")
+        wanted = request.query_params.get("page", "")
+        number = int(wanted) if wanted.isascii() and wanted.isdigit() and len(wanted) < 10 else 1
+        context = {
+            **shell(request, workbench.status()),
+            "recording": recording,
+            "page": thumbnail_page(recording, number),
+        }
+        return templates.TemplateResponse(request, "recording.html", context)
+
+    def recorded_frame_page(request: Request, source: str, segment: str, index: int) -> Response:
+        recording = recording_of(source, segment)
+        view = None if recording is None else recorded_frame_view(recording, index)
+        if view is None:
+            return Response("no such frame", status_code=404, media_type="text/plain")
+        context = {**shell(request, workbench.status()), "view": view}
+        return templates.TemplateResponse(request, "recorded_frame.html", context)
+
+    def recorded_image(source: str, segment: str, name: str) -> Response:
+        path = find_picture(config.recordings_dir, source, segment, name)
+        if path is None:
+            return Response("no such picture", status_code=404, media_type="text/plain")
+        return FileResponse(path, media_type="image/png", headers=_ASK_AGAIN)
+
+    def recorded_thumb(source: str, segment: str, name: str) -> Response:
+        path = find_picture(config.recordings_dir, source, segment, name)
+        if path is None:
+            return Response("no such picture", status_code=404, media_type="text/plain")
+        try:
+            jpeg = thumbnails.get(path)
+        except (ValueError, OSError) as failure:
+            return Response(str(failure), status_code=500, media_type="text/plain")
+        return Response(jpeg, media_type="image/jpeg", headers=_ASK_AGAIN)
+
     # No OpenAPI pages: they would load scripts from a CDN.
     app = FastAPI(title="agl workbench", lifespan=lifespan, openapi_url=None)
     app.add_api_route("/", page, methods=["GET"], response_model=None)
@@ -698,6 +822,9 @@ def create_routes(
     app.add_api_route("/status/strip", strip_fragment, methods=["GET"], response_model=None)
     app.add_api_route("/emergency-stop", stop, methods=["POST"], response_model=None)
     app.add_api_route("/recording/start", start_recording, methods=["POST"], response_model=None)
+    app.add_api_route(
+        "/recording/start-current", start_recording_current, methods=["POST"], response_model=None
+    )
     app.add_api_route("/recording/stop", stop_recording, methods=["POST"], response_model=None)
     app.add_api_route("/agent/start", start_agent, methods=["POST"], response_model=None)
     app.add_api_route("/agent/stop", stop_agent, methods=["POST"], response_model=None)
@@ -715,6 +842,14 @@ def create_routes(
     app.add_api_route(
         "/frames/{run_id}/{frame_id}/thumb.jpg", frame_thumb, methods=["GET"], response_model=None
     )
+    for path, endpoint in (
+        ("/recordings", recordings_page),
+        ("/recordings/{source}/{segment}", recording_page),
+        ("/recordings/{source}/{segment}/{index}", recorded_frame_page),
+        ("/recordings/{source}/{segment}/files/{name}", recorded_image),
+        ("/recordings/{source}/{segment}/files/{name}/thumb.jpg", recorded_thumb),
+    ):
+        app.add_api_route(path, endpoint, methods=["GET"], response_model=None)
     app.router.routes.append(Route(MCP_PATH, endpoint=BearerToken(mcp_app, config.token)))
     app.router.routes.append(
         Route(CLEAR_STOP_PATH, endpoint=BearerToken(clear_stop_app(workbench), config.token))
