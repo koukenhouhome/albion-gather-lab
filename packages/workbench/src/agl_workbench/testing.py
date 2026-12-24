@@ -86,6 +86,7 @@ class WorkbenchRig:
             frames_dir=self.config.frames_dir,
             recordings_dir=self.config.recordings_dir,
             avatars_dir=self.config.avatars_dir,
+            fights_dir=self.config.fights_dir,
             zones_dir=self.config.zones_dir,
             run_id=RUN_ID,
             commit="abc1234",
