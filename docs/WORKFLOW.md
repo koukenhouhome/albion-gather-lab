@@ -6,6 +6,8 @@
 
 四个固定入口：`/issue` → `/start <编号>` → `/pr` → `/done <编号>`。
 
+另有一个只读的入口 `/next [条件]`（Issue #116）：不知道下一步做什么、想知道哪些 Issue 可以一起做时，在调度会话里调用，也可以直接问“下一步做什么”。脚本 `scripts/repo-status.mjs` 查 PR、Issue、工作树和里程碑的状态，Claude 按固定顺序给出最多 5 条有依据的建议；不打分，也不自动开工。排序和输出格式在 `.claude/skills/next/SKILL.md`。
+
 另有一个操作游戏的入口 `/play`（Issue #101）：要录像或让 Claude 操作游戏时调用，Claude 自己启动工作台、打开状态页、处理急停（等你按 `Pause`，或经你在会话里同意后用脚本解除）、等你松手再开始，结束时交还租约并放回急停。步骤在 `.claude/skills/play/SKILL.md`，工作台一侧的说明见 `docs/WORKBENCH.md`。
 
 ## 分工原则
