@@ -140,6 +140,25 @@ type = "forbidden"
 source_modules = ["agl_agent.state"]
 forbidden_modules = ["agl_agent.ocr", "agl_agent.zone"]
 
+# Issue #139, criterion 2 (ADR 0001, decision 4): the counterattack rules and their shadow mode only
+# write down what they would do. They cannot reach the input layer, not even through another module.
+[[tool.importlinter.contracts]]
+name = "Issue #139 the fight rules and their shadow mode cannot send input"
+type = "forbidden"
+source_modules = [
+  "agl_agent.policy.fight",
+  "agl_agent.state.combat",
+  "agl_workbench.fight_shadow",
+  "agl_workbench.fight_report",
+]
+forbidden_modules = [
+  "agl_io.input",
+  "agl_workbench.agent_host",
+  "agl_workbench.agent_task",
+  "agl_workbench.hands",
+  "agl_workbench.service",
+]
+
 # ADR 0002: contracts depends only on basic libraries such as Pydantic. Heavy runtime libraries
 # (capture, vision, inference) belong in io or agent.
 [[tool.importlinter.contracts]]
