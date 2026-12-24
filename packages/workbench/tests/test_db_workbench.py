@@ -203,7 +203,7 @@ def works_as_usual(rig: WorkbenchRig) -> None:
 def test_the_workbench_works_while_the_database_hangs(
     db: DatabaseRig, open_database: Make, tmp_path: Path
 ) -> None:
-    database, hang = open_database(queue_size=2), threading.Event()
+    database, hang = open_database(queue_size=3), threading.Event()
     rig = WorkbenchRig(tmp_path / "bench", database)
     rig.workbench.start()
     wait_ready(database)
@@ -215,7 +215,7 @@ def test_the_workbench_works_while_the_database_hangs(
             database.submit(wait_for(hang))
         works_as_usual(rig)
         status = database.status()
-        assert (status.waiting, status.dropped) == (2, 2), "it hung all the time"
+        assert (status.waiting, status.dropped) == (3, 1), "it hung all the time"
     finally:
         hang.set()
     rig.workbench.close()
@@ -341,7 +341,7 @@ def test_the_overview_shows_the_database(
     with TestClient(create_app(rig.workbench, rig.config), base_url=BASE_URL) as client:
         wait_ready(database)
         page = client.get("/").text
-    assert "能写，结构版本 1" in page
+    assert "能写，结构版本 2" in page
     assert text in page
 
 

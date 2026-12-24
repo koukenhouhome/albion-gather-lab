@@ -92,6 +92,7 @@ from agl_workbench.service import AgentUnavailableError, Workbench
 from agl_workbench.status import (
     NO_BACKUP_ROOT,
     PAUSE_OR_CONSENT,
+    ArchiveStatus,
     CaptureStatus,
     DatabaseStatus,
     FocusStatus,
@@ -370,8 +371,28 @@ def diagnosis(
             alert=control.audit_problem is not None,
         ),
         _database_row(status.database),
+        _archive_row(status.archive),
         _zone_row(status.zone),
     ]
+
+
+def _archive_row(archive: ArchiveStatus | None) -> Row:
+    """The archive of creatures: what it holds, and whatever keeps it from growing."""
+    if archive is None:
+        return Row("怪物档案", "没有启用")
+    parts = [
+        f"已确认 {archive.confirmed} 种，候选 {archive.candidates} 种",
+        f"这次运行遇到 {archive.encounters} 次",
+    ]
+    if archive.names_problem is not None:
+        parts.append(f"读不了名称，新的怪停在候选：{archive.names_problem}")
+    if archive.pictures_full:
+        parts.append("图片数量到了上限，不再存新图片")
+    if archive.dropped:
+        parts.append(f"来不及处理，丢了 {archive.dropped} 次读数")
+    if archive.problem is not None:
+        parts.append(f"出过错：{archive.problem}")
+    return Row("怪物档案", "，".join(parts), alert=len(parts) > 2)
 
 
 _UNKNOWN_ZONE: Final = {

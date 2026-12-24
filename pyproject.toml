@@ -111,7 +111,7 @@ name = "ADR 0002 dependency direction"
 type = "layers"
 layers = ["agl_workbench", "agl_agent", "agl_io", "agl_contracts"]
 
-# ADR 0012, decision 9 (revised for #89 and #92): the workbench imports the agent's public
+# ADR 0012, decision 9 (revised for #89, #92 and #127): the workbench imports the agent's public
 # interfaces (`agl_agent.state`, the rule agent `agl_agent.policy` it hosts, the node detector it
 # loads, the text recogniser `agl_agent.ocr`, the zone reader `agl_agent.zone`), never its
 # evaluation tools.

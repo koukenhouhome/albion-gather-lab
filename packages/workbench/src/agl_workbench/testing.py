@@ -25,6 +25,7 @@ from agl_io.testing import (
     gradient,
 )
 from agl_io.window import ALBION_EXE
+from agl_workbench.archive.names import RecognizerFactory
 from agl_workbench.config import WorkbenchConfig
 from agl_workbench.db.database import Database
 from agl_workbench.decisions import MemoryDecisions

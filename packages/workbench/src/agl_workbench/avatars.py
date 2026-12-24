@@ -1,11 +1,11 @@
-"""Where the avatar baselines are kept: files for now (Issue #134, decision 2).
+"""Where the avatar baselines are kept: files (Issue #134, decision 2).
 
 Each baseline is a pair in `AGL_DATA_ROOT/avatars`: `<baseline_id>.png`, the portrait's square cut
 from a frame without loss, and `<baseline_id>.json`, its `AvatarBaseline` record. A new avatar adds
 a pair; nothing is deleted, and only `last_seen_at` of a record is ever written again.
 
-The rest of the workbench only knows `BaselineStore`, so that #127 can put them into the database
-without touching anything else.
+They stay files although the archive (`agl_workbench.archive`, #127) has the player's portraits in
+the database too: telling a hit must not depend on the database (ADR 0014, decision 4).
 """
 
 import sys

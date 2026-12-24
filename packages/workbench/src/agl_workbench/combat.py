@@ -6,6 +6,8 @@ few milliseconds a look, so the state tree, the guard and the agent keep their p
 queue: a look that comes late looks at the frame that is newest then, and frames in between are
 never made up for.
 
+Every look is also handed to whoever asked for it (`watch`): the archive of creatures (#127).
+
 Nothing here touches input. The guard does not rely on it either (`agl_workbench.service`): it runs
 the state tree on its own frame, so a thread that died or lags here can never let input through a
 fight. What reads this: `/live` now, the counterattack rules later (#139, #140).
@@ -23,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
-from agl_agent.state.combat import BaselineChange, CombatWatcher, KeptBaseline
+from agl_agent.state.combat import BaselineChange, CombatWatcher, KeptBaseline, Watched
 from agl_contracts import HitEvent, HudReading
 from agl_io.capture import Frame
 from agl_workbench.avatars import BaselineStore
@@ -37,6 +39,10 @@ UNKNOWN_LEVEL_LOOKS: Final = 5
 """How many looks in a row must fail to read the level: the badge fades in with the frame."""
 UNKNOWN_LEVEL_FRAMES: Final = 10
 """How many frames with an unknown level one run saves at most."""
+
+
+type Watch = Callable[[Frame, Watched, datetime.datetime, KeptBaseline | None], None]
+"""Told of every look: the frame, what was read, the time of day, and the avatar's baseline."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,15 +70,18 @@ class CombatMonitor:
         *,
         run_id: str,
         save_frame: Callable[[Frame], None] | None = None,
+        watch: Watch | None = None,
         now_ns: Callable[[], int] = time.monotonic_ns,
         wall: Callable[[], datetime.datetime] | None = None,
         background: bool = True,
     ) -> None:
-        """`save_frame` keeps a frame for later study. Without `background` there are no threads:
+        """`save_frame` keeps a frame for later study. `watch` is called on the looking thread, so
+        it must neither wait nor raise. Without `background` there are no threads:
         tests call `look_once`, and files are written before it returns."""
         self._latest = latest
         self._store = store
         self._save_frame = save_frame
+        self._watch = watch
         self._now_ns = now_ns
         self._wall = wall or _local_now
         self._background = background
@@ -148,7 +157,8 @@ class CombatMonitor:
             watcher = self._watcher
             if watcher is None:
                 watcher = self._watcher = CombatWatcher(self._run_id, self._kept())
-            seen = watcher.look(frame, self._wall())
+            wall = self._wall()
+            seen = watcher.look(frame, wall)
             now = self._now_ns()
             with self._lock:
                 self._reading = seen.reading
@@ -161,6 +171,8 @@ class CombatMonitor:
             if seen.baseline is not None:
                 self._save(seen.baseline)
             self._mind_the_level(frame, seen.reading)
+            if self._watch is not None:
+                self._watch(frame, seen, wall, watcher.avatar)
             return seen.reading
 
     def _kept(self) -> list[KeptBaseline]:
