@@ -311,7 +311,17 @@ export function start({ cwd, issue, type, slug, others = [] }) {
         'origin/main',
       ]);
       if (others.length > 0) {
-        mustGit(primary, ['config', `branch.${branch}.${ISSUES_KEY}`, issues.join(' ')]);
+        const key = `branch.${branch}.${ISSUES_KEY}`;
+        const listed = git(primary, ['config', key, issues.join(' ')]);
+        if (!listed.ok) {
+          throw new WorkspaceError(
+            [
+              `工作树 ${path} 和分支已创建，但编号清单没有写入，依赖也还没有安装：`,
+              listed.stderr,
+              `请运行 git config ${key} "${issues.join(' ')}"，再按 /start 技能的“超时的退路”装依赖、指派`,
+            ].join('\n'),
+          );
+        }
       }
       for (const dir of WORK_DIRS) mkdirSync(join(path, '.work', dir), { recursive: true });
     }),
@@ -1231,6 +1241,16 @@ export function holdersOf(path, processes, self = process.pid) {
  */
 
 /**
+ * The issues of the pull request's own repository: a number of another one means nothing here.
+ * @param {string} prUrl
+ * @param {{ number: number, url: string }[]} references
+ */
+export function ownIssues(prUrl, references) {
+  const base = prUrl.replace(/\/pull\/\d+$/, '/issues/');
+  return references.filter(({ url }) => url.startsWith(base)).map(({ number }) => number);
+}
+
+/**
  * @param {string} cwd
  * @returns {DoneGitHub}
  */
@@ -1254,14 +1274,14 @@ export function doneGithubCli(cwd) {
       return all.find((milestone) => milestone.title === title)?.open_issues ?? null;
     },
     pr: (pr) => {
-      /** @type {{ body: string, comments: { body: string }[], closingIssuesReferences: { number: number }[] }} */
+      /** @type {{ body: string, comments: { body: string }[], url: string, closingIssuesReferences: { number: number, url: string }[] }} */
       const data = JSON.parse(
-        gh(cwd, ['pr', 'view', String(pr), '--json', 'body,comments,closingIssuesReferences']),
+        gh(cwd, ['pr', 'view', String(pr), '--json', 'body,comments,url,closingIssuesReferences']),
       );
       return {
         body: data.body,
         comments: data.comments.map((comment) => comment.body),
-        closes: data.closingIssuesReferences.map((reference) => reference.number),
+        closes: ownIssues(data.url, data.closingIssuesReferences),
       };
     },
   };

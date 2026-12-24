@@ -8,7 +8,7 @@ fix(io): drop stale frames in the capture queue（修复：截屏队列保留了
 
 ## 关联 Issue
 
-<!-- 每个 Issue 单独一行 Closes #编号；写成 Closes #80, #79 时 GitHub 只关闭第一个。 -->
+<!-- 每个 Issue 单独一行，都写关键字；用逗号把几个编号接在一个关键字后面时，GitHub 只关闭第一个。 -->
 
 Closes #
 

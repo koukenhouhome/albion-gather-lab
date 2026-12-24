@@ -34,6 +34,7 @@ import {
   trashPath,
   branchName,
   issuesOfBranch,
+  ownIssues,
   parseArgs,
   check,
   done,
@@ -282,6 +283,25 @@ describe('several issues in one worktree (#115)', () => {
     git(primary, 'branch', '--quiet', '-D', branch);
     assert.deepStrictEqual(issuesOfBranch(primary, branch), [80]);
     start({ cwd: primary, issue: '79', type: 'feat', slug: 'again' });
+  });
+
+  it('says how to finish when the list cannot be written', () => {
+    writeFileSync(join(primary, '.git', 'config.lock'), '');
+    assert.throws(
+      share,
+      /编号清单没有写入[\s\S]*git config branch\.feat\/80-example\.aglIssues "80 79 81"/,
+    );
+  });
+
+  it('ignores closing references of other repositories', () => {
+    const url = (/** @type {string} */ repo, /** @type {number} */ number) => ({
+      number,
+      url: `https://github.com/me/${repo}/issues/${number}`,
+    });
+    assert.deepStrictEqual(
+      ownIssues('https://github.com/me/repo/pull/12', [url('repo', 80), url('repo-2', 900)]),
+      [80],
+    );
   });
 
   it('writes no setting for a single issue', () => {

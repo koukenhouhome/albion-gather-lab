@@ -76,7 +76,7 @@ node scripts/workspace.mjs start <主编号> <类型> <英文名> --with <编号
    - 不能新开会话时（命令行，或应用因别的原因拒绝）：把工作树目录和交接说明交给用户，由用户在那个目录里开会话（命令行：先进入工作树目录，再运行 `claude`）。
    - **开会话时的弹窗**（#82 标准 8）：应用可能要求用户确认新文件夹。这是应用的安全确认，不能替用户点，也不绕过。出现时请用户把弹窗原文告诉你，记进 #82（或它的后续 Issue）。
 4. **远程操作时的退路**（#115，`docs/WORKFLOW.md` 第 2 节“远程操作时的交接”）：
-   - **在主目录新开**：`start_session` 不带 `cwd`，`use_worktree` 填 `false`，其余同第 3 步。交接说明最前面加这一段：
+   - **在主目录新开**（推测可行，还没有实测，#115 标准 13；被拒绝就用下一条）：`start_session` 不带 `cwd`，`use_worktree` 填 `false`，其余同第 3 步。交接说明最前面加这一段：
 
      ```text
      你负责 Issue #<编号>，不是调度会话；会话开始钩子按主目录写成“调度会话”，以这段说明为准。
@@ -85,7 +85,7 @@ node scripts/workspace.mjs start <主编号> <类型> <英文名> --with <编号
      ```
 
    - **主目录也开不了**：把交接说明存进工作树的 `.work/drafts/handoff.md`，告诉用户回到桌面后在工作树目录新开会话，输入“按 .work/drafts/handoff.md 开始”。
-   - **有没有连上手机**：新开成功后用 `mcp__ccd_session_mgmt__get_session` 看 `remoteControlActive`。没连上时，告诉用户在桌面应用的 Settings → Code（有的版本叫 Claude Code）打开“Connect new sessions to Remote Control”，不反复尝试替用户打开。
+   - **有没有连上手机**：新开成功后用 `mcp__ccd_session_mgmt__get_session` 看 `remoteControlActive`。没连上时，告诉用户在桌面应用的 Settings → Code（有的版本叫 Claude Code）打开“Connect new sessions to Remote Control”（由 Claude 新开的会话会不会自动连接，还没有实测），不反复尝试替用户打开。
 
 5. **会话显示名的规则**（#82 决定 3）：同一件事在 Issue、分支、PR、会话里用同一个编号和短名，侧边栏按编号就能对上 Issue。
 
