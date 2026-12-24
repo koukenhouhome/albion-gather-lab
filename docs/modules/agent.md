@@ -131,7 +131,7 @@
 - **允许自卫的地图**：`SELF_DEFENCE_ZONES`，现在只有 Prospector's Hope，写在代码里，改动要经过审查（ADR 0014 第 3 条）。`in_allowed_zone(reading)` 判断在不在里面，不知道在哪时回答“不在”。
 - **评测命令** `uv run python -m agl_agent.zone`，用数据集 `zone_lines_v1`；`uv run --group ocr python -m agl_agent.zone --from-nothing` 从什么都不认识开始，检查会不会登记出假地图。结果和局限见 `docs/trials/2026-12-25-zone-line.md`。
 - 已知局限：
-  - 等级只认得 I、II、III（只见过 II 和 III），其他报空。
+  - 等级只认得 I、II、III（只见过 II 和 III），其他报空。等级的数字也会晚一步移动，被菱形挡住一部分时报空，不猜。
   - 只差一个圆形字母的两个名字（例如 o 和 u）图片比对分不开；目前见过的地图没有这样的。
   - 名字要像英文地名（首字母大写的单词），玩家岛屿这类写法不同的读不出来，报“未知”。
   - 菱形只见过蓝色的；边框相同、里面是别的颜色时应该也能找到（推测，没有样本）。
