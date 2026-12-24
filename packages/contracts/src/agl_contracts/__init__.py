@@ -1,11 +1,21 @@
 """Shared data contracts: frames, events, action intents, coordinates, timestamps (Issue #4),
-state snapshots and decision records (Issue #44), node observations (Issue #87).
+state snapshots and decision records (Issue #44), node observations (Issue #87), what the
+health bars say about a fight (Issues #134 and #135).
 
 Bottom layer (ADR 0002): depends only on basic libraries such as Pydantic, never on other agl
 packages.
 """
 
 from agl_contracts.clock import SessionClock, Timestamp
+from agl_contracts.combat import (
+    AvatarBaseline,
+    Gauge,
+    GaugeProblem,
+    HitEvent,
+    HudReading,
+    Situation,
+    TargetReading,
+)
 from agl_contracts.coords import (
     ClientGeometry,
     ClientPoint,
@@ -88,6 +98,7 @@ __all__ = [
     "Actor",
     "AuditKind",
     "AuditOutcome",
+    "AvatarBaseline",
     "ClientBox",
     "ClientGeometry",
     "ClientPoint",
@@ -102,6 +113,10 @@ __all__ = [
     "Event",
     "FrameMeta",
     "FrameRef",
+    "Gauge",
+    "GaugeProblem",
+    "HitEvent",
+    "HudReading",
     "InputAudit",
     "Issuer",
     "Key",
@@ -125,9 +140,11 @@ __all__ = [
     "Record",
     "ScreenPoint",
     "SessionClock",
+    "Situation",
     "Source",
     "StateSnapshot",
     "StepAction",
+    "TargetReading",
     "TimedStep",
     "Timestamp",
     "client_to_screen",
