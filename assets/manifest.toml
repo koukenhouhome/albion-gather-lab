@@ -221,3 +221,16 @@ files = 2284
 size = 6973773495
 sha256 = "a097497dd4b571f34681d98be77881feea252f4d397f1b43225165fc1f638f59"
 file_list = "assets/datasets/node_done_holdout_v2.files.tsv"
+
+# The frames of node_done_holdout_v2 (hard links) once its misses had been looked into: the same
+# labels, but every start_frame is the logged click on the node.
+[[assets]]
+id = "node_done_tune_v2"
+kind = "dataset"
+description = "The 21 clips of node_done_holdout_v2 with each start_frame at the logged click, for tuning the node-done tracker after that set was evaluated (#106)."
+purpose = "training"
+path = "datasets/node_done_tune_v2"
+files = 2284
+size = 6973773495
+sha256 = "4b6546120237668b95865a47a4f6f52d45122c34d8254521b805e6bbf0bce188"
+file_list = "assets/datasets/node_done_tune_v2.files.tsv"

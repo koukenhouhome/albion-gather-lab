@@ -274,6 +274,18 @@ def test_a_round_that_ends_on_a_live_node_clicks_it_again() -> None:
     assert d.machine.nodes_done == 0
 
 
+def test_a_gathering_whose_end_cannot_be_told_is_not_waited_for() -> None:
+    # The gathered node is hidden and the picture moves: the tracker decides nothing (#106).
+    d = Driver()
+    walk_and_gather(d)
+    d.see([live(1300, 200)], game=GATHERING)
+    d.see([live(1300, 200)])
+    assert d.run(2.5, [live(1220, 200)]) == []
+    (step,) = d.run(1.0, [live(1220, 200)])
+    assert click(step).at == ClientPoint(x=1220, y=200)
+    assert d.machine.nodes_done == 0
+
+
 def test_a_round_that_goes_on_by_itself_is_not_clicked() -> None:
     d = Driver()
     walk_and_gather(d)

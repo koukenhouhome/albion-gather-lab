@@ -1,10 +1,11 @@
 """Regression on real clips: the tracker's defaults judge every node of `node_done_tune_v1`
 right, including the three `node_done` clips of the v0.1 demo (Issue #88, criterion 4), also
-with a made-up live node beside the gathered one (Issue #106, criterion 3).
+with a made-up live node beside the gathered one (Issue #106, criterion 3); and every episode of
+`node_done_tune_v2`, whose nodes really have neighbours, tooltips and a broken-off gathering.
 
 Needs the local dataset (AGL_DATA_ROOT). The state tree and detector results come from the
 evaluation's cache (`uv run --group detect python -m agl_agent.node_done --dataset
-node_done_tune_v1` writes it); without the cache the `detect` group is needed to make it.
+<the set>` writes it); without the cache the `detect` group is needed to make it.
 Skipped when neither is there, e.g. in CI.
 """
 
@@ -12,6 +13,7 @@ import importlib.util
 import math
 import os
 from pathlib import Path
+from statistics import median
 
 import pytest
 
@@ -36,28 +38,32 @@ PLAYER = NodeDoneParams().player
 SAME_PLACE_PX = NodeDoneParams().same_place_px
 
 
-@pytest.fixture(scope="module")
-def tune() -> tuple[NodeDoneLabels, list[Observed]]:
+def _load(dataset_id: str) -> tuple[NodeDoneLabels, list[Observed]]:
     value = os.environ.get(DATA_ROOT_ENV)
     if not value:
         pytest.skip(f"{DATA_ROOT_ENV} is not set (no local assets, e.g. in CI)")
     data_root = Path(value)
     manifest = load_manifest(ROOT / MANIFEST_PATH)
-    dataset = manifest.get(DATASET)
+    dataset = manifest.get(dataset_id)
     directory = data_root / dataset.path
     if not directory.is_dir():
-        pytest.skip(f"{DATASET} is not in {value}")
+        pytest.skip(f"{dataset_id} is not in {value}")
     cache = default_cache(
-        data_root, DATASET, dataset.sha256, MODEL_ID, manifest.get(MODEL_ID).sha256
+        data_root, dataset_id, dataset.sha256, MODEL_ID, manifest.get(MODEL_ID).sha256
     )
     if not cache.is_file():
         if importlib.util.find_spec("ultralytics") is None:
             pytest.skip(f"no cache {cache.name} and no detect group to make it")
         from agl_agent.node_done.__main__ import main
 
-        main(["--dataset", DATASET, "--manifest", str(ROOT / MANIFEST_PATH)])
+        main(["--dataset", dataset_id, "--manifest", str(ROOT / MANIFEST_PATH)])
 
     return load_labels(directory), read_cache(cache)
+
+
+@pytest.fixture(scope="module")
+def tune() -> tuple[NodeDoneLabels, list[Observed]]:
+    return _load(DATASET)
 
 
 def test_every_tune_node_and_the_v01_demo_clips_are_judged_right(
@@ -77,16 +83,43 @@ def test_every_tune_node_and_the_v01_demo_clips_are_judged_right(
         assert 0.0 <= result.delay_s <= 1.5
 
 
+def test_every_episode_of_the_second_tune_set_is_judged_right() -> None:
+    """What `node_done_holdout_v2` got wrong before #106's stump and shift rules: s21-01 (the
+    gathered node hidden by its tooltip, a live neighbour) and s21-10 (broken off, walked away)."""
+    labels, observed = _load("node_done_tune_v2")
+    results = run_all(labels, observed, NodeDoneParams())
+    wrong = [(r.episode.episode, r.verdict.value) for r in results if not r.right]
+    assert wrong == []
+    assert len(results) == 21
+
+
 def _gathering(observed: Observed) -> bool:
     return any(r.layer == GAME_LAYER and r.state == GATHERING for r in observed.snapshot.path)
+
+
+def _pan(before: list[DetectedNode], now: list[DetectedNode]) -> tuple[float, float]:
+    """How far the picture moved between two frames: the median way of a node to the nearest one
+    of its kind, those that have one within 80 px."""
+    ways: list[tuple[int, int]] = []
+    for b in before:
+        steps = [
+            (n.box.center.x - b.box.center.x, n.box.center.y - b.box.center.y)
+            for n in now
+            if n.label == b.label
+        ]
+        if steps and math.hypot(*(way := min(steps, key=lambda s: math.hypot(*s)))) <= 80:
+            ways.append(way)
+    if not ways:
+        return 0, 0
+    return median(w[0] for w in ways), median(w[1] for w in ways)
 
 
 def _with_neighbour(
     episode: Episode, observed: list[Observed], distance: float, turn: float
 ) -> list[Observed] | None:
     """The episode's frames up to 1.1 s after `done_frame`, with a made-up live node `distance`
-    from the character, `turn` radians round from the gathered node. It stands there from the
-    first gathering frame. None when it would overlap the gathered node."""
+    from the character, `turn` radians round from the gathered node. It is there from the first
+    gathering frame and moves with the picture. None when it would overlap the gathered node."""
     frames = [
         o
         for o in observed
@@ -100,19 +133,24 @@ def _with_neighbour(
     x, y = PLAYER.x + distance * math.cos(angle), PLAYER.y + distance * math.sin(angle)
     if math.hypot(x - gathered.x, y - gathered.y) < 55:
         return None
-    neighbour = DetectedNode(
-        label=next(iter(LIVE_LABELS)),
-        box=ClientBox(x1=x - 23, y1=y - 27, x2=x + 23, y2=y + 27),
-        confidence=1.0,
-    )
     start = gathering[0].snapshot.ts.monotonic_ns
     done = next(o for o in frames if o.nodes.frame.frame_id == episode.done_frame)
     end = done.snapshot.ts.monotonic_ns + 1_100_000_000
     result: list[Observed] = []
+    last: list[DetectedNode] = []
     for o in frames:
         if o.snapshot.ts.monotonic_ns > end:
             break
         nodes = o.nodes
+        if o.snapshot.ts.monotonic_ns > done.snapshot.ts.monotonic_ns:
+            dx, dy = _pan(last, list(nodes.nodes))
+            x, y = x + dx, y + dy
+        last = list(nodes.nodes)
+        neighbour = DetectedNode(
+            label=next(iter(LIVE_LABELS)),
+            box=ClientBox(x1=x - 23, y1=y - 27, x2=x + 23, y2=y + 27),
+            confidence=1.0,
+        )
         if o.snapshot.ts.monotonic_ns >= start:
             others = (
                 n
