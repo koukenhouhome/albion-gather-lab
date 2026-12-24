@@ -63,6 +63,11 @@ class WorkbenchConfig:
         return self.data_root / "recordings"
 
     @property
+    def flags_dir(self) -> Path:
+        """Frames the user marked as misjudged, one directory per run (Issue #79)."""
+        return self.data_root / "flags"
+
+    @property
     def hosts(self) -> tuple[str, ...]:
         """The `Host` values a local client sends; anything else is DNS rebinding."""
         return (f"{HOST}:{self.port}", f"localhost:{self.port}")

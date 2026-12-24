@@ -296,6 +296,11 @@ class Workbench:
         )
 
     @property
+    def background(self) -> bool:
+        """Whether watcher threads run; False in tests, which drive them by hand."""
+        return self._background
+
+    @property
     def run_id(self) -> str:
         """This run of the workbench; frame and snapshot ids are unique only within it."""
         return self._run_id
