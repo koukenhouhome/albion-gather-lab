@@ -61,6 +61,7 @@ from agl_agent.node_done import (
     RoundEnded,
 )
 from agl_agent.policy.blacklist import Blacklist
+from agl_agent.policy.fight import Errand
 from agl_agent.policy.ground import GroundQuery, around
 from agl_agent.policy.motion import Odometer, Shift, WorldPoint
 from agl_agent.state import (
@@ -359,6 +360,12 @@ class GatherMachine:
     def position(self) -> WorldPoint:
         """The character's world position (`agl_agent.policy.motion`)."""
         return self._odometer.position
+
+    @property
+    def errand(self) -> Errand:
+        """Where the character is and which node it was after, for `agl_agent.policy.fight` (#139);
+        still there after a hand-back."""
+        return Errand(self.position, None if self._target is None else self._target.place)
 
     @property
     def blacklist(self) -> Blacklist:
