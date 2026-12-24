@@ -342,8 +342,9 @@ export function conflictFiles(primary, base, head) {
       ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', base, head],
       { GIT_OBJECT_DIRECTORY: scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects },
     );
-    // 0 is a clean merge, 1 a conflict, anything else an error. The first entry is the tree.
-    if (merged.status !== 0 && merged.status !== 1) {
+    // 0 is a clean merge, 1 a conflict, but also a commit that is not here: then no tree is
+    // printed, which is otherwise always the first entry.
+    if ((merged.status !== 0 && merged.status !== 1) || merged.stdout === '') {
       throw new Error(`git merge-tree 失败：${merged.stderr}`);
     }
     return zeroSeparated(merged.stdout).slice(1);
@@ -469,15 +470,33 @@ export function collectStatus({ cwd, github, sleep = sleepSync, now = new Date()
   /** @type {Map<number, string[]>} */
   const changedBy = new Map();
   const entries = ask('工作树列表', () =>
-    listWorktrees(primary).filter(({ path }) => resolve(path) !== resolve(primary)),
+    // Git always lists the primary checkout first.
+    listWorktrees(primary).slice(1),
   );
   const openBranches = new Set(openPrs?.map((pr) => pr.headRefName));
   const unfinished = new Set(
-    unfinishedWorktrees(entries ?? [], merged?.map((pr) => pr.headRefName) ?? [], primary)
+    unfinishedWorktrees(
+      entries ?? [],
+      (openPrs && merged?.map((pr) => pr.headRefName)) ?? [],
+      primary,
+    )
       // A branch with an open pull request is still being worked on, whatever was merged before.
       .filter(({ branch }) => !openBranches.has(branch))
       .map(({ path }) => path),
   );
+  // A branch in neither list may belong to a pull request that was merged before the oldest one here.
+  const cutOff = merged !== null && merged.length >= LIMITS.merged;
+  /** @param {string | undefined} branch */
+  const mergedUnknown = (branch) =>
+    !merged ||
+    !openPrs ||
+    (cutOff &&
+      branch !== undefined &&
+      !openBranches.has(branch) &&
+      !merged.some((pr) => pr.headRefName === branch));
+  if (cutOff && entries?.some(({ branch }) => mergedUnknown(branch))) {
+    warnWhenFull('已合并的 PR（哪些工作树还没收尾）', LIMITS.merged, merged);
+  }
   const worktrees =
     entries?.map(({ path, branch }) => {
       const numbers = branch === undefined ? [] : issuesOfBranch(primary, branch);
@@ -515,7 +534,7 @@ export function collectStatus({ cwd, github, sleep = sleepSync, now = new Date()
         issues: numbers,
         ...(pr ? { pr: pr.number } : {}),
         // null: it was not possible to ask whether the pull request is merged.
-        ...(mergedPr || !merged ? { mergedNotDone: mergedPr?.number ?? null } : {}),
+        ...(mergedPr || mergedUnknown(branch) ? { mergedNotDone: mergedPr?.number ?? null } : {}),
         uncommitted: local?.uncommitted ?? null,
         unpushed: local?.unpushed ?? null,
         ...(mergedPr

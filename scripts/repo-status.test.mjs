@@ -392,6 +392,37 @@ describe('queries that fail', () => {
     assert.strictEqual(report.issues?.length, 1);
   });
 
+  it('does not call a branch finished while the open pull requests are unknown', () => {
+    const { path, branch } = startIssue(7);
+    const head = commitFile(path, 'src/live.py', 'branch\n');
+    const report = collect({
+      openPrs: fail('HTTP 502'),
+      mergedPrs: () => [{ number: 20, headRefName: branch, headRefOid: head }],
+    });
+    assert.strictEqual(report.worktrees?.[0]?.mergedNotDone, null);
+  });
+
+  it('does not call a branch unmerged when the list of merged pull requests was cut off', () => {
+    startIssue(7);
+    const mergedPrs = () =>
+      Array.from({ length: LIMITS.merged }, (_value, index) => ({
+        number: index + 1,
+        headRefName: `feat/${index + 100}-x`,
+        headRefOid: 'abc',
+      }));
+    const report = collect({ mergedPrs });
+    assert.strictEqual(report.worktrees?.[0]?.mergedNotDone, null);
+    assert.match(report.notFound[0]?.what ?? '', /已合并的 PR/);
+  });
+
+  it('gives the reason of Git when the commit of a conflicting pull request is not here', () => {
+    const report = collect({
+      openPrs: () => [pr(20, 'feat/7-x', 'a'.repeat(40), { mergeable: 'CONFLICTING' })],
+    });
+    assert.strictEqual(report.pullRequests?.[0]?.conflicts, null);
+    assert.match(report.notFound[0]?.reason ?? '', /git merge-tree 失败：./);
+  });
+
   it('keeps the local facts when nothing can be reached', () => {
     startIssue(7);
     git(primary, 'remote', 'set-url', 'origin', '../missing.git');
