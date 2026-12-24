@@ -2,9 +2,9 @@
 
 `evidence` writes them (Issue #55); this module only reads. `scan_run` lists every saved frame of
 one run in frame-id order, so a page can step through them (previous / next) and through the
-frames of one clip. The frame page and the decisions page use it, and later pages that browse
-frames (#81) are meant to: the templates' `frame_nav` and `frame_link` macros
-(`templates/frames_macros.html`) render its results.
+frames of one clip. The frame page and the decisions page use it; the templates' `frame_nav` and
+`frame_link` macros (`templates/frames_macros.html`) render its results. Recordings have their own
+index (`recordings`, Issue #81) and share the macros below these.
 
 Ids come from URLs, so `check_id` lets through only plain names: no dots, slashes or drive letters
 can reach the file system.

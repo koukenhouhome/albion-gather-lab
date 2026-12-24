@@ -626,3 +626,27 @@ main.wide {
 .decisions .c-frames {
   min-width: 12rem;
 }
+
+/* Recordings (Issue #81): the list uses the decisions table, a recording a grid of thumbnails. */
+.recordings th[scope='row'] {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.recordings .detail {
+  overflow-wrap: anywhere;
+}
+
+.frame-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0.75rem;
+  margin: 0.75rem 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.75rem;
+}
+
+.frame-grid .frame-thumb {
+  max-width: 100%;
+}

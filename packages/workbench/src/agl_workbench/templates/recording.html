@@ -1,0 +1,42 @@
+{% extends "base.html" %} {% from "frames_macros.html" import step_nav, thumb_link %} {% block title
+%}{{ recording.source }}/{{ recording.segment }} · 工作台{% endblock %} {% block main_class %}wide{%
+endblock %} {% block content %}
+<p><a href="/recordings">← 全部录像</a></p>
+<h1>{{ recording.source }}/{{ recording.segment }}</h1>
+<dl class="details">
+  <dt>目标</dt>
+  <dd>{{ recording.target or "不知道" }}</dd>
+  {% if recording.note %}
+  <dt>备注</dt>
+  <dd>{{ recording.note }}</dd>
+  {% endif %}
+  <dt>帧数</dt>
+  <dd>
+    {{ recording.frames }} 帧{% if recording.dropped is not none %}，丢 {{ recording.dropped }} 帧{%
+    endif %}{% if recording.fps %}，{{ recording.fps }} 帧/秒{% endif %}
+  </dd>
+  <dt>时长</dt>
+  <dd>{{ recording.duration_s | duration }}</dd>
+  <dt>开始时间</dt>
+  <dd>{{ recording.started.strftime("%Y-%m-%d %H:%M:%S") if recording.started else "不知道" }}</dd>
+  <dt>停止原因</dt>
+  <dd>{{ recording.stop_text }}{% if recording.detail %}：{{ recording.detail }}{% endif %}</dd>
+  <dt>目录</dt>
+  <dd>{{ recording.path }}</dd>
+</dl>
+
+{% set label = "第 " ~ page.number ~ " / " ~ page.pages ~ " 页" %} {% set previous =
+page.url(page.number - 1) if page.number > 1 %} {% set following = page.url(page.number + 1) if
+page.number < page.pages %} {{ step_nav(label, previous, "上一页", following, "下一页") }}
+<ol class="frame-grid" start="{{ page.frames[0].index if page.frames else 1 }}">
+  {% for frame in page.frames %}
+  <li>
+    {{ thumb_link(recording.url ~ "/" ~ frame.index, recording.url ~ "/files/" ~ frame.path.name ~
+    "/thumb.jpg", "第 " ~ frame.index ~ " 帧的缩略图") }}
+    <span class="num"
+      >{{ frame.index }}{% if frame.frame_id is not none %} · #{{ frame.frame_id }}{% endif %}</span
+    >
+  </li>
+  {% endfor %}
+</ol>
+{{ step_nav(label, previous, "上一页", following, "下一页") }} {% endblock %}

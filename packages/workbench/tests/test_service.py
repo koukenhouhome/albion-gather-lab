@@ -151,15 +151,16 @@ def test_the_page_shows_the_lamps_and_offers_no_way_to_clear(
     for name, (_, text) in texts(rig).items():
         assert name in page
         assert text in page
-    # The stop button, the two recording buttons (Issue #68) and the agent's two (Issue #89);
-    # none of them clears the stop.
-    assert page.count("<button") == 5
+    # The stop button, the three recording buttons (Issues #68 and #81) and the agent's two
+    # (Issue #89); none of them clears the stop.
+    assert page.count("<button") == 6
     assert page.count("<form") == 2
     assert "紧急停止" in page
     posts = set(re.findall(r'(?:hx-post|action)="([^"]+)"', page))
     assert posts == {
         "/emergency-stop",
         "/recording/start",
+        "/recording/start-current",
         "/recording/stop",
         "/agent/start",
         "/agent/stop",

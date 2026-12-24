@@ -29,7 +29,7 @@ import shutil
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -39,6 +39,7 @@ from typing import Annotated, Final, Literal, TextIO
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agl_agent.state import GAME_TREE, VISIBLE, Layer, Scene, StateTree
+from agl_contracts import LayerResult
 from agl_io.capture import Frame
 from agl_workbench.evidence import write_whole
 from agl_workbench.screenshot import encode
@@ -104,6 +105,20 @@ class Targets:
         if target in self.elements:
             return "element"
         return None
+
+    def of_path(self, path: Sequence[LayerResult]) -> tuple[str, bool] | None:
+        """The target for what the tree concludes (Issue #81): the deepest state it decided, and
+        whether it decided every layer it reached. None when there is nothing to name: no picture,
+        or the client layer itself is unknown."""
+        names: list[str] = []
+        for layer in path:
+            if layer.state is None:
+                break
+            names.append(layer.state)
+        target = "/".join(names[1:])  # the window layer is not part of a target
+        if names[:1] != [VISIBLE] or target not in self.states:
+            return None
+        return target, len(names) == len(path)
 
 
 def targets_of(tree: StateTree[Scene]) -> Targets:
@@ -341,11 +356,11 @@ class Recorder:
             last=None if last is None else self._segment(last),
         )
 
-    def last_session(self) -> tuple[str, str] | None:
-        """The source and session of the newest recording of this run, to suggest them again."""
+    def last_params(self) -> RecordingParams | None:
+        """What the newest recording of this run asked for, to suggest it again."""
         with self._lock:
             run = self._active or self._last
-        return None if run is None else (run.params.source, run.params.session)
+        return None if run is None else run.params
 
     # --- for tests (background=False) -------------------------------------------------------
 
