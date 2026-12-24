@@ -34,11 +34,15 @@ from agl_workbench.db.schema import LocalDatabaseError, connect_query, load_migr
 from agl_workbench.recordings import list_recordings
 
 _LIST: Final = """
-SELECT m.monster_id, m.status, m.merged_into, m.name, m.tier, m.first_seen_at, m.last_seen_at,
+SELECT m.monster_id, m.status, m.merged_into, m.name, m.tier,
+  strftime('%Y-%m-%d %H:%M', m.first_seen_at, 'localtime'),
+  strftime('%Y-%m-%d %H:%M', m.last_seen_at, 'localtime'),
   (SELECT group_concat(max_hp || '/' || max_mp, ', ') FROM monster_versions v
     WHERE v.monster_id = m.monster_id),
   count(e.encounter_id), total(e.first_blow = 'target'), total(e.first_blow = 'us'),
-  group_concat(DISTINCT maps.name), min(e.run_id || ' frame ' || e.first_frame_id)
+  group_concat(DISTINCT maps.name),
+  (SELECT run_id || ' frame ' || first_frame_id FROM encounters f
+    WHERE f.monster_id = m.monster_id ORDER BY f.started_at LIMIT 1)
 FROM monsters m
 LEFT JOIN encounters e ON e.monster_id = m.monster_id
 LEFT JOIN maps ON maps.map_id = e.map_id
@@ -145,9 +149,9 @@ def _list(files: DatabaseFiles) -> int:
         )
         state = f"merged into {merged}" if merged is not None else status
         print(f"{number:>4}  {name or '(name unknown)'}  level {tier or '?'}  {state}")
-        print(f"      HP/MP {limits}; seen {first[:16]} to {last[:16]} (UTC)")
+        print(f"      HP/MP {limits}; seen {first} to {last}")
         print(f"      {met} encounter(s): it struck first {theirs:.0f}, we did {ours:.0f}")
-        print(f"      maps: {maps or 'unknown'}; first seen in: {proof or 'unknown'}")
+        print(f"      maps: {maps or 'unknown'}; first met in: {proof or 'unknown'}")
     print(
         f"{len(rows)} creature(s), {encounters[0]} encounter(s), {encounters[1]:.0f} unidentified"
     )

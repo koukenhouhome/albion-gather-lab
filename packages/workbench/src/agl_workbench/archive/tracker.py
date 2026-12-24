@@ -12,7 +12,7 @@ from typing import Final
 
 from agl_agent.ocr import CheckedName
 from agl_agent.state.combat import same_portrait
-from agl_contracts import Gauge, HitEvent, HudReading, TargetReading
+from agl_contracts import Gauge, HitEvent, TargetReading
 from agl_workbench.archive.evidence import (
     EncounterKey,
     Ending,
@@ -90,7 +90,7 @@ class Archivist:
         now = look.reading.ts.monotonic_ns
         met = self._encounter
         if met is not None and now - met.last_ns >= GONE_S * 1e9:
-            self._end(_how_it_went(met, look.reading))
+            self._end(Outcome.CUT_OFF if look.reading.situation is None else Outcome.TARGET_GONE)
             met = None
         for hit in look.hits:
             if met is not None and (hit.target_shown or met.has(hit)):
@@ -162,6 +162,7 @@ class Archivist:
             self._submit(self._store.note(met.key, rows, met.picture, met.calm, met.name))
 
     def _end(self, outcome: Outcome) -> None:
+        """`outcome` is what the last look says, unless the target had no health left."""
         met, self._encounter = self._encounter, None
         if met is None:
             return
@@ -169,13 +170,13 @@ class Archivist:
         facts = met.facts()
         if facts is not None:  # also when filed already, for the time it was last seen
             self._file(met, facts)
-        self._submit(self._store.finish(met.key, met.ending(outcome), met.facts(least=1)))
-
-
-def _how_it_went(met: _Encounter, now: HudReading) -> Outcome:
-    if met.hp == 0:
-        return Outcome.DEFEATED
-    return Outcome.CUT_OFF if now.situation is None else Outcome.TARGET_GONE
+        self._submit(
+            self._store.finish(
+                met.key,
+                met.ending(outcome if met.hp != 0 else Outcome.DEFEATED),
+                met.facts(least=1),
+            )
+        )
 
 
 class _Encounter:
