@@ -28,6 +28,7 @@
 | [0011](0011-workbench-web-fastapi-htmx.md)                   | 工作台网页用 FastAPI 加 HTMX，服务端渲染；同一个进程直接提供 HTTP MCP 端点；校验 Host 和 Origin，MCP 端点要令牌，网页写操作要页面令牌和自己的 Origin；解除急停原则上不经过网络（例外：经用户同意由脚本解除，#101）；Claude Code 经 stdio 代理连接      | 已接受 | 2026-12-17 |
 | [0012](0012-screen-state-tree-and-claude-in-the-loop.md)     | 分层画面状态树（Python 代码，“未知”是正式结果），感知和决策分开，慢决策和快反应分层；开发期 Claude 在环，`act` 带快照和理由、每次输入一条决策记录；computer use 只补工作台够不着的启动器                                                               | 已接受 | 2026-12-18 |
 | [0013](0013-agent-hosted-in-workbench-single-input-owner.md) | agent 作为工作台托管的任务运行，和 Claude 共用唯一的输入控制器；整台机器一个控制器（命名互斥量），崩溃后下一个控制器松开残留按键；失去租约的任务直接结束；审计记录带 PID                                                                               | 已接受 | 2026-12-23 |
+| [0015](0015-name-ocr-ppocrv5-onnxruntime-cpu.md)             | 读画面上的文字（目标名称，以后还有地图名）用 PP-OCRv5 小模型，在 CPU 上用 onnxruntime 运行，放在可选依赖组 `ocr`；只在图片变化时在单独的线程里识别；结果不参与安全判断                                                                                 | 已接受 | 2026-12-25 |
 
 ## 尚未决定
 

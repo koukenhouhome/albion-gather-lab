@@ -49,6 +49,23 @@
 - 时间由调用方传入（单调时钟）：每个新快照调用 `observe`，每轮调用 `check`。规则 agent 的状态机每一步都调用它（#89）。
 - `test_watchdog_real.py` 用 `s6-06` 回放，本机没有录像时跳过：30 秒时重连和黑屏都不触发；按 15 秒验证机制时只有黑屏触发；状态机把两段过渡都等过去，掉回登录画面时交还（`dropped_to_login`）。
 
+## 读画面上的文字（#136，ADR 0015）
+
+`agl_agent.ocr` 把一张只有一行文字的小图读成文字，现在用于目标名称，以后 #92 用它读地图名。工作台还没有接入，接入和建档在 #127。
+
+- **接口** `TextRecognizer`：输入 BGR 小图，输出 `RecognizedText`：文字、整体置信度（最不确定的那个字）、每个字的置信度、模型编号和权重版本。
+- **`ppocr`**：PP-OCRv5 小模型的实现，需要可选依赖组 `ocr`。`load_recognizer(data_root)` 先按资产清单校验权重和字表，再载入（约 0.4 秒）。没装依赖组或文件不对时，抛出的错误里写明怎么解决。
+- **`TextReader`**：什么时候识别。每帧调用 `read(图片)`，立即返回：
+  - 见过的图片（每个像素相差不超过 40）从内存回答，约 3 微秒；和 64 张都对不上时约 0.2 毫秒。
+  - 没见过的交给单独的线程，这次返回 `None`，之后的调用拿到结果。只排最新的一张，旧的丢掉。
+  - `remember(图片, 文字)` 预先教它已知的名称图片，#127 从数据库里读出来放进去，这样认识的怪不用识别。
+  - 载入失败后不再重试，`error` 说明原因，`read` 只用记住的图片回答；某张图片识别出错时也不重复试。
+- **`name_plate`**：目标名称的裁剪区域 `TARGET_NAME_RECT`（客户区 (340, 22, 108, 18)，只取名牌内部）和图片处理（灰度）。它不判断有没有目标，调用方先看状态树是不是 `engaged`。
+- **不参与安全判断**：`agl_agent.state` 不能导入 `agl_agent.ocr`（import-linter 检查）。
+- 评测命令 `uv run --group ocr python -m agl_agent.ocr`，用数据集 `target_names_v1`：9 种名称全部读对，单次约 19 ms。退出码 0 全部读对、1 有读错、2 不能运行。对比和局限见 `docs/trials/2026-12-25-name-ocr.md`、`docs/models/ppocrv5_mobile_rec.md`。
+- 名牌不透明：同一个名称每帧的像素都相同，多读几帧不增加证据；漏字也不会降低置信度。使用结果时要和 HP/MP 上限等其他信息核对。
+- 测试：`test_ocr.py`、`test_ocr_reader.py` 用假的识别器（`agl_agent.ocr.testing`）和假的模型会话，CI 里运行；`test_ocr_real.py` 用真模型，没有数据或依赖组时跳过。
+
 ## `detect` 依赖组（#54，ADR 0009）
 
 Ultralytics（AGPL-3.0，精确固定版本，Dependabot 忽略）和 torch cu132 只在可选依赖组 `detect` 里，CI 和 `uv sync` 不装（`uv sync` 还会把它卸掉，再用 `--group detect` 时重新安装）。只有 `agl_agent.baseline_eval.runner` 在运行时导入 Ultralytics（`agl_agent.nodes.ultralytics_detector` 通过它拿模型）。

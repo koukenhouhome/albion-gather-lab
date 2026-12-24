@@ -117,6 +117,26 @@ def test_truncated_file_is_a_size_mismatch(layout: Layout) -> None:
     assert layout.verify()["m"] == [(Problem.SIZE_MISMATCH, "models/m/best.pt")]
 
 
+def test_a_models_companion_files_are_checked_too(layout: Layout) -> None:
+    table = layout.weights.with_name("table.yml")
+    table.write_bytes(b"characters")
+    entry = hash_file(table)
+    line = f'companions = [{{ path = "models/m/table.yml", size = {entry.size}, sha256 = "'
+    text = layout.manifest.read_text(encoding="utf-8")
+    text = text.replace('trained_on = ["d"]', f'trained_on = ["d"]\n{line}{entry.sha256}" }}]')
+    layout.manifest.write_text(text, encoding="utf-8")
+    assert layout.verify()["m"] == []
+
+    table.write_bytes(b"characterZ")
+    assert layout.verify()["m"] == [(Problem.SHA256_MISMATCH, "models/m/table.yml")]
+    table.unlink()
+    layout.weights.unlink()
+    assert layout.verify()["m"] == [
+        (Problem.MISSING, "models/m/best.pt"),
+        (Problem.MISSING, "models/m/table.yml"),
+    ]
+
+
 def test_dataset_problems_name_the_file(layout: Layout) -> None:
     (layout.dataset / "images" / "a.png").unlink()
     (layout.dataset / "labels" / "a.txt").write_bytes(b"1 0.5 0.5 0.1 0.1\n")

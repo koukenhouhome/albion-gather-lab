@@ -3,6 +3,7 @@
 - 状态：已接受
 - 日期：2026-12-10
 - 修订：2026-12-18，Issue #9，升级 Python 时改为直接修订本 ADR
+- 修订：2026-12-25，Issue #136，第 3 条加上文字识别的例外（ADR 0015）
 - 关联：Issue #3
 
 ## 背景
@@ -55,7 +56,7 @@
 
 1. **Python 3.14**。仓库根目录的 `.python-version` 写 `3.14`，所有包的 `requires-python` 写 `>=3.14,<3.15`。这是应用，不是供别人安装的库，所以设上限：GPU 相关的安装包总是晚于新的 Python 版本出现，上限让 uv 只为 3.14 解析锁文件。升级 Python 时同时改两个界限，并按 ADR 索引的修改规则更新本 ADR，附实测。
 2. **PyTorch 用官方源的 CUDA 13 构建**，当前为 `cu132`（torch 2.15.0+cu132）。PyPI 上的 Windows 版只有 CPU 构建，不能用。等第一个用到 torch 的 Issue 再把它加进工作区：在 `pyproject.toml` 里声明一个 `explicit = true` 的 uv 源（index），只让 torch 系列从这个源安装，其他包仍从 PyPI 安装。
-3. **ONNX Runtime 用 PyPI 上的 `onnxruntime-gpu`**（1.32.0，CUDA 13.0 构建），和 torch 装在同一个环境里，共用 torch 带的 CUDA 和 cuDNN 动态库。两者的 CUDA 大版本必须一致；升级其中一个时，用本 ADR 的探测方法重新确认会话拿到 `CUDAExecutionProvider`。
+3. **ONNX Runtime 用 PyPI 上的 `onnxruntime-gpu`**（1.32.0，CUDA 13.0 构建），和 torch 装在同一个环境里，共用 torch 带的 CUDA 和 cuDNN 动态库。两者的 CUDA 大版本必须一致；升级其中一个时，用本 ADR 的探测方法重新确认会话拿到 `CUDAExecutionProvider`。例外：文字识别用 CPU 版 `onnxruntime`，放在依赖组 `ocr` 里（ADR 0015）；两个包提供同名的模块，不能装在同一个环境里。
 4. **OpenCV 用 PyPI 上的 `opencv-python`**，不带 CUDA 模块：GPU 计算交给 PyTorch 和 ONNX Runtime，OpenCV 只做 CPU 上的图像处理。
 5. **不安装系统级 CUDA Toolkit**，GPU 依赖全部来自 Python 安装包。驱动保持在支持 CUDA 13.x 的版本。
 6. **解释器由 uv 管理，放在 AppData 之外**：用户环境变量 `UV_PYTHON_INSTALL_DIR` 指向 `AppData` 以外的目录（和 `UV_CACHE_DIR` 放在同一个盘）。这个变量属于机器配置，记录在 dotfiles 里，不放进本仓库。
