@@ -62,6 +62,45 @@ def test_backing_up_is_possible_and_restoring_is_not_while_it_is_in_use(
     assert "stop it first" in capsys.readouterr().err
 
 
+def test_if_changed_skips_a_backup_that_would_be_the_same(
+    db: DatabaseRig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    again = ["backup", "--reason", "issue", "--issue", "81", "116", "--if-changed"]
+    db.fill()
+    assert main(again) == 0, "there is none yet"
+    first = only_backup(db)
+    capsys.readouterr()
+    assert main(again) == 0
+    assert capsys.readouterr().out.strip() == f"skipped: nothing has changed since {first}"
+    db.add_reading(99)
+    assert main(again) == 0
+    assert len(db.folder.entries()) == 2
+    assert main(["backup"]) == 0, "without the option it always backs up"
+    assert len(db.folder.entries()) == 3
+
+
+def test_if_changed_does_not_trust_a_damaged_backup(db: DatabaseRig) -> None:
+    db.fill()
+    assert main(["backup"]) == 0
+    path = db.folder.root / only_backup(db)
+    path.write_bytes(path.read_bytes()[:-1])
+    assert main(["backup", "--if-changed"]) == 0
+    assert len(db.folder.entries()) == 2
+
+
+def test_the_exit_codes_done_goes_by(db: DatabaseRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`/done` tells these cases apart (Issue #138, criterion 2)."""
+    command = ["backup", "--reason", "issue", "--issue", "81", "--if-changed"]
+    assert main(command) == 3, "no database yet"
+    db.fill()
+    monkeypatch.delenv("AGL_BACKUP_ROOT")
+    assert main(command) == 2, "no backup folder set"
+    blocked = db.files.directory.parent / "a-file"
+    blocked.write_text("not a folder", encoding="utf-8")
+    monkeypatch.setenv("AGL_BACKUP_ROOT", str(blocked / "backups"))
+    assert main(command) == 1, "the backup folder cannot be used"
+
+
 def test_migrate_makes_the_database(db: DatabaseRig) -> None:
     assert main(["migrate"]) == 0
     assert db.query("SELECT count(*) FROM runs") == [(0,)]

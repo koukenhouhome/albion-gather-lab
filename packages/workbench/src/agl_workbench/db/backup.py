@@ -31,6 +31,7 @@ from agl_workbench.db.schema import (
     connect,
     connect_file,
     connect_query,
+    content_digest,
     problems,
     row_counts,
     schema_version,
@@ -143,6 +144,24 @@ class BackupFolder:
         except (OSError, sqlite3.Error) as error:
             raise BackupError(f"{path.name} cannot be read: {error}") from error
         return entry.info
+
+    def unchanged_since(self) -> BackupInfo | None:
+        """The newest backup when it holds exactly what the database holds now, else None
+        (Issue #138). A newest backup that is damaged does not count: then a new one is due."""
+        newest = self.newest()
+        if newest is None:
+            return None
+        path = self.root / newest.file
+        try:
+            self.verify(path)
+        except BackupError:
+            return None
+        with (
+            closing(connect_query(self._files.existing())) as live,
+            closing(connect_file(path)) as copy,
+        ):
+            same = content_digest(live) == content_digest(copy)
+        return newest if same else None
 
     # --- writing ---------------------------------------------------------------------------------
 

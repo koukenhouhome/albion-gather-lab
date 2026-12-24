@@ -59,7 +59,23 @@ node scripts/workspace.mjs done <编号>... --dry-run
    - 读 `gh issue view 117 --json state,body,comments`（格式以正文的“写什么”为准；已经关闭时跳过这一步）和 PR 的评论（`gh pr view <PR 编号> --json comments`）。材料是评论里的失败项和复验，加上用户在本会话里提到的不顺。
    - 只写还不确定值不值得做的，每条有链接或数据；已经写进 PR 的“后续”“决定记录”、已经建了 Issue、`/pr` 已经写过的（标记 `<!-- inbox: pr <PR 编号> -->` 的评论）不写。同一个 PR 和 `/pr` 写的合计最多 3 条；没有就不写。
    - 有的话在 #117 发一条评论，第一行写标记 `<!-- inbox: done <PR 编号> -->`，第二行写来自哪个 PR 的 `/done`。**重复运行时**：#117 里已经有这个标记的评论，就只写它里面没有的新内容；没有新内容就不发。
-3. **处理受阻项**（只在第 2 节用户确认之后）：开着 Remote Control 的会话先用 `mcp__ccd_session_mgmt__set_remote_control` 断开；正在运行的会话用 `mcp__ccd_session_mgmt__stop_session` 停止；占用进程用 `Stop-Process -Id <PID>` 结束（只结束试运行列出、用户确认过的；不结束会话自己的 `claude.exe`，应用会马上重启它）。
+3. **备份数据库**（#138）：这次收尾的编号全部检查完之后，在主目录里只备份一次，放在归档和删除之前。编号按收尾的顺序写，共用工作树的 Issue 也都写上；第一个编号进文件名，其余写进说明文件：
+
+   ```powershell
+   uv run python -m agl_workbench.db backup --reason issue --issue <编号> <编号>… --if-changed
+   ```
+
+   按退出码写进汇报，**哪一种都不阻止收尾**（数据库不在工作树里，删除工作树不影响它）：
+
+   | 退出码和输出                              | 汇报里写什么                                                                   |
+   | ----------------------------------------- | ------------------------------------------------------------------------------ |
+   | 0，`backed up: …`                         | 备份文件名，“检查通过”                                                         |
+   | 0，`skipped: nothing has changed since …` | 从哪一份备份以来没有变化，跳过                                                 |
+   | 3                                         | 还没有数据库，跳过                                                             |
+   | 2                                         | 没有设置 `AGL_BACKUP_ROOT`，没有备份；请用户按 `docs/modules/database.md` 设置 |
+   | 1 或其他                                  | 备份失败和原因（例如备份盘没接上）；请用户处理后说“备份数据库”                 |
+
+4. **处理受阻项**（只在第 2 节用户确认之后）：开着 Remote Control 的会话先用 `mcp__ccd_session_mgmt__set_remote_control` 断开；正在运行的会话用 `mcp__ccd_session_mgmt__stop_session` 停止；占用进程用 `Stop-Process -Id <PID>` 结束（只结束试运行列出、用户确认过的；不结束会话自己的 `claude.exe`，应用会马上重启它）。
    - **切走画面**（#119）：要归档的会话开在主窗口里时，打开调度会话（本会话）自己的链接，等约 3 秒，再用 `get_window_layout` 确认主窗口已经切走，然后归档。会话 ID 用 `get_window_layout` 返回的 `this_session.session_id`：
 
      ```powershell
@@ -67,7 +83,7 @@ node scripts/workspace.mjs done <编号>... --dry-run
      ```
 
    - 没有切走，或者切走后仍然拒绝归档：不重试，不结束会话进程，这个编号停下来，把原因告诉用户，请用户在桌面上切换会话后重新运行 `/done <编号>`。
-4. **归档会话**：用 `mcp__ccd_session_mgmt__archive_session` 归档工作目录是该工作树的会话，以及用户在第 2 节确认过的主目录里的专属会话，记下归档了哪些。归档后等会话进程退出再删（#16）：`list_sessions` 返回了 `pid` 的，运行 `Wait-Process -Id <pid> -Timeout 15 -ErrorAction SilentlyContinue`；没有 `pid` 时跳过。
+5. **归档会话**：用 `mcp__ccd_session_mgmt__archive_session` 归档工作目录是该工作树的会话，以及用户在第 2 节确认过的主目录里的专属会话，记下归档了哪些。归档后等会话进程退出再删（#16）：`list_sessions` 返回了 `pid` 的，运行 `Wait-Process -Id <pid> -Timeout 15 -ErrorAction SilentlyContinue`；没有 `pid` 时跳过。
 
 然后在主目录一次运行所有编号：
 
@@ -99,6 +115,7 @@ gh issue view 117 --json state,comments --jq '.state, ([.comments[].body | split
 
 - 每个编号：删除了哪个工作树和分支、PR 编号，共用时列出全部 Issue 和各自的状态；`接着上一次没做完的收尾`、移到回收目录的文件、落后于 PR 最新提交（转告：验收时工作树可能没有按 `docs/WORKFLOW.md` 第 4 节第 1 步同步）这些提示原样转告；没有收尾的编号和原因；
 - 完成了哪些合并后的检查（PR 评论的链接）；
+- 数据库备份的结果（第 3 节第 3 步的表）；
 - **交给用户的清单**：所有 `[用户]` 条目，以及没有链接的 `[另开 Issue]` 条目；
 - 归档、停止、断开了哪些会话，结束了哪些进程；还要用户自己关闭的；
 - 里程碑：`milestoneOpen` 为 0 时提示这个里程碑的 Issue 已全部关闭，是否关闭由用户决定，**不要自行关闭**；
