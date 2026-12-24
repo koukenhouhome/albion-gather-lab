@@ -54,7 +54,13 @@ ROUTES = {
     ("/frames/{run_id}/{frame_id}/thumb.jpg", "GET"),
     ("/emergency-stop", "POST"),
     ("/recording/start", "POST"),  # Issue #68: needs the page token and our Origin
+    ("/recording/start-current", "POST"),
     ("/recording/stop", "POST"),
+    ("/recordings", "GET"),
+    ("/recordings/{source}/{segment}", "GET"),
+    ("/recordings/{source}/{segment}/{index}", "GET"),
+    ("/recordings/{source}/{segment}/files/{name}", "GET"),
+    ("/recordings/{source}/{segment}/files/{name}/thumb.jpg", "GET"),
     ("/agent/start", "POST"),  # Issue #89: needs the page token and our Origin
     ("/agent/stop", "POST"),
     ("/mcp", "*"),

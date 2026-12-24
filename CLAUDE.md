@@ -25,7 +25,7 @@
 
 ## 开发流程
 
-默认一个 Issue 一个工作树（`albion-gather-lab-<编号>`）一个 PR，满足条件的几个 Issue 可以共用（#115，`docs/WORKFLOW.md` 第 2 节）；主目录永远停在 `main`。只改文档的 Issue 走轻量通道（不交接、不跑 `/code-review` 和 pytest，改做 `verify:docs` 和交叉引用检查，#95）。完整规则见 `docs/WORKFLOW.md`；四个入口：`/issue` → `/start <编号>` → `/pr` → `/done <编号>`。
+默认一个 Issue 一个工作树（`albion-gather-lab-<编号>`）一个 PR，满足条件的几个 Issue 可以共用（#115，`docs/WORKFLOW.md` 第 2 节）；主目录永远停在 `main`。只改文档的 Issue 走轻量通道（不交接、不跑 `/code-review` 和 pytest，改做 `verify:docs` 和交叉引用检查，#95）。完整规则见 `docs/WORKFLOW.md`；四个入口：`/issue` → `/start <编号>` → `/pr` → `/done <编号>`；不知道下一步做什么时用只读的 `/next`（#116）。
 
 - `.githooks/`：拒绝在 `main` 上提交和向 `main` 推送；`npm ci` 时自动启用（`core.hooksPath`，所有工作树共用）。服务器端还有规则集 `protect-main`：合并必须经过 PR，CI 的四个任务必须通过，分支必须是最新的（`docs/WORKFLOW.md` 第 4 节）。
 - `.claude/settings.json` + `scripts/claude-hooks.mjs`：在工具调用前拒绝主目录里的编辑和分支操作、推送到 `main`、合并 PR、切换 GitHub 账号；会话开始时写明会话角色（调度会话，或某个 Issue 的专属会话）。
@@ -43,6 +43,7 @@ uv sync               # 按 uv.lock 安装工作区（/start 会调用）；解�
 uv run python -m agl_workbench   # 启动工作台（状态页 http://127.0.0.1:18765；要先设置 AGL_WORKBENCH_TOKEN，见 docs/WORKBENCH.md）
 uv run python -m agl_agent.state_eval   # 在状态测试集上按状态评测（完成条件 3）
 npm test              # 流程脚本的测试（node:test）
+node scripts/repo-status.mjs   # 只读：以 JSON 输出 PR、Issue、工作树和里程碑的状态（/next 会调用，#116）
 npm run format        # 用 Prettier 格式化 Markdown、YAML、JSON
 node scripts/workspace.mjs start <编号> <类型> <英文名> [--with <编号>,…]   # 核对账号和 Issue，新建分支和同级工作树，装依赖并指派（/start 会调用）
 node scripts/workspace.mjs check <编号>                  # 确认当前目录是该 Issue 的工作树；提交和推送前都要运行

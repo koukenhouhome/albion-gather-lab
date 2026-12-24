@@ -7,9 +7,10 @@
 `agl_agent.state` 是分层状态树：
 
 - **窗口层**：进程和窗口探测。
-- **客户端层和游戏内层**（#45）：`agl_agent.state.screen`，按固定区域的界面颜色判定，状态树版本 8。
+- **客户端层和游戏内层**（#45）：`agl_agent.state.screen`，按固定区域的界面颜色和参考图相似度判定，状态树版本 9。
   - #60：用 N 键区域地图右侧固定按钮竖条的模板相似度判定 N 地图（参考图 `region_map_buttons.png` 在包里）；提高了选角色栏位的阈值；目标名牌只在玩家名牌亮着时读。
   - #69：用读条左侧图标和锡矿参考图 `gather_icon_tin.png` 的模板相似度区分采集读条；其他读条（召唤坐骑、站起来、技能）判新状态 `channeling`。
+  - #126：目标名牌除了米色占比 ≥ 0.5，还要求名牌下沿和参考图 `target_plate_edge.png` 的相似度 ≥ 0.7，否则 `target_name_plate` 记为 0。原因是阳光照亮的沙地和名牌颜色接近。比对的窄带在名字下方、血条填充上方，名字长短和血量都不影响它。
 - 真实画面回归测试读本机的调整集 `state_obs_tune_v5`，没有数据时跳过。
 - 在存盘的图片上重跑状态树：`agl_agent.state` 的 `load_frame`（PNG 或 JPEG 读成一帧）和 `classify_frame`（当作窗口可见、在前台来判断）。评测、`node_done` 观测和工作台的帧详情页共用这一份（#78 时从 `state_eval.classify` 移过来，因为工作台只能导入 `agl_agent.state`）。
 

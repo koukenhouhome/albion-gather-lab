@@ -1,0 +1,44 @@
+{% extends "base.html" %} {% from "frames_macros.html" import step_nav, verdict_table %} {% set r =
+view.recording %} {% block title %}{{ view.recording.segment }} 第 {{ view.frame.index }} 帧 ·
+工作台{% endblock %} {% block main_class %}wide{% endblock %} {% block content %}
+<p><a href="{{ r.url }}?page={{ view.page }}">← {{ r.source }}/{{ r.segment }}</a></p>
+<h1>{{ r.source }}/{{ r.segment }} 第 {{ view.frame.index }} 帧</h1>
+<dl class="details">
+  <dt>帧编号</dt>
+  <dd>{{ "没有记录" if view.frame.frame_id is none else "#" ~ view.frame.frame_id }}</dd>
+  <dt>时间</dt>
+  <dd>
+    {{ view.frame.captured_local or "没有记录" }}{% if view.offset_s is not none %}（这段的第 {{
+    "%.2f" | format(view.offset_s) }} 秒）{% endif %}
+  </dd>
+  <dt>时钟</dt>
+  <dd>
+    monotonic_ns {{ "没有记录" if view.frame.monotonic_ns is none else view.frame.monotonic_ns
+    }}，session_ns {{ "没有记录" if view.frame.session_ns is none else view.frame.session_ns }}
+  </dd>
+  <dt>文件</dt>
+  <dd>{{ view.frame.path.name }}</dd>
+</dl>
+
+{{ step_nav("第 " ~ view.frame.index ~ " / " ~ view.total ~ " 帧（可以按 ← →）", view.previous and
+r.url ~ "/" ~ view.previous.index, "上一帧", view.following and r.url ~ "/" ~ view.following.index,
+"下一帧") }}
+<a href="{{ r.url }}/files/{{ view.frame.path.name }}"
+  ><img
+    class="frame-full"
+    src="{{ r.url }}/files/{{ view.frame.path.name }}"
+    alt="第 {{ view.frame.index }} 帧"
+/></a>
+
+<section>
+  <h2>状态树的判断</h2>
+  <p>录像目标：{{ r.target or "不知道" }}</p>
+  {% if view.rerun %} {{ verdict_table(view.rerun, view.layer_names) }}
+  <p class="note">
+    用现在的状态树（版本 {{ view.rerun.tree_version }}）重跑，结果可能和录像时不同。
+  </p>
+  {% else %}
+  <p class="alert-text">重跑失败：{{ view.rerun_error }}</p>
+  {% endif %}
+</section>
+{% endblock %}
