@@ -29,6 +29,14 @@ node scripts/repo-status.mjs
 - `tracking` 是跟踪 Issue 或长期打开的收集箱，不列为可以开工的。
 - `overlaps` 是几个 Issue 提到（`mentionedBy`）或工作树正在改（`changedBy`）的同一个文件，只是线索。
 
+再数一次改进收集箱 #117（#118）：
+
+```powershell
+gh issue view 117 --json state,comments --jq '.state, ([.comments[].body | splits("\r?\n") | select(startswith("- [ ]"))] | {open: (map(select(test("→ *观察") | not)) | length), watching: (map(select(test("→ *观察"))) | length)})'
+```
+
+第一行是 #117 的状态，不是 `OPEN` 时不提收集箱；`open` 是没处理的条数，`watching` 是回顾后写了 `→ 观察` 的条数（不算没处理）。命令失败时写进“没查到的”，不写 0。
+
 有进行中的工作树时，再用 `mcp__ccd_session_mgmt__list_sessions` 看它的专属会话（标题以 `#编号` 开头，工作目录可能是工作树，也可能是主目录）：在运行的等它做完，停下来的（`needs_input`、`unread`、`idle`）多半在等用户看汇报、回答或调用 `/pr`。只查看，不给这些会话发消息。工具不可用时写进“没查到的”。
 
 ## 2. 初排
@@ -75,4 +83,5 @@ node scripts/repo-status.mjs
 - **可以合并的**：编号和四个条件的核对结果；
 - **现在不建议做的**：编号和等什么条件；
 - **需要用户决定的**；
+- **改进收集箱 #117**：没处理 N 条，观察中 M 条（0 条也写出来）；
 - **没查到的**：`notFound` 的内容和它影响了哪条判断。
