@@ -157,6 +157,19 @@ size = 2321049249
 sha256 = "28525ae6e7d438f778bbbc888d03aa60d9f0340a4157f4d59037c210573e7164"
 file_list = "assets/datasets/state_obs_tune_v5.files.tsv"
 
+# Issue #134: state_obs_tune_v5 (hard links) with `engaged` split into `selected` and `fighting` by
+# eye, s11-01 frame 2510 relabelled from channeling to fighting, and 25 more frames round fights.
+[[assets]]
+id = "state_obs_tune_v6"
+kind = "dataset"
+description = "903 full frames for adjusting detection elements: state_obs_tune_v5 with its 54 engaged labels split into selected (17) and fighting (37) and one channeling frame relabelled fighting, plus 25 frames of recordings/i46 and i60 (18 selected, 5 fighting without a target frame, 2 just after loading with the portrait not drawn yet; #134); labels.csv per state, index.csv names each frame's source."
+purpose = "training"
+path = "datasets/state_obs_tune_v6"
+files = 905
+size = 2394050248
+sha256 = "78788e0f454f29db0d023c26d6cc1f5a3f8a66dd8c7c366187c5fa4f248eb1e6"
+file_list = "assets/datasets/state_obs_tune_v6.files.tsv"
+
 [[assets]]
 id = "tin_ore_holdout_v1"
 kind = "dataset"
