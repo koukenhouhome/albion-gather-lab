@@ -1,4 +1,5 @@
-"""Stuck detection on the recorded boulder (Issue #89, criterion 6).
+"""Stuck detection on the recorded boulder (Issue #89, criterion 6), and the side it goes round
+first there (Issue #113, criterion 5).
 
 `recordings/i88/s19-03` (#88): Claude clicked a tin node behind a big boulder at client
 (1285, 322); the character walked about 1.5 s and stopped at the boulder, still `operable`, no
@@ -10,11 +11,14 @@ detection, so the detect group is not needed). Skipped where the recording is no
 
 The recording is also part of `node_done_holdout_v1`, which must not tune #88's tracker; the
 agent's stuck rule (`stuck_s`) is criterion 6's 1-2 s, not tuned on these frames.
+
+On 2026-12-24 the rule agent went round this boulder: the left side did not work, the right one
+did (docs/trials/2026-12-24-rule-agent-first-run.md).
 """
 
 import csv
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -29,6 +33,7 @@ from agl_agent.policy import (
     Rule,
     Sight,
     WorldPoint,
+    likeness,
 )
 from agl_agent.state import classify_frame, load_frame
 from agl_contracts import (
@@ -119,7 +124,11 @@ def seen() -> list[Seen]:
         odometer.add(shift)
         x, y = odometer.to_client(target)
         nodes = _nodes(frame.meta.ref, ts, x, y)
-        step = machine.step(Sight(snapshot, nodes, new_frame=True, shift=shift))
+        sight = Sight(snapshot, nodes, new_frame=True, shift=shift)
+        query = machine.ground_query(sight)
+        if query is not None:
+            sight = replace(sight, ground=likeness(frame.pixels, query))
+        step = machine.step(sight)
         walked = odometer.position.distance(WorldPoint(0, 0))  # from where the agent started
         after = (ts.monotonic_ns - CLICK_NS) / 1e9
         decisions += [Seen(after, decision, walked) for decision in step.decisions]
@@ -138,7 +147,8 @@ def test_the_node_is_clicked_first(seen: list[Seen]) -> None:
 def test_the_walk_is_not_stuck_and_the_stop_at_the_boulder_is(seen: list[Seen]) -> None:
     *_, last = seen
     assert isinstance(last.decision, Click)
-    assert last.decision.reason.startswith(f"{Rule.DETOUR_LEFT}: stuck (no walking for")
+    assert last.decision.reason.startswith(f"{Rule.DETOUR_RIGHT}: stuck (no walking for")
+    assert "it looks more like ground" in last.decision.reason
     # The walk ends about 1.5 s after the click (docs/game/gathering.md); stuck 1.5 s later,
     # with a frame every 0.25 s: not while walking, and not long after it stopped.
     assert 2.5 <= last.after_click_s <= 3.75

@@ -2,9 +2,10 @@
 (Issue #89, option A; ADR 0001 decision 3: rules and state machines only).
 
     seek --click_nearest_node--> approach --gathering--> gather --node_done--> seek
-    approach --stuck--> detour (left, then right) --> approach (click the target again)
+    approach --stuck--> detour (one side, then the other) --> approach (click the target again)
     approach/detour --detour_failed / gather_never_started--> give_up --> seek
-    seek: no clickable live node for `no_nodes_s` and `no_nodes_frames` --> hand_back, finished
+    seek: no clickable live node for `no_nodes_s` and `no_nodes_frames` --> one step aside, look
+          again as long --> hand_back, finished
     seek: the game already gathering (after a wait, or on its own) --> gather, without a click
 
 Checked before anything else: `max_refused_clicks` clicks in a row refused by the input layer
@@ -32,14 +33,21 @@ click the picture has not panned for `stuck_s` (the character is not walking), t
 yet within reach, and gathering has not started. Since the target is kept as a world place, "the
 distance to the target did not shrink" is the same signal as "the picture did not pan".
 
-The machine is plain logic over the snapshots, node observations and picture shifts the caller
-passes in, with the snapshots' monotonic clock; it sends nothing (`agl_agent.policy.loop` does,
-through the workbench).
+Which side to go round first (Issue #113): the side that led round here before in this run; else
+the one whose detour point looks more like the ground the character came over; else, when they look
+about the same or cannot be judged, the left. It is an order only: each side is tried once. The
+step aside before handing back is for nodes the character's own name plate hides.
+
+The machine is plain logic over the snapshots, node observations, picture shifts and ground
+likenesses the caller passes in, with the snapshots' monotonic clock; it sends nothing
+(`agl_agent.policy.loop` does, through the workbench). It does not look at pixels either:
+`ground_query` says which places it wants judged, `agl_agent.policy.ground` judges them.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final
@@ -53,6 +61,7 @@ from agl_agent.node_done import (
     RoundEnded,
 )
 from agl_agent.policy.blacklist import Blacklist
+from agl_agent.policy.ground import GroundQuery, around
 from agl_agent.policy.motion import Odometer, Shift, WorldPoint
 from agl_agent.state import (
     CHANNELING,
@@ -82,6 +91,7 @@ class Rule(StrEnum):
 
     CLICK_NEAREST_NODE = "click_nearest_node"
     CONFIRM_NO_NODES = "confirm_no_nodes"
+    STEP_ASIDE = "step_aside"
     NO_NODES_IN_VIEW = "no_nodes_in_view"
     WAIT_GATHERING = "wait_gathering"
     NODE_DONE = "node_done"
@@ -108,6 +118,13 @@ CLICK_AREA: Final = (40, 90, 1880, 900)
 top name plates and buffs, and of the skill bar at the bottom."""
 MINIMAP: Final = (1620, 760, 1920, 1080)
 """The minimap and the line under it (docs/game/world.md): never clicked."""
+UNDERFOOT: Final = ((-100, 50), (0, 120), (100, 50))
+"""Ground at the character's feet, as offsets from its client position: left, below and right,
+clear of the character and of the name plate above it."""
+ASIDE: Final = (("down", 90), ("down-left", 135), ("down-right", 45), ("left", 180), ("right", 0))
+"""Ways to step aside (degrees, clockwise on screen from the right), the first being the default.
+None goes up: the name plate is above the character, so what it hides is there, and walking up
+would only put the character itself over it."""
 
 
 def clickable(x: float, y: float) -> bool:
@@ -142,6 +159,20 @@ class GatherParams:
     detour_offset_px: float = 150.0
     """How far the detour point lies off the line from the character to the target (criterion
     7): at the line's middle, perpendicular to it."""
+    side_margin: float = 0.05
+    """The two detour points' likenesses to the ground must differ by more than this to decide
+    which side comes first; otherwise the left does (#113)."""
+    came_from_px: float = 150.0
+    """How far behind the character (away from the target) the ground is taken from to compare
+    the detour points with: the character came over it. Not right at its feet, which touch the
+    obstacle when it is stuck (docs/trials/2026-12-25-ground-likeness.md)."""
+    feet_px: float = 30.0
+    """How far the feet are below `player`."""
+    way_round_px: float = 150.0
+    """Stuck this close to where it was stuck before: the side that led round then comes first.
+    The two detour points are twice this apart, so it cannot take one side for the other."""
+    step_aside_px: float = 150.0
+    """How far to step aside before handing back: more than the name plate is wide or high."""
     detour_settle_s: float = 0.75
     """After walking towards a detour point, this long without walking means it got there (or
     as far as it could)."""
@@ -174,6 +205,9 @@ class GatherParams:
             self.reach_grace_s,
             self.detour_offset_px,
             self.detour_settle_s,
+            self.came_from_px,
+            self.way_round_px,
+            self.step_aside_px,
             self.blacklist_ttl_s,
             self.blacklist_radius_px,
             self.watchdog_timeout_s,
@@ -183,6 +217,8 @@ class GatherParams:
         )
         if any(value <= 0 for value in positive):
             raise ValueError("times and distances must be positive")
+        if self.side_margin < 0:
+            raise ValueError("the side margin must not be negative")
         if self.no_nodes_frames < 1 or self.max_give_ups < 1 or self.max_refused_clicks < 1:
             raise ValueError("frame and give-up counts must be at least 1")
 
@@ -234,6 +270,16 @@ class Sight:
     """Whether the snapshot's frame is newer than the last step's."""
     shift: Shift | None = None
     """How far the picture moved since the last frame with a picture; None if unknown."""
+    ground: Mapping[ClientPoint, float] = field(default_factory=dict[ClientPoint, float])
+    """How much the places `GatherMachine.ground_query` asked for look like ground (0 to 1); a
+    place that could not be judged is not in it."""
+
+
+class Side(StrEnum):
+    """A side of the way to the target, facing it."""
+
+    LEFT = "left"
+    RIGHT = "right"
 
 
 class Mode(StrEnum):
@@ -249,7 +295,23 @@ class Mode(StrEnum):
 class _Target:
     place: WorldPoint
     detours: int = 0
-    """Detours tried so far: 0, 1 (left), 2 (right)."""
+    """Detours tried so far: 0, 1 or 2 (one a side)."""
+    order: tuple[Side, Side] | None = None
+    """The sides in the order to try them; None until it is stuck for the first time."""
+    order_why: str = ""
+    stuck_at: WorldPoint | None = None
+    """Where the character was stuck for the first time on the way to this target."""
+    waypoint: WorldPoint | None = None
+    """The last detour point clicked on the way to this target."""
+
+
+@dataclass(frozen=True, slots=True)
+class _WayRound:
+    """A detour that led on to gathering, for the next time the character is stuck there. It keeps
+    the detour point, not "left" or "right", which swap when coming from the other side."""
+
+    stuck_at: WorldPoint
+    waypoint: WorldPoint
 
 
 @dataclass(slots=True)
@@ -259,7 +321,6 @@ class _Leg:
     clicked_ns: int
     last_move_ns: int
     moved: bool = False
-    waypoint: WorldPoint | None = None
 
 
 class GatherMachine:
@@ -285,6 +346,10 @@ class GatherMachine:
         self.nodes_done = 0
         self._refused = 0
         """Clicks refused in a row by the input layer."""
+        self._ways_round: list[_WayRound] = []
+        """In this run, the oldest first."""
+        self._stepped_aside = False
+        """Whether the step aside was taken since the last node was clicked."""
 
     @property
     def mode(self) -> Mode:
@@ -302,12 +367,30 @@ class GatherMachine:
     def click_failed(self) -> None:
         """The last click was refused: forget it and look again (`max_refused_clicks` times)."""
         self._refused += 1
+        if self._target is None:  # it was the step aside: not taken after all
+            self._stepped_aside = False
         if self._mode is not Mode.FINISHED:
             self._reset(Mode.SEEK)
 
     def click_sent(self) -> None:
         """The last click went out."""
         self._refused = 0
+
+    def ground_query(self, sight: Sight) -> GroundQuery | None:
+        """The places whose likeness to the ground the step on `sight` may ask for, or None.
+        Ask before that step, and pass the answers in with it (`Sight.ground`)."""
+        odometer = self._odometer
+        if sight.new_frame and transition_cause(sight.snapshot) is None:
+            odometer = odometer.after(sight.shift)  # where the step will take the character to be
+        player, target = self.params.player, self._target
+        if self._mode is Mode.APPROACH and target is not None and target.order is None:
+            points = self._detour_points(odometer, target.place)
+            places = tuple(point for point in points.values() if point is not None)
+            return GroundQuery(places, self._came_over(odometer, target.place)) if places else None
+        if self._mode is Mode.SEEK and self._empty is not None and not self._stepped_aside:
+            underfoot = tuple(ClientPoint(x=player.x + x, y=player.y + y) for x, y in UNDERFOOT)
+            return GroundQuery(tuple(self._aside_points().values()), underfoot)
+        return None
 
     # --- one step ----------------------------------------------------------------------------
 
@@ -413,6 +496,7 @@ class GatherMachine:
         if not candidates:
             return self._no_nodes(sight, now)
         self._empty = None
+        self._stepped_aside = False
         player = self.params.player
         node = min(candidates, key=lambda n: _distance(n.box.center, player))
         centre = node.box.center
@@ -459,13 +543,40 @@ class GatherMachine:
             self._empty = (since, frames)
         if (now - since) / 1e9 < self.params.no_nodes_s or frames < self.params.no_nodes_frames:
             return Step()
+        why = f"no clickable live node for {(now - since) / 1e9:.1f} s and {frames} frames"
+        if not self._stepped_aside:
+            return self._step_aside(sight, now, why)
         return self._hand_back(
             Rule.NO_NODES_IN_VIEW,
-            f"no clickable live node for "
-            f"{(now - since) / 1e9:.1f} s and {frames} frames; exploring is "
-            "out of scope for v0.2",
+            f"{why} after stepping aside; exploring is out of scope",
             sight.snapshot,
         )
+
+    def _step_aside(self, sight: Sight, now: int, why: str) -> Step:
+        """Walk a little, once, and look again: the name plate may hide a node (#113)."""
+        self._stepped_aside = True
+        self._empty = (now, 0)
+        points = self._aside_points()
+        alike = {way: sight.ground.get(point) for way, point in points.items()}
+        way = max(points, key=lambda w: -1.0 if (a := alike[w]) is None else a)  # ties: the first
+        seen = ", ".join(f"{w} {_shown(a)}" for w, a in alike.items())
+        return Step(
+            (
+                Click(
+                    points[way],
+                    "step aside to look behind the name plate",
+                    f"{Rule.STEP_ASIDE}: {why}; the character's name plate may hide one; "
+                    f"{self.params.step_aside_px:g} px {way}; likeness to the ground at the "
+                    f"feet: {seen}",
+                    "a node the name plate hid shows up, or the agent stops",
+                ),
+            )
+        )
+
+    def _aside_points(self) -> dict[str, ClientPoint]:
+        player, distance = self.params.player, self.params.step_aside_px
+        at = (player.x, player.y)
+        return {way: around(at, math.radians(degrees), distance) for way, degrees in ASIDE}
 
     def _approach(self, sight: Sight, now: int) -> Step:
         target, leg, tracker = self._target, self._leg, self._tracker
@@ -584,6 +695,8 @@ class GatherMachine:
         self._gather_ns = now
         self._round_ended_ns = None
         self._bar_gone_ns = None
+        if target.stuck_at is not None and target.waypoint is not None:
+            self._ways_round.append(_WayRound(target.stuck_at, target.waypoint))
         return Step(
             (
                 Note(
@@ -599,23 +712,26 @@ class GatherMachine:
     def _detour_or_give_up(self, sight: Sight, now: int, why: str) -> Step:
         target = self._target
         assert target is not None
+        points = self._detour_points(self._odometer, target.place)
+        if target.order is None:
+            target.order, target.order_why = self._side_order(points, sight.ground)
+            target.stuck_at = self.position
         while target.detours < 2:
-            side = target.detours
+            side = target.order[target.detours]
             target.detours += 1
-            point = self._detour_point(target.place, left=side == 0)
+            point = points[side]
             if point is None:
                 continue
-            rule = Rule.DETOUR_LEFT if side == 0 else Rule.DETOUR_RIGHT
+            rule = Rule.DETOUR_LEFT if side is Side.LEFT else Rule.DETOUR_RIGHT
             self._mode = Mode.DETOUR
-            self._leg = _Leg(
-                clicked_ns=now, last_move_ns=now, waypoint=self._odometer.to_world(point)
-            )
+            target.waypoint = self._odometer.to_world(point)
+            self._leg = _Leg(clicked_ns=now, last_move_ns=now)
             return Step(
                 (
                     Click(
                         point,
-                        f"walk round the {'left' if side == 0 else 'right'} side",
-                        f"{rule}: stuck ({why}); detour point "
+                        f"walk round the {side} side",
+                        f"{rule}: stuck ({why}); {target.order_why}; detour point "
                         f"{self.params.detour_offset_px:g} px off the way to the target",
                         "the character walks to the detour point",
                     ),
@@ -623,8 +739,64 @@ class GatherMachine:
             )
         return self._give_up(Rule.DETOUR_FAILED, f"stuck ({why}) after both detours", sight, now)
 
-    def _detour_point(self, place: WorldPoint, *, left: bool) -> ClientPoint | None:
-        tx, ty = self._odometer.to_client(place)
+    def _side_order(
+        self, points: Mapping[Side, ClientPoint | None], ground: Mapping[ClientPoint, float]
+    ) -> tuple[tuple[Side, Side], str]:
+        """Which side to try first, and why (module docstring)."""
+        left, right = (
+            None if (point := points[side]) is None else ground.get(point) for side in Side
+        )
+        seen = f"likeness to the ground it came over: left {_shown(left)}, right {_shown(right)}"
+        known = self._known_side(points)
+        if known is not None:
+            first, why = known, "it led round here before"
+        elif left is None or right is None:
+            first, why = Side.LEFT, "the sides cannot be compared"
+        elif abs(left - right) <= self.params.side_margin:
+            first, why = Side.LEFT, "the sides look about the same"
+        else:
+            first = Side.LEFT if left > right else Side.RIGHT
+            why = "it looks more like ground"
+        second = Side.RIGHT if first is Side.LEFT else Side.LEFT
+        return (first, second), f"{first} side first: {why} ({seen})"
+
+    def _known_side(self, points: Mapping[Side, ClientPoint | None]) -> Side | None:
+        """The side that led round the last time the character was stuck near here."""
+        reach = self.params.way_round_px
+        for way in reversed(self._ways_round):
+            if way.stuck_at.distance(self.position) > reach:
+                continue
+            near = {
+                side: self._odometer.to_world(point).distance(way.waypoint)
+                for side, point in points.items()
+                if point is not None
+            }
+            side = min(near, key=lambda s: near[s], default=None)
+            if side is not None and near[side] <= reach:
+                return side
+        return None
+
+    def _came_over(self, odometer: Odometer, place: WorldPoint) -> tuple[ClientPoint, ...]:
+        """Ground behind the character on its way to `place`: straight back and 45 degrees to
+        either side."""
+        tx, ty = odometer.to_client(place)
+        player = self.params.player
+        back = math.atan2(player.y - ty, player.x - tx)
+        feet = (player.x, player.y + self.params.feet_px)
+        return tuple(
+            around(feet, back + math.radians(turn), self.params.came_from_px)
+            for turn in (-45, 0, 45)
+        )
+
+    def _detour_points(
+        self, odometer: Odometer, place: WorldPoint
+    ) -> dict[Side, ClientPoint | None]:
+        return {side: self._detour_point(odometer, place, left=side is Side.LEFT) for side in Side}
+
+    def _detour_point(
+        self, odometer: Odometer, place: WorldPoint, *, left: bool
+    ) -> ClientPoint | None:
+        tx, ty = odometer.to_client(place)
         player = self.params.player
         vx, vy = tx - player.x, ty - player.y
         length = math.hypot(vx, vy)
@@ -768,6 +940,10 @@ def _layer(snapshot: StateSnapshot, name: str) -> tuple[str | None, float | None
         if layer.layer == name:
             return layer.state, layer.confidence
     return None, None
+
+
+def _shown(likeness: float | None) -> str:
+    return "unknown" if likeness is None else f"{likeness:.2f}"
 
 
 def _distance(point: ClientPoint, other: ClientPoint) -> float:

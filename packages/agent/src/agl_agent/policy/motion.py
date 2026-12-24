@@ -150,6 +150,13 @@ class Odometer:
             return
         self._position = WorldPoint(self._position.x - shift.dx, self._position.y - shift.dy)
 
+    def after(self, shift: Shift | None) -> Odometer:
+        """The odometer as `add` would leave it; this one stays as it is."""
+        ahead = Odometer(self._player)
+        ahead._position, ahead.gaps = self._position, self.gaps
+        ahead.add(shift)
+        return ahead
+
     def to_world(self, point: ClientPoint | tuple[float, float]) -> WorldPoint:
         """Where a client pixel of the current frame lies in the world."""
         x, y = (point.x, point.y) if isinstance(point, ClientPoint) else point
