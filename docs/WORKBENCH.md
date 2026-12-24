@@ -152,6 +152,28 @@ uv run python -m agl_workbench
 
 实测（2026-12-25，`kou-01`，用存盘画面按每秒 60 帧喂给一个不接游戏的工作台，12 秒两次）：每秒 22.2 次，最差的一秒 22 次；一次读取中位数 1.4 毫秒，95% 在 2.1 毫秒以内。守卫两次检查的间隔中位数，开着它是 141–142 毫秒，关掉是 143 毫秒，没有变慢。游戏运行时的数字由 #142（集中进游戏的录制和实测）再测。
 
+### 反击影子
+
+自卫反击的规则（Issue #139，规则一览见 `docs/modules/agent.md`“自卫反击的规则”）在这里只以影子模式运行：你自己打怪时，工作台用同一套规则算“这时会按什么、什么时候停手”，写进单独的文件，**不申请租约、不发输入，也没有打开按键的开关**（真正按键是 #140）。它跟着“战斗读数”的每一眼运行，不用打开页面；急停开着也照样记录，不碰急停。
+
+- 实时检测页面多出两行：“反击影子”（现在有没有战斗、会不会还手、记了几场）和“最近的打算”。
+- 记录在 `AGL_DATA_ROOT\fights\fights-YYYYMMDD.jsonl`，不进决策记录，所以不影响对账。每行是一条打算（`fight_decision`：规则、按键、双方血量、目标、Q 能不能用、依据的帧），或者你做的一件事（`fight_act`）。你做了什么只从血条推断：能量下降是放了技能，目标掉血是打中了，两者都不看键盘。
+- 每场开始和停手的那一帧存进这次运行的 `frames` 目录。
+- 写文件在另一个线程，磁盘忙时不拖慢读数；排队满了会丢掉并在页面上标红。文件最后一行不完整时不再写，要先手工修好，和决策记录一样。
+- 目标是不是已确认的怪，问怪物档案（#127）；地图是不是允许，问当前地图（#92）。读不出地图、档案里没有或者还是候选、没有启用数据库时，都按“不行”处理，这一场马上停手。
+
+汇总成对比表，每场一行：
+
+```powershell
+uv run python -m agl_workbench.fight_report --from 2026-12-26 --details
+uv run python -m agl_workbench.fight_report --recording i106/s24-22 --files 120-240 --details
+```
+
+- 第一种读影子模式的记录，可以加 `--to`、`--run`。第二种把规则放到一段录像上跑（录像里没有人知道目标和地图，默认当作“已确认”“允许”，用 `--standing candidate`、`--map-not-allowed` 改；`--save` 把记录存成文件）。
+- 列：打算按 Q 和空格各几次；你放了几次技能、目标掉血几次（燃烧的持续伤害也算在内，血条分不出来）；双方第一次出手的时间；规则一直在打而你什么都没做的最长时间；在哪条规则停手；**不该打的次数**（只看记录再查一遍：目标已确认、在战斗中、血量够、停手之后没有再打）。
+- 录像不会对规则的决定作出反应：怪掉血是因为你打了它。所以表里能看出什么时候会出手和停手，看不出照规则打会不会赢。
+- 退出码：0 没有不该打的，1 有，2 没有战斗或读不了。
+
 ### 标记误判
 
 看到判错时把那一帧存成无损 PNG，并记下正确的状态（Issue #79）。这是写磁盘的操作，认证和录像相同（见下面“网页写操作的认证”）；不改急停和租约，不发送输入。
@@ -512,6 +534,7 @@ uv run --group detect python -m agl_workbench.replay --from 2026-12-23 --run 202
 - 决策页和帧详情页（Issue #78）：读日志和对账 `agl_workbench.ledger`，存盘帧的索引 `agl_workbench.frames`，页面内容 `agl_workbench.browse`。
 - 实时检测页面 `agl_workbench.live`（看、后台时间线、定住的帧），误判标记的存盘 `agl_workbench.flags`（Issue #67、#79、#80）。
 - 战斗读数的线程 `agl_workbench.combat`，基准头像的文件 `agl_workbench.avatars`（Issue #134）。
+- 反击影子 `agl_workbench.fight_shadow`，对比表 `agl_workbench.fight_report`（Issue #139）。import-linter 检查它们够不到输入库。
 - 当前地图的线程 `agl_workbench.zones`，登记过的地图的图片 `agl_workbench.zone_files`，`maps` 表的写入 `agl_workbench.db.maps`（Issue #92）。
 - 回放比较 `agl_workbench.replay`（Issue #90）。
 - 本机数据库 `agl_workbench.db`（Issue #137，`docs/modules/database.md`），怪物自动建档 `agl_workbench.archive`（Issue #127，`docs/modules/monster-archive.md`）。
