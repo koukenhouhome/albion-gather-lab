@@ -5,9 +5,11 @@ node detector it loads, #89) from `agl_agent` to run the tree on its
 own frames (ADR 0002, decision 3, revised 2026-12-18).
 """
 
+from agl_agent.state.feature import ClientRect, Feature
 from agl_agent.state.saved import classify_frame, load_frame
 from agl_agent.state.scene import Scene
 from agl_agent.state.screen import (
+    CALIBRATED_SIZE,
     CHANNELING,
     CHARACTER_SELECT,
     CLIENT_LAYER,
@@ -39,6 +41,7 @@ from agl_agent.state.window import (
 )
 
 __all__ = [
+    "CALIBRATED_SIZE",
     "CHANNELING",
     "CHARACTER_SELECT",
     "CLIENT_LAYER",
@@ -56,8 +59,10 @@ __all__ = [
     "VISIBLE",
     "WINDOW_LAYER",
     "Classification",
+    "ClientRect",
     "ConfidenceRule",
     "Element",
+    "Feature",
     "Layer",
     "Measurement",
     "Scene",

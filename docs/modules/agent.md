@@ -11,6 +11,7 @@
   - #60：用 N 键区域地图右侧固定按钮竖条的模板相似度判定 N 地图（参考图 `region_map_buttons.png` 在包里）；提高了选角色栏位的阈值；目标名牌只在玩家名牌亮着时读。
   - #69：用读条左侧图标和锡矿参考图 `gather_icon_tin.png` 的模板相似度区分采集读条；其他读条（召唤坐骑、站起来、技能）判新状态 `channeling`。
 - 真实画面回归测试读本机的调整集 `state_obs_tune_v5`，没有数据时跳过。
+- **区域只定义一次**（#80）：每个 `Feature`（`agl_agent.state.feature`）用 `rects` 声明自己的区域，`measure` 只把裁下来的区域交给读数函数，读不到别处；`gate` 是先要看的另一个要素（例如目标名牌只在玩家名牌亮着时读），`regions` 是两者的全部区域。`Element.features` 把它们公开给工作台的 `/live`。状态树的结果没有变，版本不升。
 - 在存盘的图片上重跑状态树：`agl_agent.state` 的 `load_frame`（PNG 或 JPEG 读成一帧）和 `classify_frame`（当作窗口可见、在前台来判断）。评测、`node_done` 观测和工作台的帧详情页共用这一份（#78 时从 `state_eval.classify` 移过来，因为工作台只能导入 `agl_agent.state`）。
 
 ## 按状态的评测（#46，完成条件 3）

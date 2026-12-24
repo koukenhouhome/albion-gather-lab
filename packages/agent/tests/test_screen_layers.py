@@ -26,7 +26,7 @@ from agl_agent.state import (
     Scene,
     screen,
 )
-from agl_agent.state.screen import Feature
+from agl_agent.state.feature import Feature
 from agl_io.capture import Frame, Pixels
 from agl_io.testing import GAME_PID, GEOMETRY, HWND, FakeSystem, FakeWindow, make_frame
 from agl_io.window import ALBION_EXE, Rect, probe_game
@@ -269,7 +269,7 @@ def test_picture_elements_name_the_frame_they_looked_at() -> None:
 
 
 def test_certainty_is_one_half_at_the_threshold_and_one_at_the_ends() -> None:
-    feature = Feature("f", lambda _: 0.0, threshold=0.5, absent=0.1, present=0.9)
+    feature = Feature("f", (), lambda _: 0.0, threshold=0.5, absent=0.1, present=0.9)
     assert feature.certainty(0.5) == 0.5
     assert feature.certainty(0.9) == 1.0
     assert feature.certainty(0.1) == 1.0

@@ -16,7 +16,6 @@ Confidence says how sure an element is of its own verdict: 0.5 at the threshold,
 the value seen when the thing is clearly there (or clearly not there).
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -25,9 +24,10 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+from agl_agent.state.feature import ClientRect, Feature, Gate, Read
 from agl_agent.state.scene import Scene
 from agl_agent.state.tree import Element, Layer, Measurement, State
-from agl_io.capture import Frame
+from agl_io.capture import Frame, Pixels
 
 CLIENT_LAYER: Final = "client"
 LOGIN: Final = "login"
@@ -57,16 +57,6 @@ _VERSION: Final = "1"
 
 
 @dataclass(frozen=True, slots=True)
-class ClientRect:
-    """A rectangle in `client_px`: (x, y) is its top-left pixel of the client area."""
-
-    x: int
-    y: int
-    width: int
-    height: int
-
-
-@dataclass(frozen=True, slots=True)
 class Hsv:
     """An OpenCV HSV range (hue 0-179, saturation and value 0-255); hue wraps if lo > hi."""
 
@@ -78,11 +68,8 @@ class Hsv:
 type Mask = NDArray[np.bool_]
 
 
-def _mask(frame: Frame, rect: ClientRect, colour: Hsv) -> Mask:
-    bgr = np.ascontiguousarray(
-        frame.pixels[rect.y : rect.y + rect.height, rect.x : rect.x + rect.width, :3]
-    )
-    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+def _mask(part: Pixels, colour: Hsv) -> Mask:
+    hsv = cv2.cvtColor(np.ascontiguousarray(part[..., :3]), cv2.COLOR_BGR2HSV)
     h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
     lo, hi = colour.hue
     hue = (h >= lo) & (h <= hi) if lo <= hi else (h >= lo) | (h <= hi)
@@ -95,42 +82,20 @@ def _mask(frame: Frame, rect: ClientRect, colour: Hsv) -> Mask:
     )
 
 
-def share(frame: Frame, rect: ClientRect, colour: Hsv) -> float:
-    """Share of the rectangle's pixels in the colour range."""
-    return float(_mask(frame, rect, colour).mean())
+def _share(colour: Hsv) -> Read:
+    """Share of the pixels in the colour range; with several rectangles, the smallest share."""
+    return lambda parts: min(float(_mask(part, colour).mean()) for part in parts)
 
 
-def column_share(frame: Frame, rect: ClientRect, colour: Hsv) -> float:
-    """Share of the rectangle's columns with at least one pixel in the colour range."""
-    return float(_mask(frame, rect, colour).any(axis=0).mean())
+def _column_share(colour: Hsv) -> Read:
+    """Share of the columns with at least one pixel in the colour range."""
+    return lambda parts: min(float(_mask(part, colour).any(axis=0).mean()) for part in parts)
 
 
-@dataclass(frozen=True, slots=True)
-class Feature:
-    """One measured share with its threshold.
-
-    `absent` and `present` are the values seen when the thing is clearly missing or clearly
-    there; the threshold lies between them.
-    """
-
-    name: str
-    measure: Callable[[Frame], float]
-    threshold: float
-    absent: float
-    present: float
-
-    def holds(self, value: float) -> bool:
-        return value >= self.threshold
-
-    def certainty(self, value: float) -> float:
-        """How sure the verdict `holds(value)` is: 0.5 at the threshold, 1.0 at absent/present."""
-        if self.holds(value):
-            span = self.present - self.threshold
-            distance = value - self.threshold
-        else:
-            span = self.threshold - self.absent
-            distance = self.threshold - value
-        return round(0.5 + 0.5 * min(1.0, distance / span), 3) if span > 0 else 1.0
+def _mean_value(parts: tuple[Pixels, ...]) -> float:
+    """The mean HSV value (the brightest channel) of the only rectangle, 0 to 1."""
+    (part,) = parts
+    return float(part[..., :3].max(axis=2).mean()) / 255.0
 
 
 _BEIGE = Hsv(hue=(8, 25), saturation=(25, 110), value=(170, 255))
@@ -140,18 +105,6 @@ _DEEP_RED = Hsv(hue=(170, 8), saturation=(120, 255), value=(30, 150))
 _MENU_GREY = Hsv(hue=(0, 179), saturation=(0, 80), value=(20, 75))
 _RAIL = Hsv(hue=(0, 179), saturation=(0, 70), value=(185, 255))
 _BLACK = Hsv(hue=(0, 179), saturation=(0, 255), value=(0, 10))
-
-
-def _mean_value(rect: ClientRect) -> Callable[[Frame], float]:
-    def measure(frame: Frame) -> float:
-        part = frame.pixels[rect.y : rect.y + rect.height, rect.x : rect.x + rect.width, :3]
-        return float(part.max(axis=2).mean()) / 255.0
-
-    return measure
-
-
-def _share(rect: ClientRect, colour: Hsv) -> Callable[[Frame], float]:
-    return lambda frame: share(frame, rect, colour)
 
 
 def _load_reference(name: str, rect: ClientRect) -> NDArray[np.uint8]:
@@ -165,32 +118,22 @@ def _load_reference(name: str, rect: ClientRect) -> NDArray[np.uint8]:
     return np.asarray(picture, dtype=np.uint8)
 
 
-def _likeness(frame: Frame, rect: ClientRect, reference: NDArray[np.uint8]) -> float:
-    """How alike the rectangle is to the reference picture in grey (normalised correlation, -1 to
-    1); compared in place, never searched for."""
-    part = np.ascontiguousarray(
-        frame.pixels[rect.y : rect.y + rect.height, rect.x : rect.x + rect.width, :3]
-    )
-    grey = cv2.cvtColor(part, cv2.COLOR_BGR2GRAY)
-    return float(cv2.matchTemplate(grey, reference, cv2.TM_CCOEFF_NORMED)[0, 0])
+def _likeness(reference: NDArray[np.uint8]) -> Read:
+    """How alike the only rectangle is to the reference picture in grey (normalised correlation,
+    -1 to 1); compared in place, never searched for."""
+
+    def read(parts: tuple[Pixels, ...]) -> float:
+        (part,) = parts
+        grey = cv2.cvtColor(np.ascontiguousarray(part[..., :3]), cv2.COLOR_BGR2GRAY)
+        return float(cv2.matchTemplate(grey, reference, cv2.TM_CCOEFF_NORMED)[0, 0])
+
+    return read
 
 
 _BUTTONS_RECT: Final = ClientRect(1860, 488, 58, 160)
 _BUTTONS: Final = _load_reference("region_map_buttons.png", _BUTTONS_RECT)
 """The column of three round buttons right of the zone map, in grey, cut at `_BUTTONS_RECT` from
 the lossless frame `recordings/i60/t17-01` 0301 (Prospector's Hope, 2026-12-22; #60, decision 5)."""
-
-
-def _zone_map_buttons(frame: Frame) -> float:
-    """How alike the buttons rectangle is to the zone map's button column, or 0 while the name
-    plate is up.
-
-    The column is drawn on an opaque panel at a fixed place, whatever the map's drag and zoom. It
-    lingers for a frame or two after the map closes, when the name plate is back already; while
-    the map is open the name plate is dimmed, so the plate rules those frames out."""
-    if NAME_PLATE.holds(NAME_PLATE.measure(frame)):
-        return 0.0
-    return _likeness(frame, _BUTTONS_RECT, _BUTTONS)
 
 
 _GATHER_ICON_RECT: Final = ClientRect(822, 822, 50, 42)
@@ -202,59 +145,51 @@ The rectangle is the lower right of the icon's square tile: the tier badge in it
 and the tile's border are left out, because a mount's horse sits in the same border."""
 
 
-def _gather_icon(frame: Frame) -> float:
-    """How alike the cast bar's icon is to a known gathering icon (only tin so far, #69).
-
-    The rest of the tile changes with the tier (tier II is brown, III green) but the ore does
-    not: tier II tin reads 0.985 against the tier III reference."""
-    return _likeness(frame, _GATHER_ICON_RECT, _TIN_ICON)
-
-
-def _letterbox(frame: Frame) -> float:
-    """The loading screen's black bars: the smaller black share of the top and bottom bars.
-
-    The bottom bar is measured left of the zone banner, which sits in its middle."""
-    top = share(frame, ClientRect(0, 0, 1920, 120), _BLACK)
-    bottom = share(frame, ClientRect(0, 970, 700, 110), _BLACK)
-    return min(top, bottom)
-
-
 NAME_PLATE: Final = Feature(
-    "hud_name_plate", _share(ClientRect(92, 22, 96, 16), _BEIGE), 0.5, 0.12, 0.83
+    "hud_name_plate", (ClientRect(92, 22, 96, 16),), _share(_BEIGE), 0.5, 0.12, 0.83
 )
 """The beige name plate next to the portrait (top left): the in-game HUD is up."""
 MAP_SEARCH: Final = Feature(
-    "map_search_box", _share(ClientRect(1712, 18, 138, 18), _SEARCH_BEIGE), 0.5, 0.09, 0.92
+    "map_search_box", (ClientRect(1712, 18, 138, 18),), _share(_SEARCH_BEIGE), 0.5, 0.09, 0.92
 )
 """The beige search box at the top right of the full-screen map."""
-REGION_MAP: Final = Feature("region_map_buttons", _zone_map_buttons, 0.6, 0.22, 1.0)
+REGION_MAP: Final = Feature(
+    "region_map_buttons",
+    (_BUTTONS_RECT,),
+    _likeness(_BUTTONS),
+    0.6,
+    0.22,
+    1.0,
+    gate=Gate(NAME_PLATE, holds=False),
+)
 """The zone map (key N), which dims the scene and the name plate and can be dragged and zoomed
 (it keeps its place until the next login), told by the fixed button column on its right (#60,
 decision 5). On `state_obs_tune_v3` the 35 zone map frames (three zones) read 1.00 and every
 other frame at most 0.22 once frames with the name plate up are ruled out; three frames right
 after the map closed read 0.93-0.97 with the plate up. The compass letters used in tree versions
-4 and 5 moved with the map."""
+4 and 5 moved with the map.
+
+The column is drawn on an opaque panel at a fixed place, whatever the map's drag and zoom. It
+lingers for a frame or two after the map closes, when the name plate is back already; while the
+map is open the name plate is dimmed, so the gate rules those frames out."""
 INVENTORY: Final = Feature(
-    "inventory_panel", _share(ClientRect(1858, 190, 30, 180), _PARCHMENT), 0.6, 0.11, 1.0
+    "inventory_panel", (ClientRect(1858, 190, 30, 180),), _share(_PARCHMENT), 0.6, 0.11, 1.0
 )
 """The parchment margin right of the inventory panel's equipment slots (right side): items never
 cover it, so a full bag is still seen (the empty-slot area fills up as ore is gathered)."""
 ESC_MENU: Final = Feature(
-    "esc_menu_box", _share(ClientRect(1728, 50, 175, 125), _MENU_GREY), 0.6, 0.23, 0.9
+    "esc_menu_box", (ClientRect(1728, 50, 175, 125),), _share(_MENU_GREY), 0.6, 0.23, 0.9
 )
 """The dark grey drop-down of the Esc menu (top right)."""
-_TARGET_RECT: Final = ClientRect(340, 22, 100, 16)
-
-
-def _target_plate(frame: Frame) -> float:
-    """The beige share of the target plate's rectangle, or 0 while the player's name plate is not
-    up: a map dims or hides the HUD, and a zoomed-in zone map's paper can fill the rectangle."""
-    if not NAME_PLATE.holds(NAME_PLATE.measure(frame)):
-        return 0.0
-    return share(frame, _TARGET_RECT, _BEIGE)
-
-
-TARGET_PLATE: Final = Feature("target_name_plate", _target_plate, 0.5, 0.06, 0.85)
+TARGET_PLATE: Final = Feature(
+    "target_name_plate",
+    (ClientRect(340, 22, 100, 16),),
+    _share(_BEIGE),
+    0.5,
+    0.06,
+    0.85,
+    gate=Gate(NAME_PLATE, holds=True),
+)
 """The beige name plate of a target frame, right of the player's portrait.
 
 Only read while the player's name plate is up (tree version 7, #60): on 2026-12-22 a zone map
@@ -263,7 +198,8 @@ zoomed in and dragged laid its light paper over the rectangle (0.57, workbench r
 lease. The inventory and the Esc menu leave the name plate up, so a target is still seen there."""
 GATHER_RAIL: Final = Feature(
     "gather_bar_rail",
-    lambda f: column_share(f, ClientRect(885, 829, 190, 4), _RAIL),
+    (ClientRect(885, 829, 190, 4),),
+    _column_share(_RAIL),
     0.6,
     0.07,
     1.0,
@@ -271,18 +207,23 @@ GATHER_RAIL: Final = Feature(
 """The bright top edge of the cast bar's rail (bottom centre), filled or not. Gathering, summoning
 a mount, standing up after a respawn and casting a spell all use this bar; only its icon tells
 them apart (#69)."""
-GATHER_ICON: Final = Feature("gather_icon", _gather_icon, 0.7, 0.21, 1.0)
+GATHER_ICON: Final = Feature(
+    "gather_icon", (_GATHER_ICON_RECT,), _likeness(_TIN_ICON), 0.7, 0.21, 1.0
+)
 """The cast bar's icon is a gathering icon (#69, decision 1): a list of known icons, so a bar
 never seen before reads as `channeling`, not as gathering. Over the 605 frames with the rail up
 in `recordings/i60` (s11-01, s14-01 to s14-04, t17-01), the 412 of tin gathering (tiers II and
 III) read 0.985 to 1.0 and the other 193 at most 0.21: wood and stone gathering, mount summons,
-standing up, spells. `state_obs_tune_v5` adds 17 of the others to its 49 gathering frames."""
+standing up, spells. `state_obs_tune_v5` adds 17 of the others to its 49 gathering frames.
+
+Only tin is known so far. The rest of the tile changes with the tier (tier II is brown, III
+green) but the ore does not: tier II tin reads 0.985 against the tier III reference."""
 LOGIN_BANNER: Final = Feature(
-    "login_banner", _share(ClientRect(790, 330, 340, 80), _DEEP_RED), 0.6, 0.02, 1.0
+    "login_banner", (ClientRect(790, 330, 340, 80),), _share(_DEEP_RED), 0.6, 0.02, 1.0
 )
 """The deep red of the login banner in the centre, between the logo and the form."""
 CHARACTER_BANNER: Final = Feature(
-    "character_banner", _share(ClientRect(40, 470, 320, 380), _DEEP_RED), 0.9, 0.2, 1.0
+    "character_banner", (ClientRect(40, 470, 320, 380),), _share(_DEEP_RED), 0.9, 0.2, 1.0
 )
 """The deep red of the character banner on the left, below the character cards.
 
@@ -291,10 +232,18 @@ The banner is painted flat: the share is 1.000 on all 704 character select frame
 ground reached 0.76 in Steppe Cross (`state_obs_tune_v3`, s11-01 frames 4559-4665; #60, decision
 4), so the threshold sits at 0.9, between the two.
 """
-LETTERBOX: Final = Feature("loading_letterbox", _letterbox, 0.95, 0.0, 1.0)
-"""The black bars above and below the zone artwork of the loading screen."""
+LETTERBOX: Final = Feature(
+    "loading_letterbox",
+    (ClientRect(0, 0, 1920, 120), ClientRect(0, 970, 700, 110)),
+    _share(_BLACK),
+    0.95,
+    0.0,
+    1.0,
+)
+"""The black bars above and below the zone artwork of the loading screen: the smaller black share
+of the two. The bottom bar is measured left of the zone banner, which sits in its middle."""
 PICTURE_SHOWN: Final = Feature(
-    "loading_artwork_shown", _mean_value(ClientRect(0, 300, 1920, 500)), 0.08, 0.02, 0.19
+    "loading_artwork_shown", (ClientRect(0, 300, 1920, 500),), _mean_value, 0.08, 0.02, 0.19
 )
 """The artwork between the bars is not black: tells loading from an all-black transition."""
 
@@ -337,6 +286,7 @@ def present(feature: Feature) -> Element[Scene]:
         version=_VERSION,
         measure=measure,
         threshold=f">= {feature.threshold}",
+        features=(feature,),
     )
 
 
@@ -367,6 +317,7 @@ def any_present(name: str, features: tuple[Feature, ...]) -> Element[Scene]:
         version=_VERSION,
         measure=measure,
         threshold=f"any of {_thresholds(features)}",
+        features=features,
     )
 
 
@@ -397,6 +348,7 @@ def none_present(name: str, features: tuple[Feature, ...]) -> Element[Scene]:
         version=_VERSION,
         measure=measure,
         threshold=f"none of {_thresholds(features)}",
+        features=features,
     )
 
 

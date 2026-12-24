@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 from pydantic import JsonValue
 
+from agl_agent.state.feature import Feature
 from agl_contracts import ElementResult, FrameRef, LayerResult, Source
 
 
@@ -45,6 +46,11 @@ class Element[I]:
     threshold: str | None = None
     """When the value passes, for people watching the tree (the workbench's live page, Issue
     #67), e.g. ">= 0.5". Display only: `measure` decides, and records do not carry it."""
+    features: tuple[Feature, ...] = ()
+    """What `measure` reads off the picture, for people watching the tree (Issue #80): where each
+    feature looks and how far its value is from its threshold. The element's value holds one
+    number per feature: the number itself for a single one, else a mapping by feature name.
+    Empty for elements that do not look at the picture."""
 
 
 type ConfidenceRule = Callable[[Sequence[ElementResult]], float]

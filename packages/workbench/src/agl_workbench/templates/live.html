@@ -5,7 +5,12 @@
   每秒看一次最新的一帧，显示状态树的判断。只读：不固定帧、不存快照，不影响 Claude 的 get_state 和
   act。看到误判时记下帧编号和时间。
 </p>
+<label class="show-regions"
+  ><input type="checkbox" id="show-regions" checked autocomplete="off" />
+  显示检测区域（绿色：区域里看到了东西；灰色：没看到）</label
+>
 <div id="live" class="poll" hx-get="/live/state" hx-trigger="every 1s" hx-sync="this:drop">
   {% include "live_state.html" %}
 </div>
+<script src="/static/live.js" defer></script>
 {% endblock %}

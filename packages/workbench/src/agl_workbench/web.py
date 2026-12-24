@@ -463,7 +463,7 @@ def create_routes(
     templates.env.filters["duration"] = duration_text
     page_token = secrets.token_urlsafe(32)
     """The synchronizer token of this start; a page from an earlier start has a stale one."""
-    live = LiveMonitor(workbench, wall=wall)
+    live = LiveMonitor(workbench, wall=wall, background=workbench.background)
     ledger_reader = LedgerReader(config.data_root)
     thumbnails = Thumbnails()
     mcp = build_mcp(workbench)
@@ -485,6 +485,7 @@ def create_routes(
             async with mcp.session_manager.run():
                 yield
         finally:
+            live.close()
             workbench.close()
 
     def peek_path() -> str:
@@ -658,10 +659,10 @@ def create_routes(
     def live_fragment(request: Request) -> Response:
         return templates.TemplateResponse(request, "live_state.html", {"view": live.view()})
 
-    def live_thumb() -> Response:
-        thumb = live.thumbnail()
+    def live_thumb(frame: int | None = None) -> Response:
+        thumb = live.thumbnail(frame)
         if thumb is None:
-            return Response("no picture yet", status_code=404, media_type="text/plain")
+            return Response("no such picture", status_code=404, media_type="text/plain")
         frame_id, jpeg = thumb
         return Response(jpeg, media_type="image/jpeg", headers={"x-frame-id": str(frame_id)})
 

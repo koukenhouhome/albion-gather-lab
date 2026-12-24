@@ -6,14 +6,21 @@ so watching never pushes out a snapshot Claude's input names. The page knows not
 but its shape: layers, states and elements are read from `GAME_TREE` and the results, so a new
 tree version (another element, another state) shows up without changes here.
 
-The timeline keeps the changes of the decided path over the last `TIMELINE_S` seconds, from the
-moment the page first asked; nothing runs while no page is open (decision 3 of #67).
+Once the page has asked, a watcher thread keeps looking every `WATCH_PERIOD_S`, so the timeline of
+changes (the last `TIMELINE_S` seconds) goes on while the page is closed or reloaded; it stops
+`WATCH_IDLE_S` after the last request, so nothing runs when nobody watches (Issue #80).
+
+The regions drawn over the thumbnail are the tree's own `Feature.rects`: what is drawn is what is
+measured. A region counts as `seen` when its feature is there, whatever the elements that use it
+ask for: `target_name_plate` wants the plate, `no_target_frame` wants none, and both read the same
+rectangle (decision of 2026-12-24 in #80).
 """
 
+import contextlib
 import datetime
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -22,17 +29,51 @@ import cv2
 import numpy as np
 from pydantic import JsonValue
 
-from agl_agent.state import GAME_TREE, Layer, Scene
+from agl_agent.state import CALIBRATED_SIZE, GAME_TREE, ClientRect, Element, Feature, Layer, Scene
 from agl_contracts import ElementResult, LayerResult
 from agl_io.capture import Pixels
 from agl_workbench.screenshot import JPEG_QUALITY
 from agl_workbench.service import Peek, Workbench
 
-TIMELINE_S: Final = 60
+TIMELINE_S: Final = 600
 """How far back the timeline of state changes reaches."""
 THUMB_SIZE: Final = (480, 270)
 """The thumbnail's width and height: a quarter of 1920x1080 on each side."""
+LOOKS_KEPT: Final = 15
+"""How many of the last looks keep their picture, so that a page always gets the thumbnail of the
+frame it describes and not a newer one."""
+WATCH_PERIOD_S: Final = 1.0
+WATCH_IDLE_S: Final = 600
+"""How long after the page's last request the watcher goes on."""
+NEAR: Final = 0.25
+"""A value closer to its threshold than this share of the way to `absent` or `present` is near."""
 UNKNOWN: Final = "unknown"
+PAUSED: Final = "（没有页面打开，停止记录）"
+"""The timeline's entry for the moment the watcher stopped."""
+
+
+@dataclass(frozen=True, slots=True)
+class Margin:
+    """How far one feature's value is from its threshold, scaled by `absent` and `present`."""
+
+    feature: str
+    held: bool
+    percent: int
+    """0 at the threshold, 100 at `present` or beyond, -100 at `absent` or beyond."""
+
+    @property
+    def near(self) -> bool:
+        return abs(self.percent) < NEAR * 100
+
+
+@dataclass(frozen=True, slots=True)
+class RegionBox:
+    """Where one feature was looked for, to draw over the thumbnail."""
+
+    feature: str
+    seen: bool
+    value: float
+    rects: tuple[ClientRect, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +87,9 @@ class ElementRow:
     passed: bool
     required: bool
     confidence: float
+    margins: tuple[Margin, ...] = ()
+    regions: tuple[str, ...] = ()
+    """The features whose regions it reads, gates included: the boxes that belong to the row."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +100,16 @@ class StateRow:
     held: bool
     chosen: bool
     elements: tuple[ElementRow, ...]
+    expanded: bool = True
+    """Shown in full at first: the state the tree went into, or one of several that held."""
+
+    @property
+    def passed(self) -> int:
+        return sum(element.passed for element in self.elements)
+
+    @property
+    def regions(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(name for e in self.elements for name in e.regions))
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +150,10 @@ class LiveView:
     run_id: str
     changes: tuple[Change, ...]
     """Newest first."""
+    boxes: tuple[RegionBox, ...] = ()
+    """Large regions first, so that small ones inside them stay in reach of the mouse."""
+    frame_size: tuple[int, int] = CALIBRATED_SIZE
+    """The coordinate system of `boxes` (`client_px`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,52 +171,130 @@ class LiveMonitor:
         workbench: Workbench,
         *,
         wall: Callable[[], datetime.datetime] = datetime.datetime.now,
+        background: bool = False,
     ) -> None:
+        """Without `background` no thread watches; tests call `watch_once` by hand."""
         self._workbench = workbench
         self._wall = wall
+        self._background = background
+        self._look_lock = threading.Lock()
+        """Held for a whole look, so that the page's and the watcher's are noted in order."""
         self._lock = threading.Lock()
         self._last: Peek | None = None
+        self._looked_ns: int | None = None
+        self._asked_ns: int | None = None
+        """When the page last asked; the watcher stops `WATCH_IDLE_S` later."""
         self._changes: deque[tuple[int, Change]] = deque()
         """(at_ns, change), oldest first."""
-        self._thumb: _Thumb | None = None
+        self._thumbs: OrderedDict[int, _Thumb] = OrderedDict()
+        """By frame id, oldest first, at most `LOOKS_KEPT`."""
+        self._stop = threading.Event()
+        self._watcher: threading.Thread | None = None
         self._layers = _layer_of_states()
-        self._thresholds = _thresholds()
+        self._elements = _elements()
+
+    def close(self) -> None:
+        """Stop the watcher; the monitor starts none again."""
+        with self._lock:
+            self._stop.set()
+            watcher = self._watcher
+        if watcher is not None:
+            watcher.join(timeout=5)
 
     def view(self) -> LiveView:
         """Look now (or reuse the last look of the same frame) and describe it."""
-        peek = self._workbench.peek_state()
+        self._asked()
+        peek = self._look()
         # Age from now, not from the look: a reused look of a frame that stopped coming must
         # show the frame growing old (capture stalled), not frozen at its first age.
         now_ns = self._workbench.now_ns()
-        with self._lock:
-            if peek is not self._last:
-                self._note(peek)
-            changes = tuple(change for _, change in reversed(self._changes))
-            thumb = self._thumb
         frame = peek.frame
+        with self._lock:
+            changes = tuple(change for _, change in reversed(self._changes))
+            thumb = None if frame is None else self._thumbs.get(frame.meta.frame_id)
         age_ms = None if frame is None else max(0, (now_ns - frame.meta.ts.monotonic_ns) // 10**6)
         return LiveView(
             path=path_text(peek.result.path),
             layers=self._rows(peek),
             tree_version=peek.tree_version,
             tree_ms=round(peek.tree_ms, 2),
-            thumb_ms=None if thumb is None or frame is None else round(thumb.ms, 2),
+            thumb_ms=None if thumb is None else round(thumb.ms, 2),
             frame_id=None if frame is None else frame.meta.frame_id,
             frame_clock=None if age_ms is None else self._clock(age_ms),
             frame_age_ms=age_ms,
             run_id=self._workbench.run_id,
             changes=changes,
+            boxes=self._boxes(peek),
         )
 
-    def thumbnail(self) -> tuple[int, bytes] | None:
-        """The JPEG of the last frame the page looked at, with its frame id; None before any."""
+    def thumbnail(self, frame_id: int | None = None) -> tuple[int, bytes] | None:
+        """The JPEG of a frame looked at lately, by default the last one, with its frame id; None
+        when it is not kept (any more): never another frame instead."""
         with self._lock:
-            thumb = self._thumb
+            if frame_id is None:
+                thumb = next(reversed(self._thumbs.values()), None)
+            else:
+                thumb = self._thumbs.get(frame_id)
         return None if thumb is None else (thumb.frame_id, thumb.jpeg)
 
+    # --- watching ----------------------------------------------------------------------------
+
+    def _asked(self) -> None:
+        """The page asked: watch from now on."""
+        with self._lock:
+            self._asked_ns = self._workbench.now_ns()
+            if self._background and self._watcher is None and not self._stop.is_set():
+                self._watcher = threading.Thread(
+                    target=self._watch, name="agl-live-watcher", daemon=True
+                )
+                self._watcher.start()
+
+    def _watch(self) -> None:
+        while not self._stop.wait(WATCH_PERIOD_S):
+            if not self.watch_once():
+                return
+
+    def watch_once(self) -> bool:
+        """One turn of the watcher: look, unless the page just did. False, with a timeline entry
+        saying so, when nobody has asked for `WATCH_IDLE_S`; the next request starts it again."""
+        now_ns = self._workbench.now_ns()
+        with self._lock:
+            if self._asked_ns is None or now_ns - self._asked_ns > WATCH_IDLE_S * 10**9:
+                self._watcher = None
+                self._last = None  # the next look counts as new even if the frame is the same
+                if self._changes and self._changes[-1][1].path != PAUSED:
+                    self._changes.append((now_ns, Change(self._clock(0), None, PAUSED)))
+                return False
+            looked_ns = self._looked_ns
+        if looked_ns is None or now_ns - looked_ns >= WATCH_PERIOD_S * 10**9:
+            # The watcher outlives a failing look; the page shows the same failure itself.
+            with contextlib.suppress(Exception):
+                self._look()
+        return True
+
+    def _look(self) -> Peek:
+        with self._look_lock:
+            peek = self._workbench.peek_state()
+            with self._lock:
+                self._looked_ns = self._workbench.now_ns()
+                new = peek is not self._last
+                self._last = peek
+                if new:
+                    self._note(peek)
+                frame = peek.frame
+                wanted = frame is not None and frame.meta.frame_id not in self._thumbs
+            if frame is not None and wanted:
+                started = time.perf_counter_ns()
+                jpeg = thumbnail_jpeg(frame.pixels)
+                ms = (time.perf_counter_ns() - started) / 1e6
+                with self._lock:
+                    self._thumbs[frame.meta.frame_id] = _Thumb(frame.meta.frame_id, jpeg, ms)
+                    while len(self._thumbs) > LOOKS_KEPT:
+                        self._thumbs.popitem(last=False)
+            return peek
+
     def _note(self, peek: Peek) -> None:
-        """Remember a new look: a timeline entry when the path changed, and its thumbnail."""
-        self._last = peek
+        """Remember a new look: a timeline entry when the path changed."""
         path = path_text(peek.result.path)
         frame = peek.frame
         if not self._changes or self._changes[-1][1].path != path:
@@ -168,19 +304,9 @@ class LiveMonitor:
                 path=path,
             )
             self._changes.append((peek.at_ns, change))
-        while self._changes and peek.at_ns - self._changes[0][0] > TIMELINE_S * 10**9:
-            # Keep the entry that is still in force, however old: it says what the path reads.
-            if len(self._changes) == 1:
-                break
+        # The entry still in force stays, however old: it says what the path reads.
+        while len(self._changes) > 1 and peek.at_ns - self._changes[0][0] > TIMELINE_S * 10**9:
             self._changes.popleft()
-        if frame is not None and (
-            self._thumb is None or self._thumb.frame_id != frame.meta.frame_id
-        ):
-            started = time.perf_counter_ns()
-            jpeg = thumbnail_jpeg(frame.pixels)
-            self._thumb = _Thumb(
-                frame.meta.frame_id, jpeg, (time.perf_counter_ns() - started) / 1e6
-            )
 
     def _clock(self, ago_ms: int) -> str:
         return (self._wall() - datetime.timedelta(milliseconds=ago_ms)).strftime("%H:%M:%S")
@@ -197,6 +323,8 @@ class LiveMonitor:
                     held=state in layer.matched,
                     chosen=state == layer.state,
                     elements=tuple(self._element(e) for e in by_state.get(state, [])),
+                    expanded=state == layer.state
+                    or (layer.state is None and state in layer.matched),
                 )
                 for state in self._layers.get(layer.layer, ())
             )
@@ -212,14 +340,66 @@ class LiveMonitor:
         return tuple(rows)
 
     def _element(self, result: ElementResult) -> ElementRow:
+        element = self._elements.get((result.state, result.name))
+        features = () if element is None else element.features
+        values = feature_values(features, result.value)
         return ElementRow(
             name=result.name,
             value=value_text(result.value),
-            threshold=self._thresholds.get((result.state, result.name)) or "-",
+            threshold=(None if element is None else element.threshold) or "-",
             passed=result.passed,
             required=result.required,
             confidence=result.confidence,
+            margins=tuple(margin(f, values[f.name]) for f in features if f.name in values),
+            regions=tuple(dict.fromkeys(name for f in features for name in _read_by(f))),
         )
+
+    def _boxes(self, peek: Peek) -> tuple[RegionBox, ...]:
+        """One box per feature the tree measured in this look. A frame of another size than the
+        rectangles were measured on has no values, so no boxes either."""
+        boxes: dict[str, RegionBox] = {}
+        for result in peek.result.elements:
+            element = self._elements.get((result.state, result.name))
+            if element is None:
+                continue
+            values = feature_values(element.features, result.value)
+            for f in element.features:
+                if f.name in values and f.name not in boxes:
+                    value = values[f.name]
+                    boxes[f.name] = RegionBox(f.name, f.holds(value), value, f.rects)
+        return tuple(sorted(boxes.values(), key=_area, reverse=True))
+
+
+def feature_values(features: Sequence[Feature], value: JsonValue) -> dict[str, float]:
+    """Each feature's number in an element's value (`Element.features` says how it is kept); empty
+    when the element measured none, e.g. on a frame of the wrong size."""
+    if isinstance(value, Mapping):
+        found = {f.name: value.get(f.name) for f in features}
+    else:
+        found = {f.name: value for f in features} if len(features) == 1 else {}
+    return {
+        name: float(number)
+        for name, number in found.items()
+        if isinstance(number, int | float) and not isinstance(number, bool)
+    }
+
+
+def margin(feature: Feature, value: float) -> Margin:
+    """`Feature.certainty` runs from 0.5 at the threshold to 1.0 at `absent` or `present`; here
+    the same distance is signed and starts at 0."""
+    held = feature.holds(value)
+    distance = round((feature.certainty(value) - 0.5) * 200)
+    return Margin(feature.name, held, distance if held else -distance)
+
+
+def _area(box: RegionBox) -> int:
+    return sum(rect.width * rect.height for rect in box.rects)
+
+
+def _read_by(feature: Feature) -> tuple[str, ...]:
+    """The feature and the ones that gate it: their rectangles are its `regions`."""
+    gate = feature.gate
+    return (feature.name,) if gate is None else (feature.name, *_read_by(gate.feature))
 
 
 def thumbnail_jpeg(pixels: Pixels) -> bytes:
@@ -269,10 +449,10 @@ def _layer_of_states() -> dict[str, tuple[str, ...]]:
     return {layer.name: tuple(state.name for state in layer.states) for layer in _walk()}
 
 
-def _thresholds() -> dict[tuple[str, str], str | None]:
-    """(state, element) -> the element's threshold text."""
+def _elements() -> dict[tuple[str, str], Element[Scene]]:
+    """(state, element) -> the element."""
     return {
-        (state.name, element.name): element.threshold
+        (state.name, element.name): element
         for layer in _walk()
         for state in layer.states
         for element in state.elements
