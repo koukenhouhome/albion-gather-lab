@@ -2,7 +2,7 @@
 
 - Issue：#60
 - 被测代码：状态树版本 4（`agl_agent.state.screen`，提交 `a5cc400`：N 地图按四角的方位字母判 `occluded`）；评测命令 `uv run python -m agl_agent.state_eval`。
-- 时间：2026-12-20 16:45 – 17:12、2026-12-21 22:39 – 23:34（本地时间），区域 Fractured Ground、Steppe Cross（港口城镇）、Prospector's Hope（都是 III）。
+- 时间：2026-12-20 16:45 – 17:12、2026-12-21 22:39 – 23:34（本地时间），区域 Fractured Ground、Steppe Cross（港口城镇）、Prospector's Hope（当时记成都是 III；2026-12-25 重看录像后更正：Steppe Cross 是 II，#92）。
 - 监督：用户在场。20 日 Claude 经工作台操作了一部分（按 N、M、I、Esc，点登录和进入世界），21 日全部由用户操作，Claude 只录像。账号和密码只由用户输入（ADR 0001 第 6 条）。
 - 来源标记：写“用户说”的是用户告诉 Claude 的，其余是 Claude 在画面、决策记录或录像里确认过的。
 
