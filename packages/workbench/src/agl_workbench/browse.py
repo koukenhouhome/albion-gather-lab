@@ -9,6 +9,7 @@ snapshot's own verdict. The decisions page (`/decisions`) lists decisions with t
 import datetime
 import threading
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -70,6 +71,17 @@ class Rerun:
 
     def at(self, layer: str) -> LayerVerdict | None:
         return next((v for v in self.layers if v.layer == layer), None)
+
+
+def rerun_tree(
+    path: Path, frame_id: int, *, lossy: bool = False
+) -> tuple[Rerun | None, str | None]:
+    """Judge a saved picture with today's tree: the verdict, or None and why there is none."""
+    try:
+        result = classify_frame(load_frame(path, frame_id))
+    except (ValueError, OSError) as failure:
+        return None, str(failure)
+    return Rerun(GAME_TREE.version, path_text(result.path), verdict(result.path), lossy), None
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,16 +166,7 @@ def frame_view(frames_root: Path, run_id: str, frame_id: int, mentions: list[Men
     rerun: Rerun | None = None
     error: str | None = None
     if saved is not None:
-        try:
-            result = classify_frame(load_frame(saved.path, frame_id))
-            rerun = Rerun(
-                GAME_TREE.version,
-                path_text(result.path),
-                verdict(result.path),
-                saved.image_format == "jpeg",
-            )
-        except (ValueError, OSError) as failure:
-            error = str(failure)
+        rerun, error = rerun_tree(saved.path, frame_id, lossy=saved.image_format == "jpeg")
     originals = [
         Original(
             m.record.decision_id,
@@ -251,11 +254,21 @@ class Thumbnails:
         return jpeg
 
 
-def select(name: str, choices: list[str], chosen: str | None, empty: str = "全部") -> Markup:
+def select(
+    name: str,
+    choices: list[str],
+    chosen: str | None,
+    empty: str = "全部",
+    texts: Mapping[str, str] | None = None,
+) -> Markup:
     """A `<select>` with `chosen` selected; built here because a template cannot put `selected`
-    into a tag and stay parseable by Prettier, which formats the templates as HTML."""
+    into a tag and stay parseable by Prettier, which formats the templates as HTML. `texts` gives
+    the choices' texts where they differ from the values."""
+    texts = texts or {}
     options = [f'<option value="">{escape(empty)}</option>']
     for choice in choices:
         mark = " selected" if choice == chosen else ""
-        options.append(f'<option value="{escape(choice)}"{mark}>{escape(choice)}</option>')
+        options.append(
+            f'<option value="{escape(choice)}"{mark}>{escape(texts.get(choice, choice))}</option>'
+        )
     return Markup(f'<select name="{escape(name)}">{"".join(options)}</select>')
