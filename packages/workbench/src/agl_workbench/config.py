@@ -16,6 +16,8 @@ Above 15000 on purpose: kou-01 hands out dynamic ports from 1024 to 15000, and H
 changing blocks of that range, 8765 among them (measured for Issue #7)."""
 TOKEN_ENV: Final = "AGL_WORKBENCH_TOKEN"
 MIN_TOKEN_LENGTH: Final = 32
+BACKUP_ROOT_ENV: Final = "AGL_BACKUP_ROOT"
+"""Where database backups go, best on another disk (Issue #137). Optional."""
 
 
 class ConfigError(RuntimeError):
@@ -28,6 +30,8 @@ class WorkbenchConfig:
     """Bearer token of the MCP endpoint. Kept out of `repr` so it never lands in a log."""
     data_root: Path
     port: int = DEFAULT_PORT
+    backup_root: Path | None = None
+    """None: the workbench runs, but makes no database backups and says so."""
 
     def __post_init__(self) -> None:
         if len(self.token) < MIN_TOKEN_LENGTH:
@@ -68,6 +72,11 @@ class WorkbenchConfig:
         return self.data_root / "flags"
 
     @property
+    def database_dir(self) -> Path:
+        """The database and its pictures (Issue #137, ADR 0014)."""
+        return self.data_root / "db"
+
+    @property
     def hosts(self) -> tuple[str, ...]:
         """The `Host` values a local client sends; anything else is DNS rebinding."""
         return (f"{HOST}:{self.port}", f"localhost:{self.port}")
@@ -89,4 +98,7 @@ def config_from_env() -> WorkbenchConfig:
     root = os.environ.get("AGL_DATA_ROOT")
     if not root:
         raise ConfigError("AGL_DATA_ROOT is not set; it names the data directory (ADR 0006)")
-    return WorkbenchConfig(token=token, data_root=Path(root))
+    backup = os.environ.get(BACKUP_ROOT_ENV)
+    return WorkbenchConfig(
+        token=token, data_root=Path(root), backup_root=Path(backup) if backup else None
+    )

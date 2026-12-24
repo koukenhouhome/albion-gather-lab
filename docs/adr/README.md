@@ -28,6 +28,7 @@
 | [0011](0011-workbench-web-fastapi-htmx.md)                   | 工作台网页用 FastAPI 加 HTMX，服务端渲染；同一个进程直接提供 HTTP MCP 端点；校验 Host 和 Origin，MCP 端点要令牌，网页写操作要页面令牌和自己的 Origin；解除急停原则上不经过网络（例外：经用户同意由脚本解除，#101）；Claude Code 经 stdio 代理连接      | 已接受 | 2026-12-17 |
 | [0012](0012-screen-state-tree-and-claude-in-the-loop.md)     | 分层画面状态树（Python 代码，“未知”是正式结果），感知和决策分开，慢决策和快反应分层；开发期 Claude 在环，`act` 带快照和理由、每次输入一条决策记录；computer use 只补工作台够不着的启动器                                                               | 已接受 | 2026-12-18 |
 | [0013](0013-agent-hosted-in-workbench-single-input-owner.md) | agent 作为工作台托管的任务运行，和 Claude 共用唯一的输入控制器；整台机器一个控制器（命名互斥量），崩溃后下一个控制器松开残留按键；失去租约的任务直接结束；审计记录带 PID                                                                               | 已接受 | 2026-12-23 |
+| [0014](0014-local-sqlite-database.md)                        | 会积累的资料（怪物、玩家、遭遇、读数）存进本机的 SQLite 单文件数据库；只由工作台写，写失败不影响其他功能；编号的 SQL 迁移脚本；规则留在 Git，审计日志和决策记录仍以 JSONL 为准；自动备份到另一块盘                                                     | 已接受 | 2026-12-25 |
 
 ## 尚未决定
 

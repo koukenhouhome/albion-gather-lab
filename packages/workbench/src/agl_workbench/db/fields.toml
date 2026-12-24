@@ -1,0 +1,121 @@
+# What each table and column means, for docs/modules/database.md (Issue #137). Kept apart from the
+# scripts in migrations/, which are never edited once merged. A test fails while a table or column
+# has no text here, or a text has no column.
+
+[runs]
+about = "工作台每运行一次一行。其他表用运行编号说明“是哪次运行里看到的”。"
+
+[runs.fields]
+run_id = "运行编号，例如 `20261224-225347-97d6`，和决策记录、画面存档里的相同"
+started_at = "开始时间"
+ended_at = "正常关闭的时间；空表示还在运行，或者没有正常关闭（崩溃、断电）"
+commit_sha = "运行的代码（`git describe` 的结果），带 `-dirty` 表示有没提交的改动"
+tree_version = "状态树的版本"
+params_json = "这次运行的参数（JSON），现在是规则 agent 的参数，用来比较两次运行"
+
+[maps]
+about = "见过的地图。"
+
+[maps.fields]
+map_id = "编号"
+name = "地图名，画面上显示的写法"
+tier = "地图等级 1–8；读不出来或没有等级时为空"
+first_seen_at = "第一次见到的时间"
+last_seen_at = "最后一次见到的时间"
+
+[images]
+about = "头像和名称图片。图片本身是文件，这里只记它在哪里；内容相同的只存一份。"
+
+[images.fields]
+image_id = "编号"
+sha256 = "图片内容的校验值，也是文件名"
+kind = "图片是什么：`player_portrait`（玩家头像）、`monster_portrait`（怪物头像）、`name`（名称）；由程序检查，以后可以增加"
+path = "相对于数据库目录的路径，由 `sha256` 自动算出，不用写入"
+width = "宽，像素"
+height = "高，像素"
+created_at = "存进来的时间"
+
+[characters]
+about = "玩家角色，包括自己。"
+
+[characters.fields]
+character_id = "编号"
+name = "角色名"
+first_seen_at = "第一次见到的时间"
+last_seen_at = "最后一次见到的时间"
+
+[character_versions]
+about = "玩家角色的历次版本：HP 上限、MP 上限或头像变了，并且稳定读到，才加一行；没变时只更新 `last_seen_at`。"
+
+[character_versions.fields]
+version_id = "编号"
+character_id = "哪个角色"
+max_hp = "HP 上限"
+max_mp = "MP 上限"
+portrait_id = "头像"
+first_seen_at = "这一版第一次见到的时间，也就是什么时候变的"
+last_seen_at = "这一版最后一次见到的时间"
+
+[monsters]
+about = "怪物和 NPC。名称相同、等级不同的算两种。重复建档时标成“已合并”，不删除。"
+
+[monsters.fields]
+monster_id = "编号"
+name = "名称，多帧投票的结果"
+tier = "等级 1–8"
+status = "`candidate`（候选）、`confirmed`（已确认）、`merged`（已合并）"
+merged_into = "合并到哪一种；只有状态是 `merged` 时才有，也必须有"
+name_image_id = "名称的图片，用来核对"
+first_seen_at = "第一次见到的时间"
+last_seen_at = "最后一次见到的时间"
+
+[monster_versions]
+about = "怪物的历次版本，规则和 `character_versions` 相同。"
+
+[monster_versions.fields]
+version_id = "编号"
+monster_id = "哪种怪物"
+max_hp = "HP 上限"
+max_mp = "MP 上限"
+portrait_id = "头像"
+first_seen_at = "这一版第一次见到的时间"
+last_seen_at = "这一版最后一次见到的时间"
+
+[encounters]
+about = "每次遭遇：从目标框出现到消失。"
+
+[encounters.fields]
+encounter_id = "编号"
+run_id = "哪次运行"
+map_id = "在哪张地图"
+monster_id = "遇到哪种怪物；还没认出来时为空"
+started_at = "开始时间"
+ended_at = "结束时间；空表示还没结束，或者没有正常结束"
+outcome = "结果；取哪些值由写入它的功能（#127）决定"
+attacked_us = "它是否攻击了我们：1 是，0 否，空表示不知道"
+damage_taken = "我们掉了多少血"
+attacks_made = "我们攻击了几次"
+first_frame_id = "第一帧的编号；和运行编号一起防止同一段录像导入两次"
+last_frame_id = "最后一帧的编号"
+
+[observations]
+about = "每次原始读数，全部保留：识别方法改进以后，档案可以从这里重新算出来。当前的 HP 和 MP 一直在变，只记在这里。"
+
+[observations.fields]
+observation_id = "编号"
+run_id = "哪次运行"
+frame_id = "帧编号，只在一次运行里唯一"
+subject = "读的是谁：`target`（目标框）、`self`（自己的名牌）；同一帧可以各有一行"
+seen_at = "这一帧的时间"
+name_raw = "读出来的名称原文，不改正"
+name_conf = "名称的置信度，0–1"
+tier = "等级"
+hp = "当前 HP"
+max_hp = "HP 上限"
+mp = "当前 MP"
+max_mp = "MP 上限"
+image_id = "这次读数存下来的图片"
+monster_id = "认成哪种怪物"
+character_id = "认成哪个玩家；和 `monster_id` 最多有一个"
+encounter_id = "属于哪次遭遇"
+reader_version = "用哪一版识别程序读的"
