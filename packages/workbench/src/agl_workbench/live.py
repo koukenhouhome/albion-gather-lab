@@ -14,6 +14,11 @@ The regions drawn over the thumbnail are the tree's own `Feature.rects`: what is
 measured. A region counts as `seen` when its feature is there, whatever the elements that use it
 ask for: `target_name_plate` wants the plate, `no_target_frame` wants none, and both read the same
 rectangle (decision of 2026-12-24 in #80).
+
+The last `LOOKS_KEPT` looks keep their raw frame, so that the frame on the page, or one the timeline
+has just listed, can still be marked as misjudged (Issue #79). Marking holds the frame (`hold`)
+while the user fills in the form: at most `HELD_KEPT` frames, for `HOLD_S`. Both are bounded, about
+8 MB a frame at 1080p, and the looks are dropped when the watcher stops.
 """
 
 import contextlib
@@ -22,7 +27,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 import cv2
@@ -31,7 +36,7 @@ from pydantic import JsonValue
 
 from agl_agent.state import CALIBRATED_SIZE, GAME_TREE, ClientRect, Element, Feature, Layer, Scene
 from agl_contracts import ElementResult, LayerResult
-from agl_io.capture import Pixels
+from agl_io.capture import Frame, Pixels
 from agl_workbench.screenshot import JPEG_QUALITY
 from agl_workbench.service import Peek, Workbench
 
@@ -40,8 +45,12 @@ TIMELINE_S: Final = 600
 THUMB_SIZE: Final = (480, 270)
 """The thumbnail's width and height: a quarter of 1920x1080 on each side."""
 LOOKS_KEPT: Final = 15
-"""How many of the last looks keep their picture, so that a page always gets the thumbnail of the
-frame it describes and not a newer one."""
+"""How many of the last looks keep their picture, raw and as a thumbnail: a page always gets the
+thumbnail of the frame it describes, and a change on the timeline can be marked for some seconds."""
+HELD_KEPT: Final = 3
+"""How many frames may be held for the marking form at once; the oldest is let go."""
+HOLD_S: Final = 600
+"""How long a frame is held for the marking form."""
 WATCH_PERIOD_S: Final = 1.0
 WATCH_IDLE_S: Final = 600
 """How long after the page's last request the watcher goes on."""
@@ -132,6 +141,8 @@ class Change:
     """Wall-clock time, HH:MM:SS, to match the user's own notes and recordings."""
     frame_id: int | None
     path: str
+    markable: bool = False
+    """Its raw frame is still in memory, so it can be marked as misjudged (Issue #79)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,10 +168,25 @@ class LiveView:
 
 
 @dataclass(frozen=True, slots=True)
-class _Thumb:
-    frame_id: int
+class Look:
+    """One frame the tree judged for the page, with its raw picture."""
+
+    frame: Frame
+    path: tuple[LayerResult, ...]
+    tree_version: int
+    captured: datetime.datetime
+    """Wall-clock time of the frame."""
     jpeg: bytes
-    ms: float
+    """The thumbnail."""
+    jpeg_ms: float
+
+    @property
+    def frame_id(self) -> int:
+        return self.frame.meta.frame_id
+
+    @property
+    def clock(self) -> str:
+        return self.captured.strftime("%H:%M:%S")
 
 
 class LiveMonitor:
@@ -186,8 +212,10 @@ class LiveMonitor:
         """When the page last asked; the watcher stops `WATCH_IDLE_S` later."""
         self._changes: deque[tuple[int, Change]] = deque()
         """(at_ns, change), oldest first."""
-        self._thumbs: OrderedDict[int, _Thumb] = OrderedDict()
+        self._looks: OrderedDict[int, Look] = OrderedDict()
         """By frame id, oldest first, at most `LOOKS_KEPT`."""
+        self._held: OrderedDict[int, tuple[int, Look]] = OrderedDict()
+        """By frame id: (held since, look), the longest held first, at most `HELD_KEPT`."""
         self._stop = threading.Event()
         self._watcher: threading.Thread | None = None
         self._layers = _layer_of_states()
@@ -210,15 +238,18 @@ class LiveMonitor:
         now_ns = self._workbench.now_ns()
         frame = peek.frame
         with self._lock:
-            changes = tuple(change for _, change in reversed(self._changes))
-            thumb = None if frame is None else self._thumbs.get(frame.meta.frame_id)
+            changes = tuple(
+                replace(change, markable=change.frame_id in self._looks)
+                for _, change in reversed(self._changes)
+            )
+            look = None if frame is None else self._looks.get(frame.meta.frame_id)
         age_ms = None if frame is None else max(0, (now_ns - frame.meta.ts.monotonic_ns) // 10**6)
         return LiveView(
             path=path_text(peek.result.path),
             layers=self._rows(peek),
             tree_version=peek.tree_version,
             tree_ms=round(peek.tree_ms, 2),
-            thumb_ms=None if thumb is None else round(thumb.ms, 2),
+            thumb_ms=None if look is None else round(look.jpeg_ms, 2),
             frame_id=None if frame is None else frame.meta.frame_id,
             frame_clock=None if age_ms is None else self._clock(age_ms),
             frame_age_ms=age_ms,
@@ -232,10 +263,47 @@ class LiveMonitor:
         when it is not kept (any more): never another frame instead."""
         with self._lock:
             if frame_id is None:
-                thumb = next(reversed(self._thumbs.values()), None)
+                look = next(reversed(self._looks.values()), None)
             else:
-                thumb = self._thumbs.get(frame_id)
-        return None if thumb is None else (thumb.frame_id, thumb.jpeg)
+                look = self._find(frame_id)
+        return None if look is None else (look.frame_id, look.jpeg)
+
+    # --- holding a frame to mark it (Issue #79) ------------------------------------------------
+
+    def hold(self, frame_id: int) -> Look | None:
+        """Keep this frame for the marking form; None when it is not in memory any more."""
+        self._asked()  # so the watcher, which lets go of everything at its end, outlives the hold
+        with self._lock:
+            look = self._find(frame_id)
+            if look is not None:
+                self._held[frame_id] = (self._workbench.now_ns(), look)
+                self._held.move_to_end(frame_id)
+                while len(self._held) > HELD_KEPT:
+                    self._held.popitem(last=False)
+        return look
+
+    def held(self, frame_id: int) -> Look | None:
+        """The frame if it is still held."""
+        with self._lock:
+            self._expire()
+            found = self._held.get(frame_id)
+        return None if found is None else found[1]
+
+    def release(self, frame_id: int) -> None:
+        with self._lock:
+            self._held.pop(frame_id, None)
+
+    def _find(self, frame_id: int) -> Look | None:
+        self._expire()
+        if (look := self._looks.get(frame_id)) is not None:
+            return look
+        held = self._held.get(frame_id)
+        return None if held is None else held[1]
+
+    def _expire(self) -> None:
+        limit = self._workbench.now_ns() - HOLD_S * 10**9
+        for frame_id in [i for i, (since, _) in self._held.items() if since < limit]:
+            del self._held[frame_id]
 
     # --- watching ----------------------------------------------------------------------------
 
@@ -259,9 +327,12 @@ class LiveMonitor:
         saying so, when nobody has asked for `WATCH_IDLE_S`; the next request starts it again."""
         now_ns = self._workbench.now_ns()
         with self._lock:
+            self._expire()
             if self._asked_ns is None or now_ns - self._asked_ns > WATCH_IDLE_S * 10**9:
                 self._watcher = None
                 self._last = None  # the next look counts as new even if the frame is the same
+                self._looks.clear()
+                self._held.clear()
                 if self._changes and self._changes[-1][1].path != PAUSED:
                     self._changes.append((now_ns, Change(self._clock(0), None, PAUSED)))
                 return False
@@ -282,15 +353,18 @@ class LiveMonitor:
                 if new:
                     self._note(peek)
                 frame = peek.frame
-                wanted = frame is not None and frame.meta.frame_id not in self._thumbs
+                wanted = frame is not None and frame.meta.frame_id not in self._looks
             if frame is not None and wanted:
                 started = time.perf_counter_ns()
                 jpeg = thumbnail_jpeg(frame.pixels)
                 ms = (time.perf_counter_ns() - started) / 1e6
+                age_ns = self._workbench.now_ns() - frame.meta.ts.monotonic_ns
+                captured = self._wall() - datetime.timedelta(microseconds=age_ns / 1000)
+                look = Look(frame, peek.result.path, peek.tree_version, captured, jpeg, ms)
                 with self._lock:
-                    self._thumbs[frame.meta.frame_id] = _Thumb(frame.meta.frame_id, jpeg, ms)
-                    while len(self._thumbs) > LOOKS_KEPT:
-                        self._thumbs.popitem(last=False)
+                    self._looks[look.frame_id] = look
+                    while len(self._looks) > LOOKS_KEPT:
+                        self._looks.popitem(last=False)
             return peek
 
     def _note(self, peek: Peek) -> None:

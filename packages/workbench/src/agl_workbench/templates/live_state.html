@@ -17,6 +17,11 @@
         | format(view.thumb_ms) }} 毫秒{% endif %}
       </dd>
     </dl>
+    {% if view.frame_id is not none %}
+    <button type="button" class="mark" id="mark-current" data-frame="{{ view.frame_id }}">
+      标记误判
+    </button>
+    {% endif %}
   </div>
   {% if view.frame_id is not none %}
   <div class="thumb-frame">
@@ -155,7 +160,16 @@
           >#{{ change.frame_id }}</a
         >{% else %}没有画面{% endif %}</span
       >
-      <span>{{ change.path }}</span>
+      <span
+        >{{ change.path }} {% if change.markable %}<button
+          type="button"
+          class="mark small"
+          id="mark-{{ change.frame_id }}"
+          data-frame="{{ change.frame_id }}"
+        >
+          标记</button
+        >{% endif %}</span
+      >
     </li>
     {% endfor %}
   </ol>

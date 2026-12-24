@@ -2,13 +2,18 @@
 %}wide{% endblock %} {% block content %}
 <h1>实时检测</h1>
 <p class="note">
-  每秒看一次最新的一帧，显示状态树的判断。只读：不固定帧、不存快照，不影响 Claude 的 get_state 和
-  act。看到误判时记下帧编号和时间。
+  每秒看一次最新的一帧，显示状态树的判断。不存快照，不影响 Claude 的 get_state 和
+  act。看到误判时点“标记误判”，把那一帧存下来。
 </p>
 <label class="show-regions"
   ><input type="checkbox" id="show-regions" checked autocomplete="off" />
   显示检测区域（绿色：区域里看到了东西；灰色：没看到）</label
 >
+<!-- Outside the polled area, so that typing survives its swaps; live.js submits it. -->
+<form id="flag-open" hx-post="/live/flag/open" hx-target="#flag-panel" hidden>
+  <input type="hidden" name="frame" />
+</form>
+<div id="flag-panel">{% include "flag_panel.html" %}</div>
 <div id="live" class="poll" hx-get="/live/state" hx-trigger="every 1s" hx-sync="this:drop">
   {% include "live_state.html" %}
 </div>

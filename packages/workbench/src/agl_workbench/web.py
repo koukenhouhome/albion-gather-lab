@@ -8,7 +8,9 @@ any request carrying an `Origin`, so no browser page can send it. The input cont
 whether the stop may be cleared (only the one the workbench started with, or Claude's own).
 
 The live page (`/live`, Issue #67) shows what the state tree concludes, once a second, through
-`LiveMonitor`. It only reads: no snapshot is kept and no frame pinned.
+`LiveMonitor`. Watching only reads: no snapshot is kept and no frame pinned. Marking a frame as
+misjudged (Issue #79) holds it in memory while the form is open and then writes it to the flags
+directory; those requests are writes like the ones below, and touch neither the lease nor the stop.
 
 Writes (Issue #68, ADR 0011 decision 4 as revised): starting and stopping a recording writes to
 disk, and starting the rule agent (Issue #89) lets it send input, so those requests need more
@@ -56,9 +58,10 @@ from agl_workbench.agent_host import AgentBusyError
 from agl_workbench.browse import Thumbnails, clip_link, frame_view, select
 from agl_workbench.config import HOST, WorkbenchConfig
 from agl_workbench.evidence import frame_path
+from agl_workbench.flags import FlagError, FlagStore, judged_path
 from agl_workbench.frames import SavedFrame, check_id, scan_run
 from agl_workbench.ledger import Filters, LedgerReader
-from agl_workbench.live import LiveMonitor, path_text
+from agl_workbench.live import HOLD_S, LiveMonitor, Look, path_text
 from agl_workbench.mcp_tools import build_mcp
 from agl_workbench.recorder import (
     DEFAULT_FPS,
@@ -67,6 +70,7 @@ from agl_workbench.recorder import (
     DEFAULT_SOURCE,
     MAX_FPS,
     MAX_MINUTES,
+    MAX_NOTE_CHARS,
     NO_TARGET,
     RecordingBusyError,
     RecordingError,
@@ -101,6 +105,8 @@ _MAX_CLEAR_BYTES: Final = 4096
 TOKEN_HEADER: Final = "x-agl-csrf"
 """Where our page sends its synchronizer token with every write request."""
 _MAX_FORM_BYTES: Final = 4096
+FLAGS_SHOWN: Final = 5
+"""How many of the last marks the live page lists."""
 _HERE: Final = Path(__file__).parent
 _GB: Final = 10**9
 _SAVED_FOREVER: Final = {"cache-control": "private, max-age=31536000, immutable"}
@@ -464,6 +470,7 @@ def create_routes(
     page_token = secrets.token_urlsafe(32)
     """The synchronizer token of this start; a page from an earlier start has a stale one."""
     live = LiveMonitor(workbench, wall=wall, background=workbench.background)
+    flags = FlagStore(config.flags_dir, workbench.run_id, workbench.recorder.targets)
     ledger_reader = LedgerReader(config.data_root)
     thumbnails = Thumbnails()
     mcp = build_mcp(workbench)
@@ -653,7 +660,7 @@ def create_routes(
         return RedirectResponse("/", status_code=303)
 
     def live_page(request: Request) -> Response:
-        context = {**shell(request, workbench.status()), "view": live.view()}
+        context = {**shell(request, workbench.status()), **flag_context(), "view": live.view()}
         return templates.TemplateResponse(request, "live.html", context)
 
     def live_fragment(request: Request) -> Response:
@@ -665,6 +672,120 @@ def create_routes(
             return Response("no such picture", status_code=404, media_type="text/plain")
         frame_id, jpeg = thumb
         return Response(jpeg, media_type="image/jpeg", headers={"x-frame-id": str(frame_id)})
+
+    def flag_context(
+        marked: Look | None = None,
+        message: str = "",
+        *,
+        failed: bool = False,
+        expected: str | None = None,
+        note: str = "",
+    ) -> dict[str, Any]:
+        """What `flag_panel.html` shows: a message, the form while a frame is held, the marks."""
+        return {
+            "marked": None
+            if marked is None
+            else {
+                "frame_id": marked.frame_id,
+                "clock": marked.clock,
+                "path": path_text(marked.path),
+            },
+            "expected_select": select(
+                "expected",
+                [*flags.states, NO_TARGET],
+                expected,
+                empty="请选择",
+                texts={NO_TARGET: f"{NO_TARGET}（状态树里没有的画面）"},
+            ),
+            "flag_note": note,
+            "flag_message": message,
+            "flag_failed": failed,
+            "flags": flags.recent(FLAGS_SHOWN),
+            "hold_minutes": HOLD_S // 60,
+            "max_note": MAX_NOTE_CHARS,
+            "no_target": NO_TARGET,
+        }
+
+    async def flag_form(request: Request) -> tuple[int, dict[str, str]] | Response:
+        """The frame id and the fields of a marking request, or why it is refused."""
+        if (refusal := refused_write(request)) is not None:
+            return refusal
+        body = await request.body()
+        if len(body) > _MAX_FORM_BYTES:
+            return answer(request, "拒绝：表单太大", 413)
+        form = dict(parse_qsl(body.decode("utf-8", errors="replace")))
+        wanted = form.get("frame", "")
+        if not (wanted.isascii() and wanted.isdigit() and len(wanted) <= 12):
+            return answer(request, "拒绝：帧编号不对", 422)
+        return int(wanted), form
+
+    def flag_panel(request: Request, status_code: int = 200, **shown: Any) -> Response:
+        context = flag_context(**shown)
+        return templates.TemplateResponse(
+            request, "flag_panel.html", context, status_code=status_code
+        )
+
+    async def open_flag(request: Request) -> Response:
+        """Hold the frame the user pointed at and show the form for it."""
+        asked = await flag_form(request)
+        if isinstance(asked, Response):
+            return asked
+        look = live.hold(asked[0])
+        if look is None:
+            message = (
+                f"没有标记：第 {asked[0]} 帧已经不在内存里（只保留最近十几秒），没有改用别的帧"
+            )
+            return flag_panel(request, 409, message=message, failed=True)
+        return flag_panel(request, marked=look)
+
+    async def cancel_flag(request: Request) -> Response:
+        asked = await flag_form(request)
+        if isinstance(asked, Response):
+            return asked
+        live.release(asked[0])
+        return flag_panel(request)
+
+    async def save_flag(request: Request) -> Response:
+        asked = await flag_form(request)
+        if isinstance(asked, Response):
+            return asked
+        frame_id, form = asked
+        look = live.held(frame_id)
+        if look is None:
+            message = (
+                f"没有保存：第 {frame_id} 帧已经不在内存里（定住超过 {HOLD_S // 60} 分钟，"
+                "或者又标记了更多的帧），没有改存别的帧"
+            )
+            return flag_panel(request, 409, message=message, failed=True)
+        expected, note = form.get("expected", ""), form.get("note", "")
+
+        def save() -> str:
+            flag = flags.save(
+                look.frame,
+                judged=judged_path(look.path),
+                tree_version=look.tree_version,
+                captured=look.captured,
+                flagged=wall(),
+                expected=expected,
+                note=note,
+            )
+            return str(flags.directory / flag.file)
+
+        try:
+            saved = await run_in_threadpool(save)
+        except (FlagError, OSError) as error:
+            # The form stays with what was typed, and the frame stays held.
+            return flag_panel(
+                request,
+                422 if isinstance(error, FlagError) else 409,
+                marked=look,
+                message=f"没有保存：{error}",
+                failed=True,
+                expected=expected,
+                note=note,
+            )
+        live.release(frame_id)
+        return flag_panel(request, message=f"已保存第 {frame_id} 帧：{saved}")
 
     def filters_of(request: Request) -> tuple[Filters, list[str]]:
         return Filters.parse(dict(request.query_params), wall().date())
@@ -711,7 +832,7 @@ def create_routes(
             error = None
         except (ValueError, OSError) as failure:
             mentions, error = [], str(failure)
-        view = frame_view(config.frames_dir, run_id, frame_id, mentions)
+        view = frame_view(config.frames_dir, run_id, frame_id, mentions, config.flags_dir)
         context = {
             **shell(request, workbench.status()),
             "view": view,
@@ -726,9 +847,10 @@ def create_routes(
             check_id(run_id)
         except ValueError:
             return None
-        png = frame_path(config.frames_dir, run_id, frame_id)
-        if png.is_file():  # most pictures asked for: no need to list the run's directory
-            return SavedFrame(frame_id, png, "png")
+        for root in (config.frames_dir, config.flags_dir):
+            png = frame_path(root, run_id, frame_id)
+            if png.is_file():  # most pictures asked for: no need to list the run's directory
+                return SavedFrame(frame_id, png, "png")
         return scan_run(config.frames_dir, run_id).find(frame_id)
 
     def frame_image(run_id: str, frame_id: int) -> Response:
@@ -832,6 +954,9 @@ def create_routes(
     app.add_api_route("/live", live_page, methods=["GET"], response_model=None)
     app.add_api_route("/live/state", live_fragment, methods=["GET"], response_model=None)
     app.add_api_route("/live/thumb.jpg", live_thumb, methods=["GET"], response_model=None)
+    app.add_api_route("/live/flag/open", open_flag, methods=["POST"], response_model=None)
+    app.add_api_route("/live/flag/cancel", cancel_flag, methods=["POST"], response_model=None)
+    app.add_api_route("/live/flag", save_flag, methods=["POST"], response_model=None)
     app.add_api_route("/decisions", decisions_page, methods=["GET"], response_model=None)
     app.add_api_route("/decisions/rows", decisions_rows, methods=["GET"], response_model=None)
     app.add_api_route(

@@ -32,6 +32,24 @@ live.addEventListener('click', (event) => {
   document.getElementById(`${unfold ? 'close' : 'open'}-${body.dataset.state}`).focus();
 });
 
+// "Mark as misjudged" (Issue #79): the form that asks for the frame sits outside the polled area,
+// where no swap can take it away while its request runs.
+live.addEventListener('click', (event) => {
+  const button = event.target.closest('.mark');
+  if (button !== null) {
+    const form = document.getElementById('flag-open');
+    form.elements.frame.value = button.dataset.frame;
+    form.requestSubmit();
+  }
+});
+
+// The form opens above the live area; a mark from the timeline is pressed far below it.
+document.getElementById('flag-panel').addEventListener('htmx:afterSwap', (event) => {
+  const panel = event.currentTarget;
+  panel.scrollIntoView({ block: 'nearest' });
+  panel.querySelector('select')?.focus({ preventScroll: true });
+});
+
 live.addEventListener('mouseover', (event) => {
   const item = event.target.closest('[data-features]');
   hot = item === null || item.dataset.features === '' ? [] : item.dataset.features.split(' ');
