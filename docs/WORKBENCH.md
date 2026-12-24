@@ -382,10 +382,10 @@ uv run --group detect python -m agl_workbench.replay --from 2026-12-23 --run 202
 ```
 
 - **输入决策**：用记录里的快照，加上检测器在引用帧上找到的节点，让状态机走一步。agent 也要点击，并且 Claude 的点击点落在 agent 所选节点的框里，才算一致。点击位置从审计日志按 `intent_id` 取，决策记录里没有。
-- **`node_done`**：把决策之前的片段逐帧喂给状态机。agent 也判采完，并且晚于 Claude 引用的第一帧（那时还在采），才算一致。
+- **`node_done`**：把决策之前的片段逐帧喂给状态机。agent 也判采完，并且晚于 Claude 引用的第一帧（那时还在采），才算一致。片段里可能有上一个节点的结尾，早于那一帧的判定跳过。
 - **不比较**：`wait`、`hand_back`、`give_up`，以及不是单次点击的输入。
 - **开环回放**：录下来的画面不会随 agent 的决定变化，所以每条记录单独判断，状态机的记忆（拉黑、绕行）从空开始。
-- **已知差异**：审核过的不一致写在 `agl_workbench.replay` 的 `KNOWN_DIFFERENCES` 里，照样报告（`differs (known)`），但不算失败；已经变成一致的要从清单里删掉，否则算失败。现在只有一条：#41 的第 1 次点击，Claude 想点最近的矿却点了 307 px 外的，agent 选了 214 px 外的。
+- **已知差异**：审核过的不一致写在 `agl_workbench.replay` 的 `KNOWN_DIFFERENCES` 里，照样报告（`differs (known)`），但不算失败；清单里写明 agent 应该选哪个节点，选了别的就算新的不一致；已经变成一致的要从清单里删掉，否则算失败。现在只有一条：#41 的第 1 次点击，Claude 想点最近的矿却点了 307 px 外的，agent 选了 214 px 外的。
 - **片段是 JPEG**：压缩让读条的颜色检测失真，状态树每一轮最多约 2 秒看不到 `gathering`，所以回放时把一轮结束后的等待（`round_grace_s`）从 1 秒放宽到 3 秒，其余参数和实际运行相同。
 - `--to`、`--data-root` 和对账命令相同；`--run` 只看一次运行。退出码：0 全部一致或是已知差异，1 有新的不一致、清单过期或画面缺失，2 不能运行（包括没有可比较的记录、没装 `detect` 组）。
 - `--save-sample <文件>` 把快照和节点观测存成不含图片的样本，`--sample <文件>` 直接用样本回放，不需要数据目录和检测器。CI 用 #41 的样本 `packages/workbench/tests/data/replay-v01-demo.jsonl`；状态树、模型或记录格式变了以后要重新生成，本机的 `test_replay_real.py` 会检查它和画面是否还对得上。

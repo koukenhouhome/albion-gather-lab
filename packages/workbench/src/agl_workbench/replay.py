@@ -64,11 +64,22 @@ from agl_workbench.evidence import CLIP_INDEX, clip_dir, frame_path
 from agl_workbench.frames import read_clip_index
 from agl_workbench.reconcile import days
 
-KNOWN_DIFFERENCES: Final[Mapping[str, str]] = {
-    "decision-0b960b883597": (
+
+@dataclass(frozen=True, slots=True)
+class KnownDifference:
+    """A reviewed click where the agent picks another node than Claude did."""
+
+    agent_at: ClientPoint
+    """A place on the node the agent picks: picking any other node is a new difference."""
+    reason: str
+
+
+KNOWN_DIFFERENCES: Final[Mapping[str, KnownDifference]] = {
+    "decision-0b960b883597": KnownDifference(
+        ClientPoint(x=906, y=677),
         "Claude meant to click the nearest node but clicked one 307 px from the character; the "
         "agent picks the one 214 px away, which the picture confirms is nearer (user, 2026-12-24, "
-        "Issue #90)"
+        "Issue #90)",
     ),
 }
 """Reviewed disagreements by decision id, and why each is accepted."""
@@ -123,10 +134,14 @@ class Verdict:
     claude: str
     agent: str
     why: str = ""
+    picked: ClientBox | None = None
+    """The box of the node the agent clicks, when it clicks one."""
 
 
 def replay(
-    case: Case, known: Mapping[str, str] = KNOWN_DIFFERENCES, params: GatherParams = REPLAY_PARAMS
+    case: Case,
+    known: Mapping[str, KnownDifference] = KNOWN_DIFFERENCES,
+    params: GatherParams = REPLAY_PARAMS,
 ) -> Verdict:
     """Let the agent decide on what Claude saw, and compare."""
     record = case.record
@@ -140,11 +155,15 @@ def replay(
         case _:
             why = f"{record.kind.value} decisions are not compared"
             return Verdict(record, Outcome.SKIPPED, record.decision, "-", why)
-    reason = known.get(record.decision_id)
-    if reason is None or verdict.outcome is Outcome.SKIPPED:
+    difference = known.get(record.decision_id)
+    if difference is None or verdict.outcome is Outcome.SKIPPED:
         return verdict
     if verdict.outcome is Outcome.DIFFERS:
-        why = f"{verdict.why}; known: {reason}"
+        if verdict.picked is None or not _inside(difference.agent_at, verdict.picked):
+            at = difference.agent_at
+            why = f"{verdict.why}; the known difference is the agent clicking ({at.x}, {at.y})"
+            return Verdict(record, Outcome.DIFFERS, verdict.claude, verdict.agent, why)
+        why = f"{verdict.why}; known: {difference.reason}"
         return Verdict(record, Outcome.KNOWN, verdict.claude, verdict.agent, why)
     why = f"remove {record.decision_id} from KNOWN_DIFFERENCES"
     return Verdict(record, Outcome.OUT_OF_DATE, verdict.claude, verdict.agent, why)
@@ -174,7 +193,8 @@ def _replay_input(case: Case, params: GatherParams) -> Verdict:
     nearest = min(look.nodes.nodes, key=lambda n: _distance(n.box.center, at), default=None)
     if nearest is not None:
         why += f", the node nearest to Claude's click {_describe_node(nearest, player)}"
-    return Verdict(record, Outcome.DIFFERS, claude, agent, why)
+    box = None if picked is None else picked.box
+    return Verdict(record, Outcome.DIFFERS, claude, agent, why, box)
 
 
 def _replay_node_done(case: Case, params: GatherParams) -> Verdict:
@@ -182,7 +202,8 @@ def _replay_node_done(case: Case, params: GatherParams) -> Verdict:
     cited = ", ".join(str(ref.frame_id) for ref in record.frames)
     claude = f"node_done (frames {cited})"
     machine = GatherMachine(case.looks[0].snapshot.ts, params)
-    seen = "nothing"
+    first = min(ref.frame_id for ref in record.frames)
+    seen, early = "nothing", False
     for look in case.looks:
         # No picture shift: the recorded camera follows Claude's walk, not the agent's. The
         # machine takes an unknown shift for walking, so it does not call itself stuck.
@@ -193,14 +214,16 @@ def _replay_node_done(case: Case, params: GatherParams) -> Verdict:
                 continue
             offset_s = (look.snapshot.ts.monotonic_ns - record.ts.monotonic_ns) / 1e9
             agent = f"node_done at frame {look.nodes.frame.frame_id} ({offset_s:+.1f} s)"
-            first = min(ref.frame_id for ref in record.frames)
             if look.nodes.frame.frame_id <= first:
-                why = f"too early: Claude still saw the node being gathered in frame {first}"
-                return Verdict(record, Outcome.DIFFERS, claude, agent, why)
+                # Perhaps the node before this one: a clip reaches 20 s back.
+                seen, early = agent, True
+                continue
             return Verdict(record, Outcome.AGREES, claude, agent)
         if step.finish:
             break
     why = "the agent does not judge the node used up in the clip"
+    if early:
+        why += f" after frame {first}, where Claude still saw it being gathered (too early)"
     return Verdict(record, Outcome.DIFFERS, claude, f"last: {seen}", why)
 
 

@@ -23,6 +23,7 @@ import pytest
 from agl_agent.nodes import NodeDetector, RawDetection
 from agl_agent.nodes.testing import FakeNodeDetector
 from agl_contracts import (
+    ClientPoint,
     DecisionKind,
     DecisionRecord,
     FrameRef,
@@ -35,6 +36,7 @@ from agl_workbench.evidence import clip_dir, frame_path
 from agl_workbench.replay import (
     KNOWN_DIFFERENCES,
     Case,
+    KnownDifference,
     Outcome,
     ReplayError,
     load_cases,
@@ -49,6 +51,7 @@ DAY = datetime.date(2026, 12, 23)
 FIRST_CLICK = "decision-0b960b883597"
 SECOND_CLICK = "decision-c81faeec3557"
 FIRST_DONE = "decision-d5b9d81991b6"
+SECOND_DONE = "decision-7e1affaf650e"
 
 
 @pytest.fixture(scope="module")
@@ -80,7 +83,7 @@ def test_the_known_difference_is_still_reported_with_its_reason(
     verdict = replay(cases[FIRST_CLICK])
     assert "214 px from the character" in verdict.why  # the agent's node is the nearer one
     assert "Claude's click 307 px" in verdict.why
-    assert KNOWN_DIFFERENCES[FIRST_CLICK] in verdict.why
+    assert KNOWN_DIFFERENCES[FIRST_CLICK].reason in verdict.why
 
 
 # --- the comparison ----------------------------------------------------------------------------
@@ -90,8 +93,23 @@ def test_a_difference_that_is_not_known_differs(cases: Mapping[str, Case]) -> No
     assert replay(cases[FIRST_CLICK], known={}).outcome is Outcome.DIFFERS
 
 
+def test_another_difference_than_the_known_one_differs(cases: Mapping[str, Case]) -> None:
+    case = cases[FIRST_CLICK]
+    look = case.looks[0]
+    # Without the node 214 px away the agent picks another one; without any it does not click.
+    others = tuple(n for n in look.nodes.nodes if n.box.center != ClientPoint(x=906, y=677))
+    assert len(others) == len(look.nodes.nodes) - 1
+    farthest = tuple(n for n in others if n.box.center.x > 1300)
+    for nodes in (farthest, ()):
+        changed = replace(look, nodes=look.nodes.model_copy(update={"nodes": nodes}))
+        assert replay(replace(case, looks=(changed,))).outcome is Outcome.DIFFERS
+
+
+GONE = KnownDifference(ClientPoint(x=1, y=1), "no longer true")
+
+
 def test_a_known_difference_that_is_gone_must_be_removed(cases: Mapping[str, Case]) -> None:
-    verdict = replay(cases[SECOND_CLICK], known={SECOND_CLICK: "no longer true"})
+    verdict = replay(cases[SECOND_CLICK], known={SECOND_CLICK: GONE})
     assert verdict.outcome is Outcome.OUT_OF_DATE
     assert SECOND_CLICK in verdict.why
 
@@ -120,6 +138,30 @@ def test_used_up_while_claude_still_saw_it_gathered_differs(cases: Mapping[str, 
     verdict = replay(replace(case, record=later))
     assert verdict.outcome is Outcome.DIFFERS
     assert "too early" in verdict.why
+
+
+def test_the_node_before_in_the_same_clip_is_passed_over(cases: Mapping[str, Case]) -> None:
+    before, case = cases[FIRST_DONE], cases[SECOND_DONE]
+    # Node 1's looks, up to where the agent judges it used up, moved to just before node 2's clip.
+    start = case.looks[0].snapshot.ts.monotonic_ns
+    tail = [look for look in before.looks if look.nodes.frame.frame_id <= 6253]
+    shift = start - tail[-1].snapshot.ts.monotonic_ns - 500_000_000
+    moved = tuple(
+        replace(
+            look,
+            snapshot=look.snapshot.model_copy(
+                update={
+                    "ts": look.snapshot.ts.model_copy(
+                        update={"monotonic_ns": look.snapshot.ts.monotonic_ns + shift}
+                    )
+                }
+            ),
+        )
+        for look in tail
+    )
+    verdict = replay(replace(case, looks=(*moved, *case.looks)))
+    assert verdict.outcome is Outcome.AGREES
+    assert "frame 8319" in verdict.agent
 
 
 def test_other_decisions_and_other_input_are_not_compared(cases: Mapping[str, Case]) -> None:
