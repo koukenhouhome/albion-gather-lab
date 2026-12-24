@@ -231,6 +231,41 @@ describe('checkFormat', () => {
     assert.deepStrictEqual(problems, ['“关联 Issue”需要写成 Closes #编号']);
   });
 
+  for (const text of [
+    'Closes #80, #79',
+    'Closes #80、#79',
+    'Closes #80 #79',
+    'Closes #80 and #79',
+    'Closes #80（主 Issue），#79',
+    'Closes #80,\n#79',
+    'Closes #80\nCloses #81, #79',
+  ]) {
+    it(`rejects an issue without its own keyword: ${JSON.stringify(text)} (#115 标准 5)`, () => {
+      const problems = checkFormat({ title: TITLE, body: body().replace('Closes #12', text) });
+      assert.strictEqual(problems.length, 1);
+      assert.match(problems[0], /#79 前面没有关键字/);
+      const light = checkFormat({
+        title: TITLE,
+        body: LIGHT.replace('Closes #86', text),
+        scope: 'docs',
+      });
+      assert.deepStrictEqual(light, problems);
+    });
+  }
+
+  for (const text of [
+    'Closes #80\nCloses #79',
+    'Closes #80, closes #79',
+    'Closes #80\n\n相关：#79、#78',
+    'Closes #80。#79 另外处理',
+    'Closes #80\n#79 只是提到',
+  ]) {
+    it(`accepts ${JSON.stringify(text)} (#115 标准 5)`, () => {
+      const problems = checkFormat({ title: TITLE, body: body().replace('Closes #12', text) });
+      assert.deepStrictEqual(problems, []);
+    });
+  }
+
   it('requires a reason when an optional section says 无', () => {
     assert.strictEqual(checkFormat({ title: TITLE, body: body({ acceptance: '无' }) }).length, 1);
     assert.deepStrictEqual(

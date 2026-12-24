@@ -33,6 +33,9 @@ import {
   toolingReport,
   trashPath,
   branchName,
+  issuesOfBranch,
+  ownIssues,
+  parseArgs,
   check,
   done,
   listWorktrees,
@@ -266,6 +269,124 @@ describe('check', () => {
   });
 });
 
+describe('several issues in one worktree (#115)', () => {
+  const share = () =>
+    start({ cwd: primary, issue: '80', type: 'feat', slug: 'example', others: ['79', '81'] });
+  const nothingCreated = (/** @type {string} */ issue) =>
+    !existsSync(join(root, `repo-${issue}`)) && !git(primary, 'branch', '--list', `*/${issue}-*`);
+
+  it('lists the issues in the branch setting, readable from every worktree, gone with the branch', () => {
+    const { path, branch } = share();
+    assert.deepStrictEqual(issuesOfBranch(path, branch), [80, 79, 81]);
+    assert.deepStrictEqual(issuesOfBranch(primary, branch), [80, 79, 81]);
+    git(primary, 'worktree', 'remove', path);
+    git(primary, 'branch', '--quiet', '-D', branch);
+    assert.deepStrictEqual(issuesOfBranch(primary, branch), [80]);
+    start({ cwd: primary, issue: '79', type: 'feat', slug: 'again' });
+  });
+
+  it('says how to finish when the list cannot be written', () => {
+    writeFileSync(join(primary, '.git', 'config.lock'), '');
+    assert.throws(
+      share,
+      /编号清单没有写入[\s\S]*git config branch\.feat\/80-example\.aglIssues "80 79 81"/,
+    );
+  });
+
+  it('ignores closing references of other repositories', () => {
+    const url = (/** @type {string} */ repo, /** @type {number} */ number) => ({
+      number,
+      url: `https://github.com/me/${repo}/issues/${number}`,
+    });
+    assert.deepStrictEqual(
+      ownIssues('https://github.com/me/repo/pull/12', [url('repo', 80), url('repo-2', 900)]),
+      [80],
+    );
+  });
+
+  it('writes no setting for a single issue', () => {
+    const { branch } = startIssue();
+    assert.deepStrictEqual(issuesOfBranch(primary, branch), [7]);
+    assert.ok(!git(primary, 'config', '--list').toLowerCase().includes('aglissues'));
+  });
+
+  it('refuses to start an issue that was merged into another worktree (标准 3)', () => {
+    const { path } = share();
+    for (const others of [[], ['90']]) {
+      assert.throws(
+        () => start({ cwd: primary, issue: '79', type: 'feat', slug: 'again', others }),
+        (error) => error.message.includes(`已并入 Issue #80 的工作树 ${path}`),
+      );
+    }
+    assert.throws(
+      () => start({ cwd: primary, issue: '90', type: 'feat', slug: 'x', others: ['79'] }),
+      /Issue #79 已并入 Issue #80/,
+    );
+    assert.ok(nothingCreated('79'));
+    assert.ok(nothingCreated('90'));
+  });
+
+  it('does not take issue 7 for a merged issue 79', () => {
+    share();
+    assert.ok(existsSync(startIssue('7').path));
+  });
+
+  it('refuses when a merged issue has its own branch, or is listed twice', () => {
+    startIssue('79');
+    assert.throws(share, /目录已经存在/);
+    assert.throws(
+      () => start({ cwd: primary, issue: '80', type: 'feat', slug: 'x', others: ['80'] }),
+      /编号重复/,
+    );
+    assert.ok(nothingCreated('80'));
+  });
+
+  it('check and done name the main issue when given a merged one (标准 4)', () => {
+    const { path } = share();
+    assert.match(check({ cwd: path, issue: '80' }).message, /^Issue #80、#79、#81：/);
+    const merged = check({ cwd: path, issue: '79' });
+    assert.strictEqual(merged.ok, false);
+    assert.match(merged.message, /主编号是 80。请运行 check 80/);
+    assert.throws(() => done({ cwd: primary, issue: '79', mergedPrs: () => [] }), /请运行 done 80/);
+    assert.ok(existsSync(path));
+  });
+
+  it('dry run lists the pull request and branch issues, without refusing a mismatch (标准 4)', () => {
+    const { path } = share();
+    const tip = commitFile(path, 'feature.txt');
+    const report = dryRun({
+      cwd: primary,
+      issue: '80',
+      mergedPrs: () => [{ number: 12, headSha: tip }],
+      github: {
+        issue: (issue) => ({
+          state: issue === '79' ? 'OPEN' : 'CLOSED',
+          title: `Issue ${issue}`,
+          milestone: issue === '82' ? 'v0.2' : null,
+        }),
+        milestoneOpen: () => 3,
+        pr: () => ({ body: '', comments: [], closes: [80, 81, 82] }),
+      },
+      processes: () => [],
+    });
+    assert.strictEqual(report.ok, true);
+    assert.deepStrictEqual(
+      report.issues?.map(({ issue, state, linked, milestoneOpen }) => [
+        issue,
+        state,
+        linked,
+        milestoneOpen,
+      ]),
+      [
+        [80, 'CLOSED', true, null],
+        [79, 'OPEN', false, null],
+        [81, 'CLOSED', true, null],
+        [82, 'CLOSED', true, 3],
+      ],
+    );
+  });
+});
+
 describe('done', () => {
   /** A worktree with one pushed commit, as it is when its pull request gets merged. */
   function pushedIssue() {
@@ -448,6 +569,29 @@ describe('done', () => {
 
   it('refuses when the issue has no worktree', () => {
     assert.throws(() => done({ cwd: primary, issue: '7', mergedPrs: notMerged }), /没有找到/);
+  });
+
+  it('removes the empty directory of a worktree that is already gone (#119 标准 4)', () => {
+    const path = join(root, 'repo-7');
+    mkdirSync(join(path, '.venv', 'Lib'), { recursive: true });
+    assert.throws(() => done({ cwd: path, issue: '7', mergedPrs: notMerged }));
+    advanceRemoteMain();
+    const result = done({ cwd: primary, issue: '7', mergedPrs: notMerged });
+    assert.strictEqual(existsSync(path), false);
+    assert.strictEqual(result.pr, null);
+    assert.strictEqual(result.synced, true);
+    assert.strictEqual(leftoverReport(result), null);
+  });
+
+  it('refuses a directory without worktree and branch that still holds a file (#119 标准 4)', () => {
+    const path = join(root, 'repo-7');
+    mkdirSync(join(path, 'sub'), { recursive: true });
+    writeFileSync(join(path, 'sub', 'note.txt'), 'keep\n');
+    assert.throws(
+      () => done({ cwd: primary, issue: '7', mergedPrs: notMerged }),
+      /只剩目录[\s\S]*请用户确认后手动删除/,
+    );
+    assert.ok(existsSync(join(path, 'sub', 'note.txt')));
   });
 
   it('does not touch a primary checkout that is not on main', () => {
@@ -889,6 +1033,43 @@ describe('start with checks (#82)', () => {
     assert.ok(result.timings.every((timing) => Number.isInteger(timing.ms) && timing.ms >= 0));
     assert.ok(result.totalMs >= 0);
   });
+
+  it('checks every issue first, shows all refusals and changes nothing (#115 标准 2)', async () => {
+    const github = fakeGitHub();
+    const open = github.issue();
+    github.issue = (/** @type {string} */ issue) => ({
+      ...open,
+      ...(issue === '79' ? { state: 'CLOSED' } : {}),
+      ...(issue === '81' ? { labels: ['status:blocked'] } : {}),
+    });
+    const options = { cwd: primary, issue: '80', type: 'feat', slug: 'x', github, run: ok };
+    await assert.rejects(
+      startWithChecks({ ...options, expectedUser: 'me', others: ['79', '81'] }),
+      /#79 已关闭[\s\S]*#81 带有 status:blocked/,
+    );
+    assert.strictEqual(existsSync(join(root, 'repo-80')), false);
+    assert.strictEqual(exists(primary, 'refs/heads/feat/80-x'), false);
+    assert.strictEqual(github.assign.mock.callCount(), 0);
+  });
+
+  it('assigns every issue and lists them for the branch (#115 标准 2)', async () => {
+    const github = fakeGitHub();
+    const result = await startWithChecks({
+      cwd: primary,
+      issue: '80',
+      type: 'feat',
+      slug: 'x',
+      others: ['79'],
+      github,
+      expectedUser: 'me',
+      run: ok,
+    });
+    assert.deepStrictEqual(
+      github.assign.mock.calls.map((call) => call.arguments[0]),
+      ['80', '79'],
+    );
+    assert.deepStrictEqual(issuesOfBranch(primary, result.branch), [80, 79]);
+  });
 });
 
 describe('install (#82 标准 2)', () => {
@@ -1076,6 +1257,26 @@ describe('command line', () => {
     assert.strictEqual(wrong.code, 1);
     assert.match(wrong.stderr, /不是这个仓库里的提交：not-a-commit/);
     assert.ok(existsSync(path));
+  });
+
+  // PowerShell passes an unquoted `79,81` as two arguments.
+  each([
+    [['--with', '79,81']],
+    [['--with', '79', '81']],
+    [['--with=79,81', '--allow-milestone']],
+    [['--allow-milestone', '--with', '79', '--with', '81']],
+  ])('reads the merged issues from %j (#115)', (args) => {
+    const parsed = parseArgs(['80', 'feat', 'x', ...args]);
+    assert.deepStrictEqual(parsed.positional, ['80', 'feat', 'x']);
+    assert.deepStrictEqual(parsed.others, ['79', '81']);
+  });
+
+  it('refuses --with without a number (#115)', () => {
+    for (const flag of ['--with', '--with=']) {
+      const result = cli(primary, 'start', '80', 'feat', 'x', flag);
+      assert.strictEqual(result.code, 1);
+      assert.match(result.stderr, /--with 后面要写 Issue 编号/);
+    }
   });
 
   each([[[]], [['start', '7']], [['unknown', '7']]])('exits 2 with usage for %j', (args) => {

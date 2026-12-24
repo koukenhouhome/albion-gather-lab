@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { issueOfBranch, listWorktrees } from './workspace.mjs';
+import { issueList, issueOfBranch, issuesOfBranch, listWorktrees } from './workspace.mjs';
 
 /**
  * Where a directory is, relative to this repository.
@@ -471,17 +471,22 @@ function isIgnored(file) {
  * A default way of working, not a rule that anything enforces.
  * @param {'primary' | 'worktree'} here where the session started
  * @param {string} branch
+ * @param {number[]} [issues] every issue of the branch, main issue first (#115)
  */
-export function describeRole(here, branch) {
+export function describeRole(here, branch, issues = []) {
   if (here === 'primary') {
     return `- 这是调度会话：讨论、/issue、/start、/done；实现默认交给各个 Issue 的专属会话（/start 建好工作树后交接）。这是默认做法，不强制：用户要求在这个会话里处理 Issue 时，每条命令先进入工作树目录，编辑用工作树里的绝对路径。当前目录是主目录，分支：${branch}。主目录永远停在 main，不在里面编辑、提交或切换分支。`;
   }
-  const rest = `只处理这个 Issue；要处理别的 Issue，请在主目录会话里用 /start。当前目录是它的工作树，分支：${branch}。命令直接在当前目录运行，不需要先 cd；/done 在主目录会话里调用。`;
+  const only =
+    issues.length > 1
+      ? `只处理这 ${issues.length} 个 Issue（共用一个工作树和一个 PR，命令里用主编号 ${issues[0]}）`
+      : '只处理这个 Issue';
+  const rest = `${only}；要处理别的 Issue，请在主目录会话里用 /start。当前目录是它的工作树，分支：${branch}。命令直接在当前目录运行，不需要先 cd；/done 在主目录会话里调用。`;
   const issue = issueOfBranch(branch);
   if (issue === undefined) {
     return `- 这是一个 Issue 的专属会话，${rest}分支名不符合“<类型>/<编号>-<英文名>”的约定，读不出 Issue 编号：先向用户确认是哪个 Issue。`;
   }
-  return `- 这是 Issue #${issue} 的专属会话，${rest}`;
+  return `- 这是 Issue ${issueList(issues.length > 1 ? issues : [issue])} 的专属会话，${rest}`;
 }
 
 /** How long the session-start hook waits for GitHub; the hook itself is given 15 seconds. */
@@ -582,7 +587,7 @@ export function describeWorkspace(cwd, { merged = mergedBranches } = {}) {
   const changes = git(cwd, ['status', '--porcelain']).stdout;
   const worktrees = git(cwd, ['worktree', 'list']).stdout;
   const lines = ['工作区状态（由 SessionStart 钩子在会话开始时读取，之后可能变化）：'];
-  lines.push(describeRole(here, branch));
+  lines.push(describeRole(here, branch, issuesOfBranch(cwd, branch)));
   if (here === 'primary') {
     if (branch !== 'main') {
       lines.push('- 警告：主目录不在 main 上。先告诉用户，不要自己切换分支。');
