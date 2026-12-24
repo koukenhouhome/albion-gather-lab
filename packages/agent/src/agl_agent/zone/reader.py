@@ -150,7 +150,9 @@ class ZoneReader:
 
     def _learn(self, frame: Frame, study: _Study) -> ZoneLook:
         self._study = None
-        tiers = {tier for _, line in study.lines if (tier := line.tier) is not None}
+        # Another picture of a known zone takes that zone's tier; it was checked before.
+        tiers = {zone.tier for zone in self._known if zone.name == study.text and zone.tier}
+        tiers = tiers or {tier for _, line in study.lines if (tier := line.tier) is not None}
         best = max(study.lines, key=lambda entry: entry[0])[1]
         tier = tiers.pop() if len(tiers) == 1 else None
         zone = KnownZone(study.text, tier, best.picture)

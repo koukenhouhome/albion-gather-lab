@@ -6,8 +6,8 @@ because the name does not stand on whole pixels, and over the whole field, becau
 depends on the number of players online.
 
 Measured on the recordings i46 to i106 (docs/trials/2026-12-25-zone-line.md): the right name scores
-0.85 or more in 99.6 % of the lines and 0.68 at least, another name 0.26 at most. Two names that differ in one rounded letter
-(o for u, c for e) would score up to 0.92 and be taken for each other.
+0.85 or more in 99.6 % of the lines and 0.68 at least, another name 0.26 at most. Two names that
+differ in one rounded letter (o for u, c for e) would score up to 0.92 and be taken for each other.
 """
 
 from __future__ import annotations

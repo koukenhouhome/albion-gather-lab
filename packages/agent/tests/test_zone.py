@@ -315,11 +315,11 @@ def test_a_known_name_misread_does_not_become_a_zone() -> None:
 
 def test_a_known_zone_can_get_another_picture() -> None:
     """The game writes a name larger or smaller to fit the space it has."""
-    looks = Looks(lambda _: HOPE, built_in_zones())
+    looks = Looks(lambda _: CROSS, built_in_zones())
     before = len(list(looks.known))
     learned = [looks.show(NEW, scene).learned for scene in range(1, LEARN_SCENES + 1)][-1]
     assert learned is not None
-    assert learned.name == HOPE
+    assert (learned.name, learned.tier) == (CROSS, 2)  # though the drawn line says III
     assert len(list(looks.known)) == before + 1
 
 
