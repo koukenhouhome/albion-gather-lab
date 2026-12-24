@@ -37,6 +37,9 @@ DEEP_RED = (20, 20, 110)  # login and character banners
 MENU_GREY = (45, 45, 45)  # Esc menu
 RAIL = (225, 225, 225)  # top edge of the gathering bar's rail
 GROUND = (60, 110, 170)  # sandy ground in daylight
+NAME_INK = (75, 100, 125)  # the letters on a name plate
+BAR_EDGE = (45, 45, 45)  # the dark line between the target plate and its health bar
+HEALTH_RED = (45, 70, 210)  # the health bar
 DIMMED_PLATE = (85, 102, 115)  # the name plate under the zone map's shade
 
 
@@ -53,6 +56,17 @@ def paint(image: Pixels, x: int, y: int, w: int, h: int, colour: tuple[int, int,
 
 def hud(image: Pixels) -> None:
     paint(image, 90, 20, 100, 20, BEIGE)
+
+
+def target_plate(image: Pixels, *, name_width: int = 40) -> None:
+    """The target frame's name plate, a name of `name_width` pixels on it, and the top of the
+    health bar below: its dark edge, then the bar."""
+    paint(image, 335, 18, 122, 26, BEIGE)
+    left = 395 - name_width // 2
+    for x in range(left, left + name_width, 4):  # strokes cover half of the name's width
+        paint(image, x, 25, 2, 12, NAME_INK)
+    paint(image, 335, 44, 122, 1, BAR_EDGE)
+    paint(image, 335, 45, 122, 12, HEALTH_RED)
 
 
 def classify(image: Pixels) -> tuple[str, ...]:
@@ -199,10 +213,35 @@ def test_a_zoomed_zone_map_over_the_target_plate_is_not_engaged() -> None:
     assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
 
 
-def test_a_target_frame_means_engaged() -> None:
+@pytest.mark.parametrize("name_width", [0, 28, 100], ids=["no-name", "short-name", "long-name"])
+def test_a_target_frame_means_engaged(name_width: int) -> None:
     image = in_game()
-    paint(image, 335, 20, 110, 20, BEIGE)
+    target_plate(image, name_width=name_width)
     assert classify(image) == (VISIBLE, IN_GAME, ENGAGED)
+
+
+def test_an_empty_health_bar_is_still_a_target_frame() -> None:
+    image = in_game()
+    target_plate(image)
+    paint(image, 335, 46, 122, 11, (150, 150, 150))
+    assert classify(image) == (VISIBLE, IN_GAME, ENGAGED)
+
+
+def test_ground_of_the_plates_colour_is_not_a_target_frame() -> None:
+    # Sunlit sand in Prospector's Hope, recordings/i106/s22-01 (#126).
+    image = in_game()
+    paint(image, 250, 0, 300, 120, BEIGE)
+    assert classify(image) == (VISIBLE, IN_GAME, OPERABLE)
+
+
+def test_a_rock_edge_across_sunlit_sand_is_not_a_target_frame() -> None:
+    # In s22-01 a rock's slanted edge crosses the sand; here it runs through the plate's lower edge
+    # and leaves most of the plate's rectangle in the sand's colour.
+    image = in_game()
+    paint(image, 250, 0, 300, 120, BEIGE)
+    corners = np.array([[250, 10], [470, 60], [250, 60]], dtype=np.int32)
+    image[..., :3] = cv2.fillPoly(np.ascontiguousarray(image[..., :3]), [corners], (60, 70, 110))
+    assert classify(image) == (VISIBLE, IN_GAME, OPERABLE)
 
 
 @pytest.mark.parametrize(
@@ -213,7 +252,7 @@ def test_a_target_frame_means_engaged() -> None:
 def test_a_target_frame_wins(extra: tuple[int, int, int, int, tuple[int, int, int]]) -> None:
     image = in_game()
     paint(image, *extra)
-    paint(image, 335, 20, 110, 20, BEIGE)
+    target_plate(image)
     assert classify(image) == (VISIBLE, IN_GAME, ENGAGED)
 
 

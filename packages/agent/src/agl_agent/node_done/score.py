@@ -14,9 +14,23 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
-from agl_agent.node_done.labels import Episode, Interval, IntervalKind, NodeDoneLabels, Outcome
+from agl_agent.node_done.labels import (
+    Episode,
+    Interval,
+    IntervalKind,
+    LabelError,
+    NodeDoneLabels,
+    Outcome,
+)
 from agl_agent.node_done.observe import Observed
-from agl_agent.node_done.tracker import NodeDone, NodeDoneParams, NodeDoneTracker, RoundEnded
+from agl_agent.node_done.tracker import (
+    NodeDone,
+    NodeDoneParams,
+    NodeDoneTracker,
+    Phase,
+    RoundEnded,
+)
+from agl_agent.state import GAME_LAYER, GATHERING
 from agl_agent.state_eval.report import wilson
 
 DEFAULT_TOLERANCE_S: Final = 3.0
@@ -66,7 +80,9 @@ def run_episode(
     params: NodeDoneParams,
     tolerance_s: float = DEFAULT_TOLERANCE_S,
 ) -> EpisodeResult:
-    """Feed the episode's frames (of its clip, in order) to a tracker started at its first."""
+    """Feed the episode's frames (of its clip, in order) to a tracker started at its first.
+
+    `LabelError` when the tracker gave up waiting before the gathering in the episode began."""
     inside = [
         o
         for o in frames
@@ -86,6 +102,13 @@ def run_episode(
         elif isinstance(event, NodeDone):
             done = event
             break
+
+    if tracker.phase is Phase.GAVE_UP and any(_gathering(o) for o in inside):
+        # Scoring it would say "quiet" or "missed" about a node the tracker never followed (#106).
+        raise LabelError(
+            f"episode {episode.episode}: gathering starts more than {params.start_timeout_s:g} s"
+            " after start_frame; start_frame must be the click on this node"
+        )
 
     delay: float | None = None
     false_kind: FalseKind | None = None
@@ -115,6 +138,10 @@ def run_episode(
         round_ends=round_ends,
         false_kind=false_kind,
     )
+
+
+def _gathering(observed: Observed) -> bool:
+    return any(r.layer == GAME_LAYER and r.state == GATHERING for r in observed.snapshot.path)
 
 
 def _false_kind(clip: str, done: NodeDone, intervals: Iterable[Interval]) -> FalseKind:
