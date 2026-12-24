@@ -63,9 +63,13 @@ _STROKE_ROWS: Final = slice(8, 18)
 _STROKE_INK: Final = 0.35
 """An upright stroke is two to three columns wide and adds up to about 0.55 across them."""
 _STROKE_PITCH: Final = 8
-"""The strokes of "III" are 6 px apart; the player count ends 9 px or more before the first."""
-_BLANK_INK: Final = 5.0
-"""More ink than this in the five columns left of the numeral means there is more of it, a "V"."""
+"""The strokes of "III" are 6 px apart; the player count ends 7 px or more before the first."""
+_NUMERAL_SEARCH: Final = 24
+"""How far left of the diamond the numeral's last stroke can be: like the name, the numeral may
+stand where it was before the player count got another digit."""
+_BLANK_INK: Final = 2.5
+"""More ink than this next to the strokes means that there is more to the numeral than they are:
+a "V", a stroke too faint to count, or strokes half hidden by the diamond."""
 
 
 def _load(path: Path) -> BgrImage:
@@ -130,14 +134,20 @@ class ZoneLine:
         or III. None for the others, which nobody has seen yet, and when it cannot be read."""
         solid = self.ink[_STROKE_ROWS].min(axis=0)
         strokes = np.convolve(solid, np.ones(3), "same") >= _STROKE_INK
-        count, right = 0, self.diamond - 1
-        while (found := _last(strokes, max(right - _STROKE_PITCH, 0), right)) is not None:
+        last = _last(strokes, max(self.diamond - _NUMERAL_SEARCH, 0), self.diamond)
+        count, left, found = 0, 0, last
+        while found is not None:
             left = found
             while left > 0 and strokes[left - 1]:
                 left -= 1
-            count, right = count + 1, left
-        before = self.ink[NAME_ROWS, max(right - 6, 0) : max(right - 1, 0)]
-        if not 1 <= count <= 3 or float(before.sum()) > _BLANK_INK:
+            count += 1
+            found = _last(strokes, max(left - _STROKE_PITCH, 0), left)
+        if last is None or count > 3:
+            return None
+        columns = self.ink[NAME_ROWS].sum(axis=0)
+        before = columns[max(left - 6, 0) : max(left - 1, 0)]
+        after = columns[last + 2 : self.diamond + _blot.shape[1] // 2]
+        if max(float(before.sum()), float(after.sum())) > _BLANK_INK:
             return None
         return count
 

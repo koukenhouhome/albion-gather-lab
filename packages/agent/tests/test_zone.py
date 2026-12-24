@@ -21,6 +21,7 @@ from agl_agent.zone import (
     in_allowed_zone,
     read_line,
 )
+from agl_agent.zone.line import diamond_pixels
 from agl_agent.zone.names import misread_of, plausible
 from agl_agent.zone.reader import CONFIRM_LIKENESS, CONFIRM_LOOKS, LEARN_SCENES
 from agl_agent.zone.testing import draw_line, draw_zone
@@ -85,6 +86,19 @@ def test_a_numeral_with_a_v_is_unknown_not_a_one() -> None:
     for start in (diamond - 17, diamond - 8):
         cv2.line(picture, (start, 7), (diamond - 12, 19), ink, 2)
     assert line_of(picture).tier is None
+
+
+def test_a_numeral_half_behind_the_diamond_is_unknown_not_shorter() -> None:
+    """The diamond moves before the numeral does (recordings i88/s19-03, frame 45)."""
+    picture = draw_line(HOPE)
+    diamond = line_of(picture).diamond
+    there, here = diamond_pixels(diamond), diamond_pixels(diamond - 11)
+    shape = picture[there]
+    picture[there] = picture[5, diamond + 33]  # paper
+    picture[here] = shape
+    line = line_of(picture)
+    assert line.diamond == diamond - 11
+    assert line.tier is None
 
 
 # --- known zones -------------------------------------------------------------------------------

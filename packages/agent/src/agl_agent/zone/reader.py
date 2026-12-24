@@ -36,7 +36,7 @@ VERSION: Final = "1"
 CONFIRM_LOOKS: Final = 3
 CONFIRM_LIKENESS: Final = 0.85
 KEEP_LIKENESS: Final = 0.6
-"""The right name went down to 0.71 in the recordings (letters of the scene behind it), another name
+"""The right name went down to 0.68 in the recordings (letters of the scene behind it), another name
 never got above 0.26."""
 LEARN_SCENES: Final = 4
 OTHER_SCENE: Final = 1.0

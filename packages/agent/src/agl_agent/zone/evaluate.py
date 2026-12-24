@@ -69,6 +69,7 @@ class SheetScore:
     found_wrongly: list[int] = field(default_factory=lambda: [])
     """Frames where the line was found though it is not there, or missed though it is."""
     tier_wrong: list[int] = field(default_factory=lambda: [])
+    """Frames whose numeral was read as another one; one that could not be read does not count."""
     lowest: float = 1.0
     """The lowest confidence of a right answer."""
     late: list[int] = field(default_factory=lambda: [])
@@ -141,9 +142,11 @@ def play(
     same = 0
     before: str | None = None
     for line, frame in zip(sheet.lines, as_frames(sheet), strict=True):
-        found = read_line(line.picture) is not None
-        if found != (line.zone is not None):
+        found = read_line(line.picture)
+        if (found is not None) != (line.zone is not None):
             score.found_wrongly.append(line.frame)
+        elif found is not None and found.tier not in (None, line.tier):
+            score.tier_wrong.append(line.frame)
         look = reader.look(frame)
         reading = look.reading
         if look.learned is not None:
@@ -161,8 +164,6 @@ def play(
         else:
             score.known += 1
             score.lowest = min(score.lowest, reading.confidence)
-            if reading.tier != line.tier:
-                score.tier_wrong.append(line.frame)
         score.shown += line.zone is not None
     return score
 
