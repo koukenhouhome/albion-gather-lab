@@ -293,3 +293,19 @@ files = 56
 size = 2627336
 sha256 = "f7ce1cbe3c64611b973a8f75d64af1f49c6eae6debe7239c7a88b6ade55d3eeb"
 file_list = "assets/datasets/target_names_v1.files.tsv"
+
+# Issue #92: the strip under the minimap, client rectangle (1628, 1038, 270, 25), of successive
+# frames of the lossless recordings i46, i60, i68, i88, i91 and i106, one sheet per segment; frames
+# of the login screen are left out. Used to choose the method and its thresholds, so it is not a
+# holdout set. The names were proposed by the zone reader and every strip was then checked by eye by
+# Claude; nobody has checked them a second time.
+[[assets]]
+id = "zone_lines_v1"
+kind = "dataset"
+description = "5044 strips of the line under the minimap in 99 sheets, with 3 different zones, their tier and the strips without a readable line in labels.csv, for choosing and checking the zone reader (#92)."
+purpose = "training"
+path = "datasets/zone_lines_v1"
+files = 100
+size = 29605081
+sha256 = "7b082ea525abde84fe1706e5043dbbe843e89e017b493844c055dc775e28d4fd"
+file_list = "assets/datasets/zone_lines_v1.files.tsv"
