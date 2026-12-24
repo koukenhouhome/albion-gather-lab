@@ -136,6 +136,7 @@ Remove-Item -Recurse -Force $lab
 def remember_map(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT INTO maps (name, first_seen_at, last_seen_at) VALUES (?, ?, ?)", ...)
 
+
 workbench.database.submit(remember_map)  # never waits; False when the job was dropped
 ```
 
