@@ -31,6 +31,7 @@ uv run python -m agl_workbench
 - agent 在工作台进程里作为托管任务运行（`AgentHost`，ADR 0013），和 Claude 共用急停、租约和审计：agent 持有租约时 Claude 的 `acquire_input` 被拒绝（`lease_held_by_other`）；agent 失去租约（急停、人类输入、过期、被收回）就结束，解除急停后不会自己恢复。启动和停止见下面“规则 agent”。
 - 要认没见过的地图时（见下面“当前地图”），启动时加上 `ocr` 依赖组：`uv run --group ocr python -m agl_workbench`；可以和 `detect` 一起用：`uv run --group detect --group ocr python -m agl_workbench`。不带时，见过的地图照样认得。
 - 要运行规则 agent 时，用 `detect` 依赖组启动：`uv run --group detect python -m agl_workbench`（节点检测模型要 Ultralytics 和 torch，ADR 0009）。不带这个组启动时其他功能照常，只是 agent 不能启动，控制台和状态页会说明原因。
+- 要读怪物的名称时，加上 `ocr` 依赖组：`uv run --group ocr python -m agl_workbench`，两个都要时写 `--group detect --group ocr`（Issue #127，ADR 0015）。不带这个组时照样收集，新遇到的怪停在候选，总览页“怪物档案”一行标红说明。
 - 游戏窗口出现后自动开始截屏，消失后自动停止。截屏期间游戏四周有黄框，Windows 10 上关不掉（ADR 0010）。
 
 ## 急停
@@ -86,6 +87,7 @@ uv run python -m agl_workbench
 | 急停解除     | 上一次是不是 Claude 经你同意解除的：是的话**标红**，写几秒前和同意原文（Issue #101）                                                                                                                                             | `input.last_consent_clear`                   |
 | 审计日志     | 能不能写。写不了时标红，并说明原因：这时不能给租约，也不能发送输入，修好日志后要重启工作台（Issue #50）                                                                                                                          | `input.audit_problem`（`null` 表示能写）     |
 | 数据库       | 能不能写、表结构版本、最近的备份；丢了写入、没有备份位置、打不开时标红。它出问题不影响其他功能（Issue #137，`docs/modules/database.md`）                                                                                         | `database`                                   |
+| 怪物档案     | 已确认和候选各几种，这次运行遇到几次；读不了名称、丢了读数、出过错时标红。它出问题不影响其他功能（Issue #127，`docs/modules/monster-archive.md`）                                                                                | `archive`                                    |
 | 当前地图     | 角色在哪张地图、等级、置信度、能不能自卫；不知道时写原因，见下面“当前地图”（Issue #92）                                                                                                                                          | `zone`                                       |
 
 帧编号：守卫收回时是它判断的那一帧，其他情况是收回那一刻的最新一帧。后面的“看这一帧”链接到帧详情页（Issue #78）。
@@ -512,7 +514,7 @@ uv run --group detect python -m agl_workbench.replay --from 2026-12-23 --run 202
 - 战斗读数的线程 `agl_workbench.combat`，基准头像的文件 `agl_workbench.avatars`（Issue #134）。
 - 当前地图的线程 `agl_workbench.zones`，登记过的地图的图片 `agl_workbench.zone_files`，`maps` 表的写入 `agl_workbench.db.maps`（Issue #92）。
 - 回放比较 `agl_workbench.replay`（Issue #90）。
-- 本机数据库 `agl_workbench.db`（Issue #137，`docs/modules/database.md`）。
+- 本机数据库 `agl_workbench.db`（Issue #137，`docs/modules/database.md`），怪物自动建档 `agl_workbench.archive`（Issue #127，`docs/modules/monster-archive.md`）。
 - stdio 代理 `agl_workbench.mcp_proxy`，经同意解除急停的命令 `agl_workbench.clear_stop`（Issue #101）。
 - 测试用的假对象在 `agl_workbench.testing`。
 
