@@ -373,6 +373,23 @@ uv run python -m agl_workbench.reconcile --from 2026-12-18 --to 2026-12-19
 - 两份日志都按本地日期分文件。午夜前后的一次调用可能把决策记录写在前一天、审计记录写在后一天，范围的边界落在那里时把相邻的一天也包括进来。
 - 能读 `schema_version` 为 3、4、5 的旧审计日志（Issue #44 决定第 4 条；5 只加了节点观测记录，Issue #87；6 只加了 `focus` 类记录，Issue #39）。
 
+### 回放：规则 agent 会不会做同样的决定
+
+把 Claude 的决策记录回放给规则 agent，比较两边的决定（Issue #90，v0.2 完成条件 4）：
+
+```powershell
+uv run --group detect python -m agl_workbench.replay --from 2026-12-23 --run 20261223-082120-3d84
+```
+
+- **输入决策**：用记录里的快照，加上检测器在引用帧上找到的节点，让状态机走一步。agent 也要点击，并且 Claude 的点击点落在 agent 所选节点的框里，才算一致。点击位置从审计日志按 `intent_id` 取，决策记录里没有。
+- **`node_done`**：把决策之前的片段逐帧喂给状态机。agent 也判采完，并且晚于 Claude 引用的第一帧（那时还在采），才算一致。
+- **不比较**：`wait`、`hand_back`、`give_up`，以及不是单次点击的输入。
+- **开环回放**：录下来的画面不会随 agent 的决定变化，所以每条记录单独判断，状态机的记忆（拉黑、绕行）从空开始。
+- **已知差异**：审核过的不一致写在 `agl_workbench.replay` 的 `KNOWN_DIFFERENCES` 里，照样报告（`differs (known)`），但不算失败；已经变成一致的要从清单里删掉，否则算失败。现在只有一条：#41 的第 1 次点击，Claude 想点最近的矿却点了 307 px 外的，agent 选了 214 px 外的。
+- **片段是 JPEG**：压缩让读条的颜色检测失真，状态树每一轮最多约 2 秒看不到 `gathering`，所以回放时把一轮结束后的等待（`round_grace_s`）从 1 秒放宽到 3 秒，其余参数和实际运行相同。
+- `--to`、`--data-root` 和对账命令相同；`--run` 只看一次运行。退出码：0 全部一致或是已知差异，1 有新的不一致、清单过期或画面缺失，2 不能运行（包括没有可比较的记录、没装 `detect` 组）。
+- `--save-sample <文件>` 把快照和节点观测存成不含图片的样本，`--sample <文件>` 直接用样本回放，不需要数据目录和检测器。CI 用 #41 的样本 `packages/workbench/tests/data/replay-v01-demo.jsonl`；状态树、模型或记录格式变了以后要重新生成，本机的 `test_replay_real.py` 会检查它和画面是否还对得上。
+
 ### 连接
 
 `.mcp.json` 把工作台注册成 stdio 服务器 `agl_workbench.mcp_proxy`（Issue #101，ADR 0011 第 2 条）：每个 Claude 会话开始时，Claude Code 自己用 `uv run` 启动这个代理，它总能连上，所以**工作台可以在会话开始之后再启动**，不用打开 `/mcp` 重新连接。
@@ -392,6 +409,7 @@ uv run python -m agl_workbench.reconcile --from 2026-12-18 --to 2026-12-19
 - 规则 agent 的托管任务 `agl_workbench.agent_task`，加载检测模型 `agl_workbench.detector`（Issue #89）。
 - 网页和 MCP 工具共用一个进程；录像组件 `agl_workbench.recorder`，画面存盘 `agl_workbench.evidence`。
 - 决策页和帧详情页（Issue #78）：读日志和对账 `agl_workbench.ledger`，存盘帧的索引 `agl_workbench.frames`，页面内容 `agl_workbench.browse`。
+- 回放比较 `agl_workbench.replay`（Issue #90）。
 - stdio 代理 `agl_workbench.mcp_proxy`，经同意解除急停的命令 `agl_workbench.clear_stop`（Issue #101）。
 - 测试用的假对象在 `agl_workbench.testing`。
 
