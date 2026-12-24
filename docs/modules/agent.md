@@ -63,3 +63,4 @@ Ultralytics（AGPL-3.0，精确固定版本，Dependabot 忽略）和 torch cu13
 - 参数（`GatherParams`）是根据 #88 录像的第一版猜测，在 #91 的演示里再调。
 - 已知局限（2026-12-24 实测，`docs/game/gathering.md`）：被角色名牌挡住的矿置信度低于 0.5，不会被选中，只剩这种矿时会提前交还；绕行点只按几何位置取，不看那里有什么，可能落在石头、动物尸体或怪身上。
 - 测试：`test_policy.py` 用假快照和假节点观测覆盖每个转移；`test_policy_real.py` 用 `s19-03` 验证卡住判定：点击后 3.2 秒判卡住，走动期间不误判；本机没有录像时跳过。
+- 回放（#90，v0.2 完成条件 4）：`agl_workbench.replay` 把 Claude 的决策记录喂给 `GatherMachine`，比较决定的种类和目标，见 `docs/WORKBENCH.md`“回放”。改了选矿或判采完的规则后，出现新的不一致时测试会失败。
