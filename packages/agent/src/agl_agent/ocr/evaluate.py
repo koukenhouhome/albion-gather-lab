@@ -24,6 +24,7 @@ import numpy as np
 from agl_agent.nodes.detector import BgrImage
 from agl_agent.ocr.name_plate import TARGET_NAME_RECT, prepare_name
 from agl_agent.ocr.recognizer import RecognizedText, TextRecognizer
+from agl_agent.ocr.spelling import edit_distance
 from agl_agent.state import ClientRect
 
 ORIGIN: Final = (330, 0)
@@ -86,16 +87,6 @@ def load_names(directory: Path) -> list[LabeledName]:
     if not names:
         raise NameDatasetError(f"{directory / LABELS_FILE} lists no pictures")
     return names
-
-
-def edit_distance(a: str, b: str) -> int:
-    """The fewest characters to insert, remove or replace to turn `a` into `b`."""
-    row = list(range(len(b) + 1))
-    for i, left in enumerate(a, 1):
-        previous, row = row, [i]
-        for j, right in enumerate(b, 1):
-            row.append(min(previous[j] + 1, row[-1] + 1, previous[j - 1] + (left != right)))
-    return row[-1]
 
 
 def _shifts() -> Iterator[tuple[int, int]]:
