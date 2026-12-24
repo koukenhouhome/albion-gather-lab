@@ -1,12 +1,13 @@
-"""The rule agent's state machine, motion and loop (Issue #89, criteria 4-9).
+"""The rule agent's state machine, motion and loop (Issue #89, criteria 4-9; Issue #113: which
+side to go round first, the step aside before handing back).
 
 Every transition of `GatherMachine` is driven here with hand-made snapshots, node observations and
 picture shifts (criterion 5). The machine runs on the snapshots' clock, so time is whatever the
 test says. The real recordings are in `test_policy_real.py` and `test_watchdog_real.py`.
 """
 
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pytest
@@ -19,6 +20,7 @@ from agl_agent.policy import (
     GatherAgent,
     GatherMachine,
     GatherParams,
+    GroundQuery,
     Look,
     Mode,
     Note,
@@ -29,6 +31,7 @@ from agl_agent.policy import (
     Sight,
     Step,
     WorldPoint,
+    likeness,
 )
 from agl_agent.policy.machine import clickable
 from agl_agent.state import (
@@ -118,6 +121,8 @@ class Driver:
     t: float = 0.0
     frame_id: int = 0
     machine: GatherMachine = field(init=False)
+    query: GroundQuery | None = None
+    """What the machine wanted judged at the last look."""
 
     def __post_init__(self) -> None:
         self.machine = GatherMachine(Timestamp(monotonic_ns=T0, session_ns=0), self.params)
@@ -130,6 +135,7 @@ class Driver:
         client: str | None = IN_GAME,
         shift: Shift | None = STILL,
         dt: float = 0.25,
+        ground: Mapping[tuple[int, int], float] | None = None,
     ) -> Step:
         self.t += dt
         self.frame_id += 1
@@ -144,7 +150,14 @@ class Driver:
             elements=(),
         )
         nodes = observations(self.frame_id, ns, boxes)
-        return self.machine.step(Sight(snapshot, nodes, new_frame=True, shift=shift))
+        sight = Sight(snapshot, nodes, new_frame=True, shift=shift)
+        self.query = self.machine.ground_query(sight)
+        if ground is not None and self.query is not None:
+            answers = {ClientPoint(x=x, y=y): value for (x, y), value in ground.items()}
+            sight = replace(
+                sight, ground={at: v for at, v in answers.items() if at in self.query.places}
+            )
+        return self.machine.step(sight)
 
     def run(
         self,
@@ -154,11 +167,12 @@ class Driver:
         game: str | None = OPERABLE,
         client: str | None = IN_GAME,
         shift: Shift | None = STILL,
+        ground: Mapping[tuple[int, int], float] | None = None,
     ) -> list[Step]:
         """See the same thing every 0.25 s for `seconds`; return the steps with decisions."""
         steps: list[Step] = []
         for _ in range(round(seconds / 0.25)):
-            step = self.see(boxes, game=game, client=client, shift=shift)
+            step = self.see(boxes, game=game, client=client, shift=shift, ground=ground)
             if step.decisions:
                 steps.append(step)
         return steps
@@ -204,13 +218,30 @@ def test_seek_clicks_the_nearest_clickable_live_node() -> None:
     assert d.machine.mode is Mode.APPROACH
 
 
-def test_no_node_in_view_is_confirmed_then_handed_back() -> None:
+DOWN, DOWN_LEFT, DOWN_RIGHT, LEFT, RIGHT = (
+    (960, 620),
+    (854, 576),
+    (1066, 576),
+    (810, 470),
+    (1110, 470),
+)
+"""Where a step aside may go: 150 px from the character at (960, 470), never up."""
+
+
+def test_no_node_in_view_is_confirmed_then_a_step_aside_then_handed_back() -> None:
     d = Driver()
     note(d.see(), DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)  # at 0.25 s
     assert d.run(2.75) == []  # up to 3.0 s: 2.75 s without a node
-    step = d.see()  # 3.25 s: 3 s and 13 frames
+    aside = click(d.see())  # 3.25 s: 3 s and 13 frames
+    assert aside.reason.startswith(f"{Rule.STEP_ASIDE}: no clickable live node for 3.0 s")
+    assert (aside.at.x, aside.at.y) == DOWN  # nothing known about the ground: the default way
+    assert "down unknown" in aside.reason
+    assert d.run(1.5, shift=Shift(0, -25)) == []  # walking
+    assert d.run(1.25) == []
+    step = d.see()  # looked again for 3 s
     assert step.finish
-    note(step, DecisionKind.HAND_BACK, Rule.NO_NODES_IN_VIEW)
+    last = note(step, DecisionKind.HAND_BACK, Rule.NO_NODES_IN_VIEW)
+    assert "after stepping aside" in last.reason
     assert d.machine.mode is Mode.FINISHED
     assert d.see([live(1200, 400)]) == Step()  # finished: nothing more
 
@@ -219,7 +250,52 @@ def test_the_confirmation_needs_frames_as_well_as_time() -> None:
     d = Driver(GatherParams(no_nodes_frames=20))
     note(d.see(), DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)
     assert d.run(3.75) == []  # 3.75 s but 16 frames
-    assert d.run(1.0)[-1].finish
+    assert click(d.run(1.0)[-1]).reason.startswith(Rule.STEP_ASIDE)
+
+
+def test_the_step_aside_goes_where_it_looks_most_like_ground() -> None:
+    d = Driver()
+    ground = {DOWN: 0.2, DOWN_LEFT: 0.1, DOWN_RIGHT: 0.7, LEFT: 0.6, RIGHT: 0.3}
+    steps = d.run(3.25, ground=ground)
+    aside = click(steps[-1])
+    assert (aside.at.x, aside.at.y) == DOWN_RIGHT
+    assert "down 0.20, down-left 0.10, down-right 0.70, left 0.60, right 0.30" in aside.reason
+    assert d.query is not None
+    assert {(at.x, at.y) for at in d.query.places} == set(ground)
+    d.see()
+    assert d.query is None  # one step aside: nothing more to judge
+
+
+def test_a_node_the_name_plate_hid_is_gathered_after_the_step_aside() -> None:
+    d = Driver()
+    click(d.run(3.25)[-1])
+    # Walking down, the node comes out above the name plate: hidden at (942, 339), then half
+    # hidden (0.41, below the threshold), then in full view.
+    assert d.run(0.5, shift=Shift(0, -25)) == []
+    assert d.run(0.5, [live(942, 264, 0.41)], shift=Shift(0, -25)) == []
+    found = click(d.see([live(942, 189, 0.9)], shift=Shift(0, -25)))
+    assert found.reason.startswith(Rule.CLICK_NEAREST_NODE)
+    note(d.see([live(942, 380)], game=GATHERING), DecisionKind.WAIT, Rule.WAIT_GATHERING)
+    d.run(2.0, [live(942, 380)], game=GATHERING)
+    steps = d.run(5.0, [(STUMP, 942, 394, 0.8)])
+    # Used up; then nothing in view again: one more step aside before this hand-back.
+    note(steps[0], DecisionKind.NODE_DONE, Rule.NODE_DONE)
+    note(steps[1], DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)
+    assert click(steps[2]).reason.startswith(Rule.STEP_ASIDE)
+    assert len(steps) == 3
+    (last,) = d.run(3.0)
+    note(last, DecisionKind.HAND_BACK, Rule.NO_NODES_IN_VIEW)
+
+
+def test_a_refused_step_aside_is_tried_again() -> None:
+    d = Driver()
+    assert click(d.run(3.25)[-1]).reason.startswith(Rule.STEP_ASIDE)
+    d.machine.click_failed()
+    steps = d.run(3.25)
+    note(steps[0], DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)
+    assert click(steps[1]).reason.startswith(Rule.STEP_ASIDE)
+    d.machine.click_sent()
+    assert d.run(3.0)[-1].finish
 
 
 def test_a_node_showing_up_while_confirming_is_clicked() -> None:
@@ -385,6 +461,147 @@ def test_a_target_within_reach_gets_longer_before_it_is_stuck() -> None:
     assert click(d.see([live(1060, 470)])).reason.startswith(Rule.DETOUR_LEFT)
 
 
+# The target straight right, at (1300, 470): the detour points are (1130, 320) and (1130, 620).
+UP_SIDE, LOW_SIDE = (1130, 320), (1130, 620)
+
+
+@pytest.mark.parametrize(
+    ("ground", "rule", "why"),
+    [
+        ({UP_SIDE: 0.2, LOW_SIDE: 0.5}, Rule.DETOUR_RIGHT, "looks more like ground"),
+        ({UP_SIDE: 0.5, LOW_SIDE: 0.2}, Rule.DETOUR_LEFT, "looks more like ground"),
+        ({UP_SIDE: 0.4, LOW_SIDE: 0.45}, Rule.DETOUR_LEFT, "look about the same"),
+        ({UP_SIDE: 0.2}, Rule.DETOUR_LEFT, "cannot be compared"),
+        ({LOW_SIDE: 0.5}, Rule.DETOUR_LEFT, "cannot be compared"),
+        ({}, Rule.DETOUR_LEFT, "cannot be compared"),
+    ],
+)
+def test_the_side_that_looks_like_ground_comes_first(
+    ground: dict[tuple[int, int], float], rule: Rule, why: str
+) -> None:
+    d = Driver()
+    boxes = [live(1300, 470)]
+    click(d.see(boxes))
+    detour = click(d.run(1.5, boxes, ground=ground)[0])
+    assert detour.reason.startswith(f"{rule}: stuck (")
+    assert why in detour.reason
+    left, right = (
+        f"{ground[side]:.2f}" if side in ground else "unknown" for side in (UP_SIDE, LOW_SIDE)
+    )
+    assert f"left {left}, right {right}" in detour.reason
+    # The other side is tried next, whatever it looks like, and after both the node is given up.
+    click(d.run(1.5, boxes)[0])
+    other = click(d.run(1.5, boxes)[0])
+    assert {(c.at.x, c.at.y) for c in (detour, other)} == {UP_SIDE, LOW_SIDE}
+    click(d.run(1.5, boxes)[0])
+    note(d.run(1.5, boxes)[0], DecisionKind.GIVE_UP, Rule.DETOUR_FAILED)
+
+
+def test_a_target_at_the_feet_has_no_way_round() -> None:
+    d = Driver()
+    click(d.see([live(960, 470)]))
+    (step,) = d.run(4.0, [live(960, 470)])
+    assert d.query is None
+    note(step, DecisionKind.GIVE_UP, Rule.DETOUR_FAILED)
+
+
+def test_the_places_are_asked_for_where_this_look_puts_them() -> None:
+    # The picture panned on the same look the character got stuck: the answer must be for the
+    # point the step clicks, not for the one a look earlier.
+    d = Driver(GatherParams(move_px=50))
+    click(d.see([live(1300, 470)]))
+    steps = d.run(1.5, [live(1300, 470)], shift=Shift(-10, 3), ground={})
+    asked = d.query
+    assert asked is not None
+    assert click(steps[0]).at in asked.places
+
+
+def test_the_ground_compared_with_is_behind_the_character() -> None:
+    d = Driver()
+    click(d.see([live(1300, 470)]))  # to the right: it came from the left
+    d.see([live(1300, 470)])
+    assert d.query is not None
+    behind = {(at.x, at.y) for at in d.query.ground}
+    assert behind == {(854, 606), (810, 500), (854, 394)}
+
+
+def go_round(d: Driver, target: Box, ground: Mapping[tuple[int, int], float]) -> Click:
+    """Stuck, round `ground`'s better side, then gathers `target`. The detour's click."""
+    click(d.see([target]))
+    detour = click(d.run(4.0, [target], ground=ground)[0])  # within reach: stuck after 4 s
+    click(d.run(1.5, [target])[0])
+    note(d.see([target], game=GATHERING), DecisionKind.WAIT, Rule.WAIT_GATHERING)
+    d.run(1.0, [target], game=GATHERING)
+    note(
+        d.run(1.0, [(STUMP, target[1], target[2], 0.8)])[0], DecisionKind.NODE_DONE, Rule.NODE_DONE
+    )
+    return detour
+
+
+def test_the_side_that_led_round_comes_first_next_time() -> None:
+    d = Driver()
+    detour = go_round(d, live(1050, 470), {(1005, 320): 0.1, (1005, 620): 0.6})
+    assert detour.reason.startswith(Rule.DETOUR_RIGHT)
+    # The same place again: the right side first, though the left looks better now.
+    click(d.see([live(1060, 480)]))
+    again = click(d.run(4.0, [live(1060, 480)], ground={(1025, 326): 0.9, (995, 624): 0.1})[0])
+    assert again.reason.startswith(f"{Rule.DETOUR_RIGHT}: stuck (")
+    assert "it led round here before" in again.reason
+    assert "left 0.90, right 0.10" in again.reason
+
+
+def test_the_second_side_is_remembered_for_where_it_was_stuck_first() -> None:
+    # The numbers of 2026-12-24 (docs/trials/2026-12-24-rule-agent-first-run.md): the left side
+    # moved the character by (-76, -71) before the right one led round the boulder.
+    d = Driver()
+    first, second = live(1147, 341), live(1223, 412)
+    click(d.see([first]))
+    assert click(d.run(1.5, [first])[0]).reason.startswith(Rule.DETOUR_LEFT)
+    d.see([second], shift=Shift(76, 71))
+    click(d.run(0.75, [second])[0])
+    right = click(d.run(1.5, [second])[0])
+    assert (right.at.x, right.at.y) == (1124, 587)  # as in the decision log
+    click(d.run(1.5, [second])[0])
+    note(d.see([second], game=GATHERING), DecisionKind.WAIT, Rule.WAIT_GATHERING)
+    note(d.run(3.5)[0], DecisionKind.NODE_DONE, Rule.NODE_DONE)
+    # Grown back, and stuck at the first place again.
+    d.see(shift=Shift(-76, -71))
+    click(d.see([first]))
+    again = click(d.run(1.5, [first])[0])
+    assert again.reason.startswith(f"{Rule.DETOUR_RIGHT}: stuck (")
+    assert "it led round here before" in again.reason
+
+
+def test_a_detour_that_led_nowhere_is_not_remembered() -> None:
+    d = Driver(GatherParams(blacklist_radius_px=5))
+    give_up_after_both_detours(d)
+    click(d.see([live(1300, 460)]))
+    detour = click(d.run(1.5, [live(1300, 460)])[0])
+    assert "cannot be compared" in detour.reason
+
+
+def test_the_side_is_only_remembered_near_where_it_was_stuck() -> None:
+    d = Driver()
+    go_round(d, live(1050, 470), {(1005, 320): 0.1, (1005, 620): 0.6})
+    d.see(shift=Shift(-180, 0))  # 180 px further on
+    click(d.see([live(1300, 470)]))
+    detour = click(d.run(1.5, [live(1300, 470)])[0])
+    assert detour.reason.startswith(Rule.DETOUR_LEFT)
+    assert "cannot be compared" in detour.reason
+
+
+def test_the_remembered_side_is_a_place_not_left_or_right() -> None:
+    # Round the lower side on the way right; then stuck at the same place on the way left, where
+    # the lower side is on the left.
+    d = Driver()
+    go_round(d, live(1050, 470), {(1005, 320): 0.1, (1005, 620): 0.6})
+    click(d.see([live(870, 470)]))
+    detour = click(d.run(4.0, [live(870, 470)])[0])
+    assert detour.at == ClientPoint(x=915, y=620)
+    assert detour.reason.startswith(Rule.DETOUR_LEFT)
+    assert "left side first: it led round here before" in detour.reason
+
+
 def give_up_after_both_detours(d: Driver, x: float = 1300, y: float = 470) -> Step:
     click(d.see([live(x, y)]))
     left = d.run(1.5, [live(x, y)])
@@ -538,6 +755,8 @@ def test_bad_params_are_refused() -> None:
         GatherParams(max_give_ups=0)
     with pytest.raises(ValueError, match="at least 1"):
         GatherParams(max_refused_clicks=0)
+    with pytest.raises(ValueError, match="margin"):
+        GatherParams(side_margin=-0.1)
 
 
 def test_the_click_area_leaves_out_the_hud_and_the_minimap() -> None:
@@ -607,6 +826,54 @@ def test_the_blacklist_blocks_near_places_until_they_expire() -> None:
         Blacklist(ttl_s=0, radius_px=1)
 
 
+def test_the_odometer_can_look_ahead_without_moving() -> None:
+    odometer = Odometer(ClientPoint(x=960, y=470))
+    odometer.add(Shift(-30, 10))
+    assert odometer.after(Shift(-10, 0)).position == WorldPoint(40, -10)
+    assert odometer.after(None).gaps == 1
+    assert odometer.position == WorldPoint(30, -10)
+    assert odometer.gaps == 0
+
+
+# --- the likeness to the ground (#113) ---------------------------------------------------------
+
+
+SAND, ROCK = (60, 180, 230), (90, 110, 190)
+"""BGR colours."""
+
+
+def ground_picture() -> np.ndarray:
+    """Sand on the left half, rock on the right half; a little noise."""
+    image = np.zeros((1080, 1920, 4), dtype=np.uint8)
+    image[:, :960, :3] = SAND
+    image[:, 960:, :3] = ROCK
+    noise = np.random.default_rng(3).integers(0, 6, size=(1080, 1920, 1), dtype=np.uint8)
+    image[:, :, :3] += noise
+    return image
+
+
+def test_the_same_ground_is_alike_and_a_rock_is_not() -> None:
+    sand, rock = ClientPoint(x=300, y=300), ClientPoint(x=1500, y=300)
+    ground = tuple(ClientPoint(x=x, y=200) for x in (100, 500, 800))
+    alike = likeness(ground_picture(), GroundQuery((sand, rock), ground))
+    assert alike[sand] > 0.9
+    assert alike[rock] < 0.1
+
+
+def test_one_bad_ground_place_does_not_count() -> None:
+    sand, rock = ClientPoint(x=300, y=300), ClientPoint(x=1500, y=300)
+    ground = (ClientPoint(x=100, y=200), ClientPoint(x=1200, y=200), ClientPoint(x=500, y=200))
+    alike = likeness(ground_picture(), GroundQuery((sand, rock), ground))
+    assert alike[sand] > alike[rock]
+
+
+def test_places_not_wholly_in_the_picture_are_left_out() -> None:
+    inside, edge = ClientPoint(x=40, y=40), ClientPoint(x=39, y=500)
+    picture = ground_picture()
+    assert list(likeness(picture, GroundQuery((inside, edge), (inside,)))) == [inside]
+    assert likeness(picture, GroundQuery((inside,), (edge,))) == {}
+
+
 # --- the loop ---------------------------------------------------------------------------------
 
 
@@ -668,9 +935,7 @@ def test_the_loop_takes_input_and_hands_back_when_nothing_is_in_view() -> None:
     io = FakeIO()
     agent = GatherAgent(FakeNodeDetector(), tick_s=0)
     agent.run(io)
-    assert io.calls[0] == "take_input"
-    assert io.calls[1] == "record:wait"
-    assert io.calls[-1] == "record:hand_back"
+    assert io.calls == ["take_input", "record:wait", "click", "record:hand_back"]
     assert io.notes[-1][1].startswith(Rule.NO_NODES_IN_VIEW)
     assert agent.machine is not None
     assert agent.machine.mode is Mode.FINISHED
