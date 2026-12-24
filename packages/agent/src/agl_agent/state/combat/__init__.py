@@ -1,5 +1,25 @@
-"""Reading the health bars and the portraits in the top left corner (Issues #134, #135)."""
+"""Is the player in a fight, how much health is left, and when did a hit land (Issues #134, #135).
 
-from agl_agent.state.combat.sight import HudSight, look_at_hud
+Part of the agent's public perception interface `agl_agent.state`. The state tree judges one whole
+frame at a time; this looks at the top left corner only, which is quick enough for 20 times a
+second, and remembers earlier looks. Records: `agl_contracts.combat`.
+"""
 
-__all__ = ["HudSight", "look_at_hud"]
+from agl_agent.state.combat.avatar import AvatarKeeper, BaselineChange, KeptBaseline
+from agl_agent.state.combat.sight import PORTRAIT_RECT, HudSight, look_at_hud
+from agl_agent.state.combat.tracker import CombatLook, CombatTracker, TrackerParams
+from agl_agent.state.combat.watcher import CombatWatcher, Watched
+
+__all__ = [
+    "PORTRAIT_RECT",
+    "AvatarKeeper",
+    "BaselineChange",
+    "CombatLook",
+    "CombatTracker",
+    "CombatWatcher",
+    "HudSight",
+    "KeptBaseline",
+    "TrackerParams",
+    "Watched",
+    "look_at_hud",
+]
