@@ -1,6 +1,6 @@
 """Evaluate the node-done tracker on a node_done dataset (Issue #88, criterion 3).
 
-    uv run --group detect python -m agl_agent.node_done [--dataset ID] [--device 0]
+    uv run --group detect python -m agl_agent.node_done --dataset ID [--device 0]
         [--data-root DIR] [--manifest assets/manifest.toml] [--config-dir DIR] [--no-cache]
         [--radius PX] [--confirm-s S] [--confirm-frames N]     # tune sets only
 
@@ -9,7 +9,7 @@ reads the labels (docs/datasets/node_done.md), runs the state tree and the detec
 frame (cached in <data root>/cache/node_done/), feeds each episode to a fresh tracker and prints
 one line per episode, then the summary.
 
-The default dataset is the holdout set `node_done_holdout_v1`. A holdout set is evaluated with
+No dataset is the default: a holdout set is evaluated once, not by accident. It is evaluated with
 the tracker's own defaults: the overrides are refused for it, so it cannot be used to tune them.
 
 Exit codes: 0 when the results meet criterion 3 (at least 20 nodes used up from 2 sessions,
@@ -52,7 +52,6 @@ from agl_contracts.assets import (
     verify_manifest,
 )
 
-DEFAULT_DATASET: Final = "node_done_holdout_v1"
 MODEL_ID: Final = "tin_ore_v2"
 CONFIG_DIR_ENV: Final = "YOLO_CONFIG_DIR"
 
@@ -69,8 +68,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dataset",
         metavar="ID",
-        default=DEFAULT_DATASET,
-        help=f"a node_done dataset of the manifest (default: {DEFAULT_DATASET})",
+        required=True,
+        help="a node_done dataset of the manifest (a holdout set only once)",
     )
     parser.add_argument("--device", default="0", help="Ultralytics device (default: 0, the GPU)")
     parser.add_argument("--data-root", type=Path, help=f"default: ${DATA_ROOT_ENV}")
@@ -175,7 +174,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except Exception as exc:  # Ultralytics, torch, a frame that cannot be read: cannot run
         return _error(f"cannot observe the frames: {type(exc).__name__}: {exc}")
 
-    results = run_all(labels, observed, params, DEFAULT_TOLERANCE_S)
+    try:
+        results = run_all(labels, observed, params, DEFAULT_TOLERANCE_S)
+    except LabelError as exc:
+        return _error(f"bad labels:\n{exc}")
     summary = summarise(results)
     purpose = "holdout test set" if holdout else "TUNE SET (not a holdout result)"
     print(f"dataset {dataset_id} ({purpose}); state tree version {GAME_TREE.version}")
