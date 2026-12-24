@@ -23,3 +23,19 @@ document.body.addEventListener('htmx:afterRequest', (event) => {
   }
   offline.hidden = stale.size === 0;
 });
+
+// Left and right step through frames (Issue #81): they follow the page's first previous / next link.
+document.addEventListener('keydown', (event) => {
+  const rel = { ArrowLeft: 'prev', ArrowRight: 'next' }[event.key];
+  if (rel === undefined || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+    return;
+  }
+  if (event.target.closest('input, select, textarea') !== null) {
+    return;
+  }
+  const link = document.querySelector(`a[rel="${rel}"]`);
+  if (link !== null) {
+    event.preventDefault();
+    link.click();
+  }
+});
