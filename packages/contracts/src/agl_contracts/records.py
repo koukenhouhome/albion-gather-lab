@@ -30,7 +30,8 @@ wrote it (`pid`, optional so older audit logs still read). No record type change
 incompatibly in 5 to 7, so each still reads every version since it was added.
 
 The HUD reading, the hit event and the avatar baseline (`agl_contracts.combat`, Issues #134 and
-#135) came later without a new version: they are new record types, and no older one changed."""
+#135) and the fight decision and the fight act (`agl_contracts.fight`, Issue #139) came later
+without a new version: they are new record types, and no older one changed."""
 
 type CompatibleVersion = Literal[3, 4, 5, 6, 7]
 """The versions a record type unchanged since version 3 reads."""
