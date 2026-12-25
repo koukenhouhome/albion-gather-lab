@@ -1,0 +1,264 @@
+"""What stands higher than the ground, from two frames with a walk between them (Issue #166).
+
+The camera follows the character, so a walk moves the camera, and things nearer to the camera move
+further in the picture (motion parallax). In ground pixels (`camera`) all flat ground moves by the
+walk; something standing `h` high moves by more, in the *same direction*. So for each pixel
+
+- the part of its motion along the walk, over the length of the walk, less 1, is its height as a
+  share of the camera's own height (`height`); 0 is the ground;
+- the part across the walk should be zero. Where it is not, the match is wrong or the thing moved
+  by itself (a mob, another player), and the pixel says nothing.
+
+A mob that walks exactly along the character's own way still looks high or low.
+
+Steps: shrink both frames three times, match them with dense optical flow (OpenCV DIS) both ways,
+drop the pixels where the two ways disagree, find the walk most pixels agree on, and measure the
+rest against it. Nothing here guesses: too short a walk, too few matches or too little ground is an
+`Unusable` with the reason.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Final
+
+import cv2
+import numpy as np
+from numpy.typing import NDArray
+
+from agl_agent.terrain.camera import CHARACTER, TILT_X, TILT_Y, nearness, to_ground
+
+FRAME_SIZE: Final = (1920, 1080)
+"""The client size the camera and the masked areas are calibrated for."""
+SHRINK: Final = 3
+WIDTH: Final = FRAME_SIZE[0] // SHRINK
+HEIGHT: Final = 960 // SHRINK
+"""Only the first 960 rows of a frame are used: below them is the skill bar."""
+
+NOT_TERRAIN: Final = (
+    (0, 0, 330, 130),
+    (1440, 0, 1920, 45),
+    (1500, 130, 1920, 260),
+    (0, 830, 290, 960),
+    (1500, 750, 1920, 960),
+    (880, 315, 1040, 560),
+)
+"""(x1, y1, x2, y2) in client pixels: the HUD above the skill bar, and the character with
+its name plate (last)."""
+
+MIN_WALK_PX: Final = 40.0
+"""Shorter walks tell too little: a thing 3 % as high as the camera moves 1.2 px more."""
+MAX_WALK_PX: Final = 260.0
+"""Longer walks leave too little in both pictures and change its look too much to match."""
+MAX_MISMATCH_PX: Final = 3.0
+"""How far the match forth and back may end from where it began, in client pixels."""
+MAX_ACROSS_PX: Final = 3.0
+"""How far a pixel may move across the walk, in client pixels, and still be terrain."""
+LOWEST: Final = -0.5
+"""What moves less than half as far as the ground is not a hole but something that stays with the
+character: its shadow or lamplight, a mount, a name plate (those would be near -1)."""
+GROUND_PX: Final = 2.0
+"""A pixel within this of the walk counts as ground when the walk is worked out."""
+MIN_KNOWN: Final = 0.25
+"""Of the pixels outside `NOT_TERRAIN`, how many must match for the pair to count."""
+MIN_GROUND: Final = 0.2
+"""Of the matched pixels, how many must agree on the walk."""
+MAX_WALK_ERROR_PX: Final = 45.0
+"""How far the walk found may be from the walk given: more is a false match, not a correction."""
+
+type Image = NDArray[np.uint8]
+type Floats = NDArray[np.float32]
+type Mask = NDArray[np.bool_]
+
+
+class Reason(StrEnum):
+    """Why two frames say nothing about the terrain."""
+
+    FRAME_SIZE = "the frame is not 1920x1080"
+    SHORT_WALK = "the character walked too little between the frames"
+    LONG_WALK = "the character walked too far between the frames"
+    FEW_MATCHES = "too few pixels could be matched between the frames"
+    LITTLE_GROUND = "too few pixels agree on where the ground went"
+    FIRST_FRAME = "the first frame: nothing to compare it with"
+    LOST = "the picture's shift is unknown, so the map was cleared"
+    WRONG_WALK = "the ground moved by something else than the walk given"
+
+
+@dataclass(frozen=True, slots=True)
+class Unusable:
+    """The pair says nothing; every place stays unknown."""
+
+    reason: Reason
+    detail: str = ""
+
+    def __str__(self) -> str:
+        return f"{self.reason}{f' ({self.detail})' if self.detail else ''}"
+
+
+@dataclass(frozen=True, slots=True)
+class View:
+    """What the terrain needs of a frame: its upper 960 rows, shrunk three times (640x320)."""
+
+    colours: Image
+    """BGR."""
+    grey: Image
+
+
+@dataclass(frozen=True, slots=True)
+class Relief:
+    """Heights at the later frame's pixels. Rows and columns are those of the shrunken frame:
+    pixel (row, column) covers client pixels from (3 * column, 3 * row)."""
+
+    height: Floats
+    """Height above the ground as a share of the camera's height; only where `known`."""
+    known: Mask
+    walk: tuple[float, float]
+    """The walk as the ground shows it, in world pixels: more exact than the one given."""
+    ground_share: float
+    """Of the matched pixels, how many moved like the ground."""
+
+    @property
+    def walked_px(self) -> float:
+        return math.hypot(*self.walk)
+
+
+def shrink(pixels: NDArray[np.uint8]) -> View | Unusable:
+    """The view of a whole client frame (BGRA or BGR pixels)."""
+    height, width = pixels.shape[:2]
+    if (width, height) != FRAME_SIZE:
+        return Unusable(Reason.FRAME_SIZE, f"{width}x{height}")
+    small = cv2.resize(pixels[: HEIGHT * SHRINK], (WIDTH, HEIGHT), interpolation=cv2.INTER_AREA)
+    colours = np.asarray(np.ascontiguousarray(small[:, :, :3]), dtype=np.uint8)
+    return View(colours, _grey(colours))
+
+
+def _grey(colours: Image) -> Image:
+    return np.asarray(cv2.cvtColor(colours, cv2.COLOR_BGR2GRAY), dtype=np.uint8)
+
+
+def _client_grid() -> NDArray[np.float64]:
+    rows, columns = np.mgrid[0:HEIGHT, 0:WIDTH].astype(np.float64)
+    return np.dstack([columns, rows]) * SHRINK + (SHRINK - 1) / 2
+
+
+def _terrain_mask() -> Mask:
+    mask = np.ones((HEIGHT, WIDTH), dtype=np.bool_)
+    for x1, y1, x2, y2 in NOT_TERRAIN:
+        mask[y1 // SHRINK : -(-y2 // SHRINK), x1 // SHRINK : -(-x2 // SHRINK)] = False
+    return mask
+
+
+CLIENT: Final = _client_grid()
+"""The client pixel at the middle of each pixel of a view, shape (320, 640, 2)."""
+GROUND: Final = to_ground(CLIENT).astype(np.float32)
+"""The same places as ground offsets from the character."""
+NEARNESS: Final = nearness(CLIENT).astype(np.float32)
+_COLUMNS: Final = np.tile(np.arange(WIDTH, dtype=np.float32), (HEIGHT, 1))
+_ROWS: Final = np.tile(np.arange(HEIGHT, dtype=np.float32)[:, None], (1, WIDTH))
+TERRAIN: Final = _terrain_mask()
+"""False where the HUD or the character is: those pixels are never terrain."""
+
+
+def measure(earlier: View, later: View, walk: tuple[float, float]) -> Relief | Unusable:
+    """The heights in the later frame, from the walk (world pixels) between the two.
+
+    The walk may be a tenth off, as the sum of the picture's shifts is; it says where to look, and
+    the ground itself then gives the exact one.
+    """
+    length = math.hypot(*walk)
+    if length < MIN_WALK_PX:
+        return Unusable(Reason.SHORT_WALK, f"{length:.0f} px")
+    if length > MAX_WALK_PX:
+        return Unusable(Reason.LONG_WALK, f"{length:.0f} px")
+
+    moved_x, moved_y, known = _match(earlier.grey, later.grey, walk)
+    if known.sum() < MIN_KNOWN * TERRAIN.sum():
+        return Unusable(Reason.FEW_MATCHES, f"{known.sum() / TERRAIN.sum():.0%}")
+
+    found, share = _walk_of_the_ground(
+        np.column_stack((moved_x[known], moved_y[known])), NEARNESS[known], walk
+    )
+    if share < MIN_GROUND:
+        return Unusable(Reason.LITTLE_GROUND, f"{share:.0%}")
+    if math.dist(found, walk) > MAX_WALK_ERROR_PX:
+        return Unusable(Reason.WRONG_WALK, f"{math.dist(found, walk):.0f} px apart")
+
+    length = math.hypot(*found)
+    if length < MIN_WALK_PX:
+        return Unusable(Reason.SHORT_WALK, f"{length:.0f} px")
+    along_x, along_y = found[0] / length, found[1] / length
+    along = moved_x * along_x + moved_y * along_y
+    across = (moved_y * along_x - moved_x * along_y) * NEARNESS
+    known &= np.abs(across) < MAX_ACROSS_PX
+    height = np.asarray(along / length - 1.0, dtype=np.float32)
+    known &= height > LOWEST
+    height[~known] = 0.0
+    return Relief(height, known, found, share)
+
+
+def _match(earlier: Image, later: Image, walk: tuple[float, float]) -> tuple[Floats, Floats, Mask]:
+    """How far each pixel of the later view has moved on the ground since the earlier one, x and
+    y in ground pixels and in the direction of the walk, and which pixels are sure."""
+    guess = _expected_flow(walk)
+    dis = cv2.DISOpticalFlow.create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    back = np.asarray(dis.calc(later, earlier, guess.copy()), dtype=np.float32)
+    forth = np.asarray(dis.calc(earlier, later, -guess), dtype=np.float32)
+    was_x, was_y = _COLUMNS + back[..., 0], _ROWS + back[..., 1]
+    returned = cv2.remap(
+        forth,
+        was_x,
+        was_y,
+        cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(1e4, 1e4, 0, 0),
+    )
+    off_x, off_y = back[..., 0] + returned[..., 0], back[..., 1] + returned[..., 1]
+    terrain_then = cv2.remap(TERRAIN.astype(np.uint8), was_x, was_y, cv2.INTER_NEAREST)
+    known = np.asarray(
+        (off_x * off_x + off_y * off_y < (MAX_MISMATCH_PX / SHRINK) ** 2)
+        & TERRAIN
+        & (terrain_then > 0),
+        dtype=np.bool_,
+    )
+    # `to_ground`, written out for whole pictures in single precision: a third of the time.
+    x = was_x * SHRINK + (SHRINK - 1) / 2 - CHARACTER[0]
+    y = was_y * SHRINK + (SHRINK - 1) / 2 - CHARACTER[1]
+    near = 1.0 + TILT_X * x + TILT_Y * y
+    moved_x = np.asarray(x / near - GROUND[..., 0], dtype=np.float32)
+    moved_y = np.asarray(y / near - GROUND[..., 1], dtype=np.float32)
+    return moved_x, moved_y, known
+
+
+def _expected_flow(walk: tuple[float, float]) -> Floats:
+    """The flow if everything were ground: where the search starts."""
+    flow = np.empty((HEIGHT, WIDTH, 2), dtype=np.float32)
+    flow[..., 0] = walk[0] * NEARNESS / SHRINK
+    flow[..., 1] = walk[1] * NEARNESS / SHRINK
+    return flow
+
+
+def _walk_of_the_ground(
+    moved: Floats, near: Floats, walk: tuple[float, float]
+) -> tuple[tuple[float, float], float]:
+    """The motion that most pixels share, near the walk given, and the share of pixels with it.
+
+    The most common motion, not the average one: a cliff may fill a third of the picture.
+    """
+    sample = slice(None, None, 11)
+    moved, near = moved[sample], near[sample, None]
+    reach, bin_px = MAX_WALK_ERROR_PX + 15.0, 3.0
+    edges = np.arange(-reach, reach + bin_px, bin_px)
+    votes, _, _ = np.histogram2d(moved[:, 0] - walk[0], moved[:, 1] - walk[1], bins=(edges, edges))
+    smooth = np.asarray(cv2.blur(votes, (3, 3)), dtype=np.float64)
+    i, j = np.unravel_index(int(smooth.argmax()), smooth.shape)
+    best = np.array([walk[0] + edges[i] + bin_px / 2, walk[1] + edges[j] + bin_px / 2])
+    agree = np.zeros(len(moved), dtype=np.bool_)
+    for _ in range(6):
+        off = (moved - best) * near
+        agree = np.asarray(np.hypot(off[:, 0], off[:, 1]) < GROUND_PX, dtype=np.bool_)
+        if agree.sum() < 10:
+            return (float(best[0]), float(best[1])), 0.0
+        best = moved[agree].mean(axis=0)
+    return (float(best[0]), float(best[1])), float(agree.mean())

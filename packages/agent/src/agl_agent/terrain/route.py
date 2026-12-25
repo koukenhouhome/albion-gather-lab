@@ -1,0 +1,232 @@
+"""The way round obstacles on a `Chart` (Issue #166).
+
+`plan_route` searches the cells with A* (eight directions) from the character to a goal and gives
+the few places to click one after the other. It only plans: nothing here sends input, and the rule
+agent does not use it yet.
+
+- Obstacles are widened by half the character's width, except right at the character, which
+  evidently stands somewhere it can stand.
+- Unknown cells cost `UNKNOWN_COST` times as much, so the way leads through them only where
+  there is no other or it is much longer; `Route.unknown_px` says how far it does.
+- The goal need not be free itself, as an ore is an obstacle too: the way ends at the nearest free
+  place within `REACH_PX` of it. If there is none, or no way leads there, the answer is `NoRoute`.
+- Each place to click is seen from the one before it, on the ground and clear of the HUD and the
+  character, as `agl_agent.policy.machine.clickable` has it.
+"""
+
+from __future__ import annotations
+
+import heapq
+import math
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Final
+
+import cv2
+import numpy as np
+from numpy.typing import NDArray
+
+from agl_agent.policy.machine import clickable
+from agl_agent.policy.motion import WorldPoint
+from agl_agent.terrain.camera import to_client
+from agl_agent.terrain.chart import CELL_PX, Chart, Ground
+from agl_agent.terrain.relief import Mask
+
+BODY_PX: Final = 30.0
+"""Half the character's width: how far its middle stays from an obstacle."""
+START_PX: Final = 45.0
+"""This near to the character, obstacles are not widened: it may be touching one."""
+REACH_PX: Final = 75.0
+"""Being this near to the goal is being there: half an ore, half the character, and some."""
+UNKNOWN_COST: Final = 3.0
+BESIDE_COST: Final = 1.6
+"""Cells right beside the widened obstacles cost this much more: a little room to spare, and
+straighter ways, which take fewer clicks."""
+MIN_LEG_PX: Final = 60.0
+"""A click nearer than this lands on the character itself."""
+
+_STEPS: Final[tuple[tuple[int, int, float], ...]] = tuple(
+    (r, c, math.hypot(r, c)) for r in (-1, 0, 1) for c in (-1, 0, 1) if (r, c) != (0, 0)
+)
+
+type Cell = tuple[int, int]
+"""(row, column) of a chart."""
+
+
+class Blocked(StrEnum):
+    """Why there is no way."""
+
+    OFF_THE_MAP = "the goal is outside the map"
+    GOAL_BLOCKED = "nothing free within reach of the goal"
+    CUT_OFF = "obstacles close off every way to the goal"
+
+
+@dataclass(frozen=True, slots=True)
+class NoRoute:
+    reason: Blocked
+
+
+@dataclass(frozen=True, slots=True)
+class Route:
+    """Where to click, in order. World pixels of the chart it was planned on."""
+
+    clicks: tuple[WorldPoint, ...]
+    """The last one is the free place nearest to the goal, or less than a click short of it. Empty
+    when the character is there already."""
+    length_px: float
+    unknown_px: float
+    """How much of the way leads over ground that nobody has measured; 0 is a way known free."""
+
+    @property
+    def sure(self) -> bool:
+        return self.unknown_px == 0.0
+
+
+def plan_route(chart: Chart, goal: WorldPoint) -> Route | NoRoute:
+    """The way from the character to within reach of `goal`."""
+    rows, columns, inside = chart.index(
+        np.array([[chart.character.x, chart.character.y], [goal.x, goal.y]])
+    )
+    if not inside.all():
+        return NoRoute(Blocked.OFF_THE_MAP)
+    start = (int(rows[0]), int(columns[0]))
+    aim = (int(rows[1]), int(columns[1]))
+
+    free = _free(chart, start)
+    near = _within(chart, aim, REACH_PX)
+    if not (near & free).any():
+        return NoRoute(Blocked.GOAL_BLOCKED)
+    # Everything that can be walked to at all: tells "no way" at once, without a search.
+    _, areas = cv2.connectedComponents(free.astype(np.uint8), connectivity=8)
+    linked = np.asarray(areas == areas[start], dtype=np.bool_)
+    if not (near & linked).any():
+        return NoRoute(Blocked.CUT_OFF)
+    return _route(chart, linked, start, _nearest(near & linked, aim))
+
+
+def _route(chart: Chart, linked: Mask, start: Cell, end: Cell) -> Route:
+    unknown = np.asarray(chart.cells == Ground.UNKNOWN, dtype=np.bool_)
+    unknown &= ~_within(chart, start, START_PX)
+    way = _search(_price(linked, unknown), start, end)
+    clicks, length, over_unknown = _straighten(chart, linked, unknown, way)
+    return Route(clicks, length, over_unknown)
+
+
+def _free(chart: Chart, start: Cell) -> Mask:
+    """Where the character's middle can be."""
+    obstacle = (chart.cells == Ground.OBSTACLE).astype(np.uint8)
+    reach = round(BODY_PX / CELL_PX)
+    size = 2 * reach + 1
+    wide = cv2.dilate(obstacle, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size)))
+    blocked = np.asarray(wide > 0, dtype=np.bool_)
+    here = _within(chart, start, START_PX)
+    blocked[here] = obstacle[here] > 0
+    blocked[_within(chart, start, 1.5 * CELL_PX)] = False
+    return ~blocked
+
+
+def _within(chart: Chart, middle: Cell, distance_px: float) -> Mask:
+    height, width = chart.cells.shape
+    rows = np.arange(height, dtype=np.float64)[:, None] - middle[0]
+    columns = np.arange(width, dtype=np.float64)[None, :] - middle[1]
+    return np.asarray(np.hypot(rows, columns) * CELL_PX <= distance_px, dtype=np.bool_)
+
+
+def _nearest(mask: Mask, to: Cell) -> Cell:
+    places = np.argwhere(mask)
+    best = places[np.hypot(places[:, 0] - to[0], places[:, 1] - to[1]).argmin()]
+    return int(best[0]), int(best[1])
+
+
+def _price(free: Mask, unknown: Mask) -> NDArray[np.float64]:
+    beside = cv2.dilate((~free).astype(np.uint8), np.ones((3, 3), dtype=np.uint8)) > 0
+    price = np.where(unknown, UNKNOWN_COST, 1.0) * np.where(beside, BESIDE_COST, 1.0)
+    return np.asarray(np.where(free, price, math.inf), dtype=np.float64)
+
+
+def _search(price: NDArray[np.float64], start: Cell, end: Cell) -> list[Cell]:
+    """The cheapest way over the cells; the two ends are known to be linked."""
+    # Plain lists with a border of walls: many times faster to read one by one than an array.
+    walled = np.pad(price, 1, constant_values=math.inf)
+    width = int(walled.shape[1])
+    prices: list[float] = walled.ravel().tolist()
+    steps = [(r * width + c, length) for r, c, length in _STEPS]
+    first, last = ((r + 1) * width + c + 1 for r, c in (start, end))
+    end_row, end_column = divmod(last, width)
+
+    costs: dict[int, float] = {first: 0.0}
+    came: dict[int, int] = {}
+    done: set[int] = set()
+    queue: list[tuple[float, int]] = [(0.0, first)]
+    while queue:
+        _, here = heapq.heappop(queue)
+        if here == last:
+            break
+        if here in done:
+            continue
+        done.add(here)
+        so_far = costs[here]
+        for step, length in steps:
+            there = here + step
+            cost = so_far + length * prices[there]
+            if cost < costs.get(there, math.inf):
+                costs[there] = cost
+                came[there] = here
+                row, column = divmod(there, width)
+                rows, columns = abs(row - end_row), abs(column - end_column)
+                left = max(rows, columns) + (math.sqrt(2) - 1) * min(rows, columns)
+                heapq.heappush(queue, (cost + left, there))
+    way = [last]
+    while way[-1] != first:
+        way.append(came[way[-1]])
+    return [(cell // width - 1, cell % width - 1) for cell in reversed(way)]
+
+
+def _straighten(
+    chart: Chart, free: Mask, unknown: Mask, way: list[Cell]
+) -> tuple[tuple[WorldPoint, ...], float, float]:
+    """The fewest places that keep to free ground, each clickable from the one before; with the
+    length of that way and how much of it is unknown, in world pixels."""
+    at, last = 0, len(way) - 1
+    here = chart.character
+    clicks: list[WorldPoint] = []
+    length = over_unknown = 0.0
+    while at < last and here.distance(chart.centre(*way[last])) >= MIN_LEG_PX:
+        options = [i for i in range(at + 1, last + 1) if _can_click(here, chart.centre(*way[i]))]
+        if not options:
+            break
+        # The furthest one in a straight line, else the nearest: at least a leg along the way.
+        to = next((i for i in reversed(options) if _open(free, unknown, way, at, i)), options[0])
+        place = chart.centre(*way[to])
+        line = _line(way[at], way[to])
+        leg = here.distance(place)
+        length += leg
+        over_unknown += leg * sum(bool(unknown[c]) for c in line) / len(line)
+        clicks.append(place)
+        here, at = place, to
+    return tuple(clicks), length, over_unknown
+
+
+def _open(free: Mask, unknown: Mask, way: list[Cell], start: int, end: int) -> bool:
+    """Whether the straight line between two places of the way is free, and leads over no more
+    unknown ground than the way itself does."""
+    line = _line(way[start], way[end])
+    if not all(free[cell] for cell in line):
+        return False
+    return sum(unknown[c] for c in line) <= sum(unknown[c] for c in way[start : end + 1])
+
+
+def _can_click(here: WorldPoint, place: WorldPoint) -> bool:
+    """Whether `place` shows on clickable ground when the character stands `here`."""
+    if here.distance(place) < MIN_LEG_PX:
+        return False
+    x, y = to_client(np.array([place.x - here.x, place.y - here.y]))
+    return bool(np.isfinite(x) and np.isfinite(y)) and clickable(float(x), float(y))
+
+
+def _line(a: Cell, b: Cell) -> list[Cell]:
+    """Every cell a straight line between two cells passes, both included."""
+    count = 2 * max(abs(a[0] - b[0]), abs(a[1] - b[1]), 1) + 1
+    rows = np.rint(np.linspace(a[0], b[0], count)).astype(int).tolist()
+    columns = np.rint(np.linspace(a[1], b[1], count)).astype(int).tolist()
+    return list(dict.fromkeys(zip(rows, columns, strict=True)))
