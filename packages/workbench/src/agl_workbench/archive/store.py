@@ -479,7 +479,7 @@ def _misread(
             monster.merged_into is None
             and monster.name is not None
             and monster.tier == facts.tier
-            and _near(facts.name.text, monster.name)
+            and near(facts.name.text, monster.name)
         ):
             same = _looks_alike(conn, monster.monster_id, facts, portrait)
             if same:
@@ -508,7 +508,7 @@ def _merge_doubles(
         if name_image is not None and other.name_image == name_image:
             same = _has_maxima(conn, other.monster_id, facts)
         else:
-            same = _near(_last_reading(conn, other.monster_id), kept.name) and _looks_alike(
+            same = near(_last_reading(conn, other.monster_id), kept.name) and _looks_alike(
                 conn, other.monster_id, facts, portrait
             )
         if same:
@@ -527,7 +527,7 @@ def _last_reading(conn: sqlite3.Connection, monster_id: int) -> str:
     return "" if row is None else str(row[0])
 
 
-def _near(read: str, name: str) -> bool:
+def near(read: str, name: str) -> bool:
     """Whether `read` can be a misreading of `name`: at most `MISREAD` characters are different and
     at least one is right."""
     return bool(set(read) & set(name)) and edit_distance(read, name) <= MISREAD

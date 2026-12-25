@@ -1,0 +1,124 @@
+{% extends "knowledge_base.html" %} {% from "knowledge_macros.html" import checks, hint_list,
+monster_link, picture, proof_link, status %} {% block title %}{{ monster.title if monster else
+"怪物档案" }} · 工作台{% endblock %} {% block knowledge %}
+<p><a href="/knowledge/monsters">← 全部怪物</a></p>
+<h1>#{{ monster.monster_id }} {{ monster.title }} {{ status(monster) }}</h1>
+<div class="compare">
+  {{ picture(monster.portrait, "portrait", "头像") }} {{ picture(monster.name_image, "name-picture",
+  "画面上的名称") }}
+  <span>识别结果：<strong>{{ monster.name or "没读准" }}</strong></span>
+</div>
+{% if monster.status == "merged" %}
+<p>
+  后来发现和 {{ monster_link(archive.find(monster.merged_into)) }}
+  是同一种。这条记录留着备查，不再更新。
+</p>
+{% endif %} {% if monster.status == "candidate" %} {{ checks(monster) }} {% endif %} {% set hints =
+archive.hints_on(monster.monster_id) %} {% if hints %}
+<section>
+  <h2>可能有问题的</h2>
+  {{ hint_list(hints) }}
+</section>
+{% endif %} {% set merged = archive.merged_from(monster.monster_id) %} {% if merged %}
+<section>
+  <h2>合并到这里的</h2>
+  <ul>
+    {% for other in merged %}
+    <li>{{ monster_link(other) }}，{{ other.encounters | length }} 次遭遇记在它那里，不算在下面</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section>
+  <h2>版本（{{ monster.versions | length }}）</h2>
+  <p class="note">上限或头像变了就加一版。</p>
+  <table class="decisions">
+    <thead>
+      <tr>
+        <th>头像</th>
+        <th>HP / MP 上限</th>
+        <th>第一次见到</th>
+        <th>最后见到</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for version in monster.versions %}
+      <tr>
+        <td>{{ picture(version.portrait, "portrait", "这一版的头像") }}</td>
+        <td class="num">{{ version.max_hp }} / {{ version.max_mp }}</td>
+        <td class="num when">{{ version.first_seen.strftime("%Y-%m-%d %H:%M:%S") }}</td>
+        <td class="num when">{{ version.last_seen.strftime("%Y-%m-%d %H:%M:%S") }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>遭遇（{{ monster.encounters | length }}）</h2>
+  <p class="note">
+    最新的在上面。旁边有几只怪同时打你时，掉的血和“它先动手”会全部算到当前目标头上，只有一两次时不能当成结论。
+  </p>
+  <table class="decisions">
+    <thead>
+      <tr>
+        <th>开始</th>
+        <th>时长</th>
+        <th>地图</th>
+        <th>结果</th>
+        <th>谁先动手</th>
+        <th>我们掉血</th>
+        <th>打中它</th>
+        <th>画面</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for encounter, proof in encounters %}
+      <tr>
+        <td class="num when">{{ encounter.started.strftime("%Y-%m-%d %H:%M:%S") }}</td>
+        <td class="num">{{ encounter.seconds | duration }}</td>
+        <td>{{ encounter.map_name or "不知道" }}</td>
+        <td>{{ encounter.outcome_text }}</td>
+        <td>{{ encounter.blow_text }}</td>
+        <td class="num">{{ "-" if encounter.damage_taken is none else encounter.damage_taken }}</td>
+        <td class="num">
+          {{ "-" if encounter.attacks_made is none else encounter.attacks_made ~ " 次" }}
+        </td>
+        <td>{{ proof_link(proof) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>名称读到过的写法</h2>
+  <p class="note">原始读数，每秒最多存 2 条。置信度只备查，不当门槛。</p>
+  <table class="decisions">
+    <thead>
+      <tr>
+        <th>写法</th>
+        <th>次数</th>
+        <th>置信度</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for reading in readings %}
+      <tr>
+        <td>
+          {% if reading.text is none %}（还没读，或者没带文字识别）{% elif reading.text %}{{
+          reading.text }}{% else %}（空的）{% endif %}
+        </td>
+        <td class="num">{{ reading.count }}</td>
+        <td class="num">
+          {% if reading.lowest is none %}-{% else %}{{ "%.2f" | format(reading.lowest) }}{% if
+          reading.highest != reading.lowest %}–{{ "%.2f" | format(reading.highest) }}{% endif %}{%
+          endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}
