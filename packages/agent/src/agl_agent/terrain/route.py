@@ -148,7 +148,7 @@ def _search(price: NDArray[np.float64], start: Cell, end: Cell) -> list[Cell]:
     """The cheapest way over the cells; the two ends are known to be linked."""
     # Plain lists with a border of walls: many times faster to read one by one than an array.
     walled = np.pad(price, 1, constant_values=math.inf)
-    width = walled.shape[1]
+    width = int(walled.shape[1])
     prices: list[float] = walled.ravel().tolist()
     steps = [(r * width + c, length) for r, c, length in _STEPS]
     first, last = ((r + 1) * width + c + 1 for r, c in (start, end))

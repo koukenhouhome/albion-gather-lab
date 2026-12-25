@@ -1,0 +1,56 @@
+"""The way round obstacles that really stopped the character (Issue #166, criteria 7 and 8).
+
+The frames up to each picture are replayed, then a route is planned to where the character wanted
+to go. In the first four it was stuck and got round on the right (the first two and `s19-03` are
+one boulder; test_ground_real.py and test_policy_real.py have their story). In the last the goal
+was put on a big boulder on purpose: the trial script walked straight through it. Skipped where
+the pictures are not in `AGL_DATA_ROOT` (CI). The scores on labelled frames take minutes to read:
+`uv run python -m agl_agent.terrain`.
+"""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from agl_agent.terrain import Blocked, NoRoute, Route, plan_route
+from agl_agent.terrain.camera import CHARACTER
+from agl_agent.terrain.evaluate import frames_for, replay
+
+RUN = "frames/20261224-082518-9ad6"
+STUCK = (
+    (f"{RUN}/f31016.png", (1147, 341), 12),
+    (f"{RUN}/f31270.png", (1222, 411), 14),
+    ("recordings/i88/s19-03/s19-03-00061.png", (1152, 335), 60),
+    ("recordings/i46/s4-02/20261220-000500-171-s4-02-0066.png", (652, 648), 45),
+)
+"""(picture, the target's client position, frames to replay before it)."""
+BOULDER = "recordings/i60/s14-04/20261221-232938-876-s14-04-0170.png"
+
+
+def _picture(path: str) -> Path:
+    root = os.environ.get("AGL_DATA_ROOT")
+    if not root or not (Path(root) / path).is_file():
+        pytest.skip(f"{path} is not in AGL_DATA_ROOT")
+    return Path(root) / path
+
+
+@pytest.mark.parametrize(("path", "goal", "history"), STUCK)
+def test_the_route_takes_the_side_that_really_led_round(
+    path: str, goal: tuple[int, int], history: int
+) -> None:
+    chart = replay(frames_for(_picture(path), history=history)).chart()
+    route = plan_route(chart, chart.to_world(goal))
+    assert isinstance(route, Route)
+    assert 2 <= len(route.clicks) <= 7
+    ahead = goal[0] - CHARACTER[0], goal[1] - CHARACTER[1]
+    offs = [
+        ahead[0] * (y - CHARACTER[1]) - ahead[1] * (x - CHARACTER[0])
+        for x, y in map(chart.to_client, route.clicks)
+    ]
+    assert max(offs, key=abs) > 0, "the widest point of the way is on its right"
+
+
+def test_no_way_leads_onto_the_boulder() -> None:
+    chart = replay(frames_for(_picture(BOULDER))).chart()
+    assert plan_route(chart, chart.to_world((960, 860))) == NoRoute(Blocked.GOAL_BLOCKED)
