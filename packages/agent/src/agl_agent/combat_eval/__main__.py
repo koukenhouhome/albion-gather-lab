@@ -184,34 +184,38 @@ def _evaluate(directory: Path, labels: CombatLabels) -> tuple[Score, Score]:
     return score(labels, replayed, changed=False), score(labels, replayed, changed=True)
 
 
-def _report(first: Score, changed: Score) -> list[str]:
-    print(f"judged by {DETECTOR} version {VERSION}; an unknown is never right")
-    print(RATE_NOTE)
-    print()
-    print(format_score("FIRST AVATAR (counts towards the criteria)", first))
-    print()
-    print(format_score("OTHER AVATARS (reported only)", changed))
-    print()
+def _report(first: Score, changed: Score) -> tuple[str, list[str]]:
+    """The report, and what falls short."""
     short = first.shortfalls(Criteria())
-    print(f"FALLS SHORT  {'; '.join(short)}" if short else "OK  criteria 2 and 3 of #142 are met")
-    return short
+    parts = [
+        f"judged by {DETECTOR} version {VERSION}; an unknown is never right\n{RATE_NOTE}",
+        format_score("FIRST AVATAR (counts towards the criteria)", first),
+        format_score("OTHER AVATARS (reported only)", changed),
+        f"FALLS SHORT  {'; '.join(short)}" if short else "OK  criteria 2 and 3 of #142 are met",
+    ]
+    return "\n\n".join(parts), short
 
 
 def _rehearse(args: argparse.Namespace, data_root: Path) -> int:
     directory: Path = args.directory
-    manifest = load_manifest(args.manifest)
-    for asset in manifest.assets:
-        if (
-            isinstance(asset, DatasetAsset)
-            and asset.purpose is DatasetPurpose.HOLDOUT_TEST
-            and directory.resolve() == (data_root / asset.path).resolve()
-        ):
-            raise RefusedError(f"{asset.id} is a holdout set: it is evaluated once, with `run`")
+    # A holdout set is labelled before it is registered, so "not registered as one" is not enough.
+    training = {
+        (data_root / asset.path).resolve()
+        for asset in load_manifest(args.manifest).assets
+        if isinstance(asset, DatasetAsset) and asset.purpose is DatasetPurpose.TRAINING
+    }
+    resolved = directory.resolve()
+    if resolved.is_relative_to((data_root / "datasets").resolve()) and resolved not in training:
+        raise RefusedError(
+            f"{directory} is not registered as a training set, so it may be a holdout set, which is"
+            " evaluated once, with `run`"
+        )
     labels = load_labels(directory)
     print("REHEARSAL: this only shows that the tools work. It is not an independent result.")
     enough = _coverage(labels)
     print()
-    short = _report(*_evaluate(directory, labels))
+    report, short = _report(*_evaluate(directory, labels))
+    print(report)
     return EXIT_FALLS_SHORT if short or not enough else EXIT_OK
 
 
@@ -252,12 +256,14 @@ def _run(args: argparse.Namespace, data_root: Path) -> int:
         "at": started,
     }
     append(ledger, entry | ({"again": again} if before else {}))
-    print()
-    print(f"{dataset} (sha256 {asset.sha256}), run {number}, {started}, commit {commit}")
+    head = f"{dataset} (sha256 {asset.sha256}), run {number}, {started}, commit {commit}"
     if before:
-        print(f"NOT THE FIRST RUN, so not an independent result. Reason given: {again}")
+        head += f"\nNOT THE FIRST RUN, so not an independent result. Reason given: {again}"
     first, changed = _evaluate(directory, labels)
-    short = _report(first, changed)
+    report, short = _report(first, changed)
+    # Saved before it is printed: the set is not judged again for the sake of its report.
+    saved = ledger.with_name(f"{dataset}-run{number}.txt")
+    saved.write_text(f"{head}\n{report}\n", encoding="utf-8", newline="\n")
     append(
         ledger,
         {
@@ -266,15 +272,20 @@ def _run(args: argparse.Namespace, data_root: Path) -> int:
             "at": now(),
             "met": not short,
             "shortfalls": short,
+            "report": saved.name,
             "first_avatar": first.summary(),
             "other_avatars": changed.summary(),
         },
     )
-    print(f"recorded in {ledger}")
+    print(f"\n{head}\n{report}\nrecorded in {ledger}, the report in {saved}")
     return EXIT_FALLS_SHORT if short else EXIT_OK
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # a Chinese path or reason must not end a run
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8")
     args = _parser().parse_args(argv)
     try:
         data_root = _data_root(args)

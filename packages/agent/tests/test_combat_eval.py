@@ -281,6 +281,15 @@ def test_clips_must_be_in_the_order_they_were_recorded(dataset: Path) -> None:
         load_clips(dataset)
 
 
+def test_a_missing_picture_and_a_hit_on_the_first_frame_are_problems(dataset: Path) -> None:
+    write(dataset / "hits.csv", HIT_COLUMNS, [("c1", "100", "9", "8", "")])
+    with pytest.raises(LabelError, match="start the clip earlier"):
+        load_labels(dataset)
+    (dataset / "c2" / "f003.png").unlink()
+    with pytest.raises(LabelError, match=r"c2/f003\.png is listed"):
+        load_labels(dataset)
+
+
 def test_coverage_counts_the_first_avatar_apart(dataset: Path) -> None:
     counted = {what: count for what, count, _ in coverage(load_labels(dataset))}
     assert counted["sessions"] == 2
@@ -304,7 +313,10 @@ def test_sheets_never_go_into_the_dataset(dataset: Path, tmp_path: Path) -> None
     with pytest.raises(LabelError, match="inside the dataset"):
         draw_sheets(dataset, clip, clip.frames, dataset / "sheets")
     written = draw_sheets(dataset, clip, clip.frames[:7], tmp_path / "out", columns=2, rows=2)
-    assert [path.name for path in written] == ["c1-001.png", "c1-002.png"]
+    assert [path.name for path in written] == [
+        "c1-0000100-0000130-4.png",
+        "c1-0000140-0000160-3.png",
+    ]
 
 
 # --- scoring -------------------------------------------------------------------------------------
@@ -441,15 +453,17 @@ def test_a_holdout_set_is_evaluated_once(
     first, last = entries(ledger_path(root, "combat"))
     assert (first["event"], first["run"], first["commit"]) == ("started", 1, "c0ffee")
     assert (last["event"], last["met"]) == ("finished", False)
+    saved = ledger_path(root, "combat").with_name(str(last["report"]))
+    assert "hits found 2 of 2" in saved.read_text(encoding="utf-8")
 
     assert run(root, path, "run", "combat") == cli.EXIT_UNUSABLE
     assert "evaluated once" in capsys.readouterr().err
     assert len(entries(ledger_path(root, "combat"))) == 2
 
-    assert run(root, path, "run", "combat", "--again", "a crash") == cli.EXIT_FALLS_SHORT
+    assert run(root, path, "run", "combat", "--again", "崩溃") == cli.EXIT_FALLS_SHORT
     assert "NOT THE FIRST RUN" in capsys.readouterr().out
     again = entries(ledger_path(root, "combat"))[2]
-    assert (again["run"], again["again"]) == (2, "a crash")
+    assert (again["run"], again["again"]) == (2, "崩溃")
 
 
 @pytest.mark.usefixtures("large_enough")
@@ -479,6 +493,10 @@ def test_only_holdout_sets_are_run_and_only_others_rehearsed(
     path = manifest(tmp_path, root, "holdout_test")
     assert run(root, path, "rehearse", directory) == cli.EXIT_UNUSABLE
     assert "evaluated once" in capsys.readouterr().err
+    path.write_text("schema_version = 1\nassets = []\n", encoding="utf-8")  # not registered yet
+    assert run(root, path, "rehearse", directory) == cli.EXIT_UNUSABLE
+    assert "evaluated once" in capsys.readouterr().err
+    path = manifest(tmp_path, root, "holdout_test")
     assert run(root, path, "run", "other") == cli.EXIT_UNUSABLE
     assert not ledger_path(root, "combat").exists()
 

@@ -72,6 +72,7 @@
 - 一行是一次“玩家血量变小”：`frame` 是第一次显示较小数字的那一帧，`hp_before`、`hp_after` 是前后的数字。
 - 以数字为准，不看头像有没有变红。两帧之间连挨两下时只看得到一次变化，写一行。
 - 换装备让血量上限变化时不算。
+- 片段的第一帧不能是挨打：前面没有画面可比。切片段时从挨打之前几秒开始。
 
 ### figures.csv：数字
 
@@ -104,7 +105,7 @@ uv run python -m agl_agent.combat_eval run combat_holdout_v1
 - 只接受资产清单里用途为 `holdout_test` 的数据集，并先核对全部文件的哈希。
 - 工作树里有没提交的改动就拒绝：记录里的提交号必须能说明考的是哪一版代码和标注。
 - 标注不够（例如挨打不到 30 次）时不评测，机会留着，补录以后再来。
-- 开始判断之前，先在 `AGL_DATA_ROOT\trials\combat_eval\combat_holdout_v1.jsonl` 写一行：时间、提交号、数据集哈希、检测程序版本；结束时再写一行结果。中途崩溃也留有记录。
+- 开始判断之前，先在 `AGL_DATA_ROOT\trials\combat_eval\combat_holdout_v1.jsonl` 写一行：时间、提交号、数据集哈希、检测程序版本；结束时再写一行结果。中途崩溃也留有记录。完整报告存在同一个目录的 `combat_holdout_v1-run1.txt`。
 - 已有记录就拒绝再跑。确实要重跑时用 `--again "原因"`，报告会写明“不是第一次，不算独立结果”。
 - 没有达标时：另开 Issue 修，再录新的测试集，不改这次的标注重新评分（#142 的决定）。
 
@@ -130,7 +131,7 @@ uv run python -m agl_agent.combat_eval rehearse F:\agl-data\staging\i142-rehears
 
 - 状态 20/20，挨打 10/10（掉血量全对，没有多报），数字 58/58。
 - **只证明工具能用**：这两段是调规则时用过的，而且没有“只选中”的计分帧、夜晚、骑马、目标丢失和换头像。退出码是 1，因为样本不够。
-- `rehearse` 不写评测记录，也拒绝对登记为 `holdout_test` 的数据集运行。
+- `rehearse` 不写评测记录，所以 `AGL_DATA_ROOT\datasets\` 里只有登记为 `training` 的数据集能用它：测试集标完、还没登记时也会被拒绝。
 
 ## 已知的不足
 

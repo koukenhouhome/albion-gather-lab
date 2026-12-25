@@ -169,11 +169,14 @@ def draw_sheets(
     written: list[Path] = []
     per_sheet = columns * rows
     with ThreadPoolExecutor(_READERS) as pool:
-        for number, at in enumerate(range(0, len(frames), per_sheet), start=1):
-            tiles = list(pool.map(tile, frames[at : at + per_sheet]))
+        for at in range(0, len(frames), per_sheet):
+            shown = frames[at : at + per_sheet]
+            tiles = list(pool.map(tile, shown))
             tiles += [np.zeros_like(tiles[0])] * (-len(tiles) % columns)
             lines = [np.hstack(tiles[i : i + columns]) for i in range(0, len(tiles), columns)]
-            path = out / f"{prefix}{clip.clip}-{number:03d}.png"
+            # Named after its frames, so a coarse pass and a fine one do not mix.
+            span = f"{shown[0].frame_id:07d}-{shown[-1].frame_id:07d}"
+            path = out / f"{prefix}{clip.clip}-{span}-{len(shown)}.png"
             ok, data = cv2.imencode(".png", np.vstack(lines))
             if not ok:
                 raise OSError(f"cannot encode {path}")

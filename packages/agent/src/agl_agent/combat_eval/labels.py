@@ -267,6 +267,14 @@ def load_clips(directory: Path) -> dict[str, Clip]:
         )
         for row in read_clip_rows(directory)
     }
+    missing = [
+        f"{name}/{frame.file} is listed in {FRAMES_FILE} but not there"
+        for name, clip in clips.items()
+        for frame in clip.frames
+        if not (directory / name / frame.file).is_file()
+    ]
+    if missing:
+        raise LabelError("\n".join(missing))
     for before, after in pairwise(clips.values()):
         if after.frames[0].captured <= before.frames[-1].captured:
             raise LabelError(f"{CLIPS_FILE}: {after.clip} was recorded before {before.clip} ended")
@@ -368,6 +376,11 @@ def _hits(reader: _Reader, rows: list[dict[str, str]]) -> list[Hit]:
             continue
         if after >= before:
             reader.problems.append(f"{where}: the health must fall")
+        if reader.index[row["clip"]][frame_id] == 0:
+            reader.problems.append(
+                f"{where}: a hit on the first frame of {row['clip']} has no frame before it to "
+                "compare with; start the clip earlier"
+            )
         if (row["clip"], frame_id) in seen:
             reader.problems.append(f"{where}: frame {frame_id} is listed twice")
         seen.add((row["clip"], frame_id))
