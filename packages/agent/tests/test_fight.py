@@ -343,10 +343,32 @@ def test_after_a_stop_it_stays_silent_until_the_fight_is_over(game: Game) -> Non
 def test_the_fight_is_over_two_seconds_after_the_glow_and_the_target(game: Game) -> None:
     game.watch(1.0)
     game.glow, game.target = False, None
-    assert game.watch(1.95) == []
+    assert game.watch(2.0) == []
     (note,) = game.look()
     assert (note.rule, note.stops) == (FightRule.FIGHT_OVER, False)
     assert game.machine.mode is FightMode.IDLE
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_gap_in_the_looks_is_not_two_quiet_seconds(game: Game, stopped: bool) -> None:
+    """The look or the capture hung for 3 s and then missed the glow and the frame once. Nobody saw
+    the fight end, so its time goes on, and a stop stays a stop."""
+    game.watch(20.0)
+    if stopped:
+        game.hp = 1000
+        game.look()
+        game.hp = FULL
+    game.now += 3.0
+    game.glow, game.target = False, None
+    assert game.look() == ()
+    game.glow, game.target = True, (480, 480)
+    notes = game.watch(10.0)
+    assert game.machine.fights == 1
+    assert FightRule.FIGHT_OVER not in game.rules()
+    if stopped:
+        assert notes == []
+    else:
+        assert notes[-1].rule is FightRule.FIGHT_TOO_LONG
 
 
 def test_a_glow_that_comes_back_goes_on_with_the_same_fight(game: Game) -> None:
@@ -386,9 +408,11 @@ def test_the_next_attacker_is_checked_and_timed_on_its_own(game: Game) -> None:
     assert game.machine.fights == 1
 
 
-def test_the_next_attacker_of_the_same_kind_is_told_by_its_health(game: Game) -> None:
+def test_the_next_attacker_of_the_same_kind_is_told_by_the_death_of_the_first(game: Game) -> None:
     game.target = (30, 480)
     game.watch(20.0)
+    game.target = (0, 480)
+    game.look()
     game.target = None
     game.watch(0.5)
     game.target = (480, 480)
@@ -406,6 +430,51 @@ def test_two_attackers_of_the_same_kind_share_the_time(game: Game) -> None:
             game.watch(0.5)
         assert game.now < 200
     assert game.stop == (30.05, FightRule.FIGHT_TOO_LONG)
+
+
+def test_two_of_a_kind_share_the_time_even_when_the_frame_blinks(game: Game) -> None:
+    """The target frame is gone for a look at every change from one to the other: neither has died,
+    so it is still the same fight against the same kind."""
+    while game.stop is None:
+        for health in (100, 400):
+            game.target = None
+            game.look()
+            game.target = (health, 480)
+            game.watch(0.5)
+        assert game.now < 200
+    assert game.stop[1] is FightRule.FIGHT_TOO_LONG
+    assert game.stop[0] < 31
+    assert game.rules().count(FightRule.FIGHT_START) == 1
+
+
+@pytest.mark.parametrize("blinks", [False, True])
+def test_changing_between_two_of_a_kind_is_no_effect(game: Game, blinks: bool) -> None:
+    """Both are out of reach: the health shown falls only because the other one is shown again."""
+    sent = 0
+    while game.stop is None:
+        for health in (400, 100):
+            if blinks:
+                game.target = None
+                game.look()
+            game.target = (health, 480)
+            for note in game.watch(0.7):
+                if note.key is not None:
+                    game.machine.attacked()
+                    sent += 1
+        assert game.now < 200
+    assert game.stop[1] is FightRule.FIGHT_NO_EFFECT
+    assert sent == 5  # the first change cannot be told from an effect, after that four count
+
+
+def test_the_other_one_of_a_kind_can_be_hurt(game: Game) -> None:
+    """After a change to the healthier one, what it loses is an effect like any other."""
+    game.target = (100, 480)
+    game.watch(1.0)
+    for health in range(480, 180, -20):
+        game.target = (health, 480)
+        game.watch(0.7)
+        game.machine.attacked()
+    assert game.stop is None
 
 
 def test_a_target_that_comes_back_keeps_its_time(game: Game) -> None:

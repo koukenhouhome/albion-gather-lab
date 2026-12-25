@@ -118,29 +118,29 @@ def turns(fight: Fight) -> list[tuple[int, FightRule]]:
 
 FIGHTS = {
     # The player strikes, runs into something else for 10 s and ends it with an area skill.
-    "i106-s24-22": [(137, FightRule.FIGHT_START), (203, FightRule.FIGHT_OVER)],
+    "i106-s24-22": [(137, FightRule.FIGHT_START), (204, FightRule.FIGHT_OVER)],
     # The target frame is gone for a look; the Esc menu is open for two.
-    "i46-s4-04": [(131, FightRule.FIGHT_START), (152, FightRule.FIGHT_OVER)],
+    "i46-s4-04": [(131, FightRule.FIGHT_START), (153, FightRule.FIGHT_OVER)],
     # Several attackers and a player who does nothing: half the health is gone after 16.5 s, all of
     # it 20 s later.
     "i60-s11-01": [
         (2252, FightRule.FIGHT_START),
         (2318, FightRule.FIGHT_LOW_HP),
-        (2405, FightRule.FIGHT_OVER),
+        (2406, FightRule.FIGHT_OVER),
     ],
     # Three creatures one after another, the second one before and after the third.
     "i60-s14-03": [
         (823, FightRule.FIGHT_START),
         (849, FightRule.FIGHT_START),
         (857, FightRule.FIGHT_START),
-        (963, FightRule.FIGHT_OVER),
+        (964, FightRule.FIGHT_OVER),
     ],
     # Two poachers at once, with basic attacks only: the player needed 35 s and more than half of
     # the health.
     "i60-s14-04": [
         (691, FightRule.FIGHT_START),
         (812, FightRule.FIGHT_TOO_LONG),
-        (845, FightRule.FIGHT_OVER),
+        (846, FightRule.FIGHT_OVER),
     ],
     # An arsonist, a groundhog in the target frame in between, and the connection drops: the HUD
     # goes dark behind "Reconnecting...".

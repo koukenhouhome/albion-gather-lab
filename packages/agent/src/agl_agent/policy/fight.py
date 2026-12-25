@@ -25,8 +25,8 @@ the lease come before all of this and belong to the caller.
 4. attack: Q when its icon shows it is ready and there is energy for it, else the basic attack.
 
 Assumed, not yet seen in the game (#142): that the space bar starts the basic attack on the
-current target and that Q strikes the current target without the mouse. In the recordings so far Q
-is an area spell that is aimed with the mouse (docs/game/combat.md).
+current target. The player says that Q, now "火焰箭", strikes the current target without the mouse;
+in the recordings up to 2026-12-24 Q was another skill, aimed with the mouse (docs/game/combat.md).
 
 A step yields notes only when something changes, and the attack last. Times are the capture times of
 the frames, so a recording replays exactly as the live picture does.
@@ -124,8 +124,8 @@ class FightParams:
     q_energy: int = 16
     """With less energy than this Q is not tried: the most a Q has cost in the recordings."""
     healed_share: float = 0.1
-    """A target frame that was gone and comes back with more health than before, by more than this
-    share of its maximum, belongs to another creature of the same kind."""
+    """Health that jumps up by more than this share of its maximum belongs to another creature of
+    the same kind: none has been seen to heal in a fight."""
 
     def __post_init__(self) -> None:
         times = (
@@ -198,14 +198,15 @@ class _Target:
     """Its health when the last attack was decided."""
     unanswered: int = 0
     """Attacks sent since it last lost health."""
+    other_health: int | None = None
+    """What the health was before it jumped up, which is the health of the other one when two of a
+    kind attack at once."""
 
 
 @dataclass(slots=True)
 class _Fight:
     """One fight, from the glow to `fight_over`. Times are in nanoseconds."""
 
-    noisy_at: int
-    """The last look that did not show the fight as over."""
     health_at: int
     """The last look with the player's health."""
     target_at: int
@@ -215,8 +216,9 @@ class _Fight:
     """The creatures of this fight by their maximum health, which is all the picture tells them
     apart by: the target frame may go back and forth between two of them. Two of the same kind
     share one entry while it does, and so one time limit."""
-    frame_gone: bool = False
-    """There was a look without a target frame since the last one that read its health."""
+    quiet_since: int | None = None
+    """The first of the looks in a row that show the fight as over; None while it goes on. Counted
+    from a look, not from the last one that showed the fight: a gap in the looks shows nothing."""
     stopped: bool = False
     attack_at: int | None = None
     said: FightRule | None = None
@@ -257,13 +259,14 @@ class FightMachine:
         if fight is None:
             if reading.situation is not Situation.FIGHTING:
                 return ()
-            fight = self._fight = _Fight(now, now, now, _Target(now))
+            fight = self._fight = _Fight(now, now, _Target(now))
             self.fights += 1
             self.errand = sight.errand
         self._take_in(fight, reading, now)
-        if _s(now - fight.noisy_at) >= self.params.over_s:
+        quiet_s = 0.0 if fight.quiet_since is None else _s(now - fight.quiet_since)
+        if quiet_s >= self.params.over_s:
             self._fight = None
-            over = f"no glow and no target frame for {_s(now - fight.noisy_at):.1f} s"
+            over = f"no glow and no target frame for {quiet_s:.1f} s"
             return (FightNote(FightRule.FIGHT_OVER, over),)
         if fight.stopped:
             return ()
@@ -277,12 +280,12 @@ class FightMachine:
 
     def _take_in(self, fight: _Fight, reading: HudReading, now: int) -> None:
         if reading.situation is None or reading.target is not None or _glows(reading):
-            fight.noisy_at = now  # without the HUD nobody can say that it is over
+            fight.quiet_since = None  # without the HUD nobody can say that it is over
+        elif fight.quiet_since is None:
+            fight.quiet_since = now
         if reading.hp is not None and reading.hp.known:
             fight.health_at = now
-        if reading.target is None:
-            fight.frame_gone = True
-        else:
+        if reading.target is not None:
             fight.target_at = now
             health = reading.target.hp
             if health.current is not None and health.maximum is not None:
@@ -290,14 +293,7 @@ class FightMachine:
 
     def _take_in_target(self, fight: _Fight, health: int, maximum: int, now: int) -> None:
         target = fight.targets.get(maximum)
-        another = (
-            fight.frame_gone
-            and target is not None
-            and target.health is not None
-            and health - target.health > self.params.healed_share * maximum
-        )
-        fight.frame_gone = False
-        if target is None or another:
+        if target is None or (target.health == 0 and health > 0):
             # One is dead and the next one strikes, or a second one joined in: start again with
             # it. The first target of the fight has been waited on since the fight began.
             target = _Target(now) if fight.targets else fight.target
@@ -305,9 +301,23 @@ class FightMachine:
         if target is not fight.target:
             fight.target = target
             fight.said = None
-        if target.health is not None and health < target.health:
-            target.unanswered = 0
+        if target.health is not None:
+            self._compare(target, target.health, health, self.params.healed_share * maximum)
         target.health = health
+
+    @staticmethod
+    def _compare(target: _Target, before: int, health: int, jump: float) -> None:
+        """Did it lose health, or is the other one of the same kind shown again? Neither of the two
+        has died, so they keep one time and one count; a fall back to about what the other one had
+        is not the effect of an attack."""
+        if health - before > jump:
+            target.other_health = before
+        elif health < before:
+            other = target.other_health
+            if other is not None and before - health > jump and other <= health <= other + jump:
+                target.other_health = None
+            else:
+                target.unanswered = 0
 
     # --- stopping ------------------------------------------------------------------------------
 
@@ -326,7 +336,7 @@ class FightMachine:
                 FightRule.FIGHT_LOW_HP,
                 f"own health {_shown(reading.hp)} is below {params.min_health:.0%}",
             )
-        if fight.noisy_at != now:
+        if fight.quiet_since is not None:
             return None  # it looks over; what follows is about a fight that goes on
         if not sight.map_allowed:
             return _stop(
