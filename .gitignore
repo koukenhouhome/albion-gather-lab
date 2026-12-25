@@ -30,6 +30,11 @@ node_modules/
 /recordings/
 /runs/
 
+# The local database, its backups and write-ahead log (ADR 0014)
+*.db
+*.db-*
+*.db.*
+
 # Local configuration
 .env
 .env.*

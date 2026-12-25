@@ -12,6 +12,8 @@ MCP 端点要求一个本机令牌，放在用户环境变量 `AGL_WORKBENCH_TOK
 
 然后重启终端和 Claude 桌面应用：已经在运行的程序看不到新的环境变量。数据目录 `AGL_DATA_ROOT` 也要设置好（ADR 0006）。
 
+数据库的备份位置 `AGL_BACKUP_ROOT` 可以以后再设，没设时总览页会提示；怎么设、怎么备份和恢复，见 `docs/modules/database.md`（Issue #137）。
+
 ## 启动和停止
 
 在仓库（或某个工作树）的目录里运行，用 Ctrl+C 停止：
@@ -82,6 +84,7 @@ uv run python -m agl_workbench
 | 剩余磁盘     | 数据目录所在磁盘的剩余空间；不到 20 GB（录像开始所需）时标红                                                                                                                                                           | `storage.disk_free_bytes`                    |
 | 急停解除     | 上一次是不是 Claude 经你同意解除的：是的话**标红**，写几秒前和同意原文（Issue #101）                                                                                                                                   | `input.last_consent_clear`                   |
 | 审计日志     | 能不能写。写不了时标红，并说明原因：这时不能给租约，也不能发送输入，修好日志后要重启工作台（Issue #50）                                                                                                                | `input.audit_problem`（`null` 表示能写）     |
+| 数据库       | 能不能写、表结构版本、最近的备份；丢了写入、没有备份位置、打不开时标红。它出问题不影响其他功能（Issue #137，`docs/modules/database.md`）                                                                               | `database`                                   |
 
 帧编号：守卫收回时是它判断的那一帧，其他情况是收回那一刻的最新一帧。后面的“看这一帧”链接到帧详情页（Issue #78）。
 
@@ -464,6 +467,7 @@ uv run --group detect python -m agl_workbench.replay --from 2026-12-23 --run 202
 - 决策页和帧详情页（Issue #78）：读日志和对账 `agl_workbench.ledger`，存盘帧的索引 `agl_workbench.frames`，页面内容 `agl_workbench.browse`。
 - 实时检测页面 `agl_workbench.live`（看、后台时间线、定住的帧），误判标记的存盘 `agl_workbench.flags`（Issue #67、#79、#80）。
 - 回放比较 `agl_workbench.replay`（Issue #90）。
+- 本机数据库 `agl_workbench.db`（Issue #137，`docs/modules/database.md`）。
 - stdio 代理 `agl_workbench.mcp_proxy`，经同意解除急停的命令 `agl_workbench.clear_stop`（Issue #101）。
 - 测试用的假对象在 `agl_workbench.testing`。
 

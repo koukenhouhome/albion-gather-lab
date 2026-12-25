@@ -187,7 +187,7 @@ def test_details_are_escaped(rig: WorkbenchRig, client: TestClient) -> None:
 # --- the tools (criterion 2) --------------------------------------------------------------------
 
 
-def test_get_status_returns_the_seven_groups(rig: WorkbenchRig, client: TestClient) -> None:
+def test_get_status_returns_every_group(rig: WorkbenchRig, client: TestClient) -> None:
     rig.see_game()
     rig.clock.advance(0.25)
     result = call_mcp(client, "tools/call", {"name": "get_status", "arguments": {}})
@@ -199,6 +199,7 @@ def test_get_status_returns_the_seven_groups(rig: WorkbenchRig, client: TestClie
         "agent",
         "recording",
         "storage",
+        "database",
         "service",
     }
     assert status["recording"] == {"active": None, "last": None}
