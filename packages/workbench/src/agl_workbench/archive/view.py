@@ -151,7 +151,7 @@ class Monster:
     encounters: tuple[Encounter, ...]
     """Oldest first."""
     read_as: str | None = None
-    """The last raw reading of a candidate's name that was not empty."""
+    """The last raw reading of the name that was not empty, while there is no `name`."""
     checks: tuple[Check, ...] = ()
     """Of a candidate: why it is one."""
 
@@ -369,7 +369,10 @@ def _archive(conn: sqlite3.Connection, files: DatabaseFiles) -> Archive:
         )
     ]
     monsters = [
-        _explained(conn, files, m, monsters) if m.status == "candidate" else m for m in monsters
+        m
+        if m.name is not None and m.status != "candidate"
+        else _explained(conn, files, m, monsters)
+        for m in monsters
     ]
     monsters.sort(key=lambda m: (_ORDER[m.status], -m.last_seen.timestamp(), m.monster_id))
     return Archive(
@@ -420,7 +423,11 @@ def _explained(
     read = None if row is None else str(row[0])
     picture = None if row is None or row[1] is None else picture_file(files, str(row[1]))
     return replace(
-        monster, read_as=read or None, checks=candidate_checks(monster, read, picture, monsters)
+        monster,
+        read_as=read or None,
+        checks=candidate_checks(monster, read, picture, monsters)
+        if monster.status == "candidate"
+        else (),
     )
 
 
@@ -457,7 +464,7 @@ def _name_check(monster: Monster, read: str | None, fits: Check, *, contradicts:
         return Check(
             title,
             False,
-            f"换 {ocr.NAME_READINGS} 个位置读，结果不全相同（由其他几条都通过推断，"
+            f"换 {ocr.NAME_READINGS} 个位置读，结果多半不全相同（由其他几条都通过推断，"
             "数据库里没有存每次的结果）",
         )
     return Check(title, None, "没法判断是不是每次都读得一样，先看另外几条")

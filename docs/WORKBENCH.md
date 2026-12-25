@@ -24,6 +24,7 @@ uv run python -m agl_workbench
 
 - 总览（状态页）：<http://127.0.0.1:18765>（见下面“网页”）
 - 实时检测页面：<http://127.0.0.1:18765/live>（见下面“实时检测页面”）
+- 知识库的怪物档案：<http://127.0.0.1:18765/knowledge/monsters>（见下面“知识库”）
 - 录像列表页：<http://127.0.0.1:18765/recordings>（见下面“录像列表页面”）
 - 在 Claude 桌面应用的浏览器面板里：`.claude/launch.json` 有两项，`workbench` 启动工作台并打开页面，`workbench-running` 只打开已经在运行的工作台。`workbench` 这一项已经带上文字识别的依赖组 `ocr`，`/play` 用的也是它（Issue #127）；在终端里手动启动时仍要自己加 `--group ocr`。它不带 `detect`：要运行规则 agent 时，在终端里手动启动并加上 `--group detect`。
 - 要录像或让 Claude 操作游戏时，在会话里调用 `/play`（`.claude/skills/play/SKILL.md`）：Claude 查工作台、没运行就在浏览器面板启动并打开状态页，再查急停和人类输入，等到可以开始；结束时交还租约并放回急停。
@@ -55,7 +56,7 @@ uv run python -m agl_workbench
 
 所有页面共用一个基础模板（`templates/base.html`）：一份 `<head>`、顶栏导航和全局安全条（Issue #77）。新页面继承它，只写自己的内容；导航项加在 `web.py` 的 `NAV` 里。
 
-**顶栏导航**：总览 `/`、实时检测 `/live`、决策 `/decisions`、录像 `/recordings`。当前页加粗，带下划线（`aria-current="page"`）。
+**顶栏导航**：总览 `/`、实时检测 `/live`、知识库 `/knowledge/monsters`、决策 `/decisions`、录像 `/recordings`。当前页加粗，带下划线（`aria-current="page"`）。
 
 **安全条**：在导航下面，滚动时固定在顶部，每秒刷新一次（`/status/strip`）。从左到右：
 
@@ -172,6 +173,32 @@ uv run python -m agl_workbench
 | `expected`、`note`           | 用户选的正确状态和备注，格式和数据集 `labels.csv` 相同           |
 
 **整理进数据集**：标记是没有复核的原始素材，不会自动进数据集。复核后手工挑进状态树的**调整集**的新版本：把 PNG 复制到 `images/`，在 `index.csv` 加一行（`file`、`session`、`frame_id`、`captured_local` 等），在 `labels.csv` 加一行（`file`、`expected`、`note` 照抄，补上 `counted`、`visit`、`labeler`、`reviewer`），再更新资产清单并运行 `npm run assets:verify`（`assets/README.md`）。不要放进测试集：测试集不能用来调检测要素（ADR 0012 第 8 条）。
+
+## 知识库
+
+放 agent 认识的游戏事实（Issue #155），和“怎么判断”“发生过什么”分开。进去后有一排子标签，只显示已经做好的页面。现在只有“怪物”；地图和自己的角色是 #158。
+
+**怪物档案**（`/knowledge/monsters`）：把数据库里自动建出来的档案图文列出，供看图核对。只读，不能在页面上改名、合并或删除；不自动刷新，录完按 F5。
+
+| 部分                   | 显示什么                                                                                                                                                   |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 总数                   | 已确认、候选、已合并各几种，遭遇几次，和 `python -m agl_workbench.archive list` 一致                                                                       |
+| 档案是怎么自动建出来的 | 默认收起，记住上次的开合（存在这个浏览器里）；步骤里的次数和秒数来自代码常量                                                                               |
+| 可能有问题的           | 只提示，不改数据，规则见下表                                                                                                                               |
+| 列表                   | 头像、画面上的名称、识别结果并排；先列已确认的，再列候选，最近见到的在上面。候选下面写着缺哪几条；已合并的默认隐藏。时间链接到当时的画面，找不到时没有链接 |
+| 详情                   | 点名称进入：全部版本、全部遭遇、名称读到过的写法、合并关系                                                                                                 |
+
+| 提示                                       | 条件                                                             |
+| ------------------------------------------ | ---------------------------------------------------------------- |
+| 两种已确认的怪可能是同一种                 | 头像相同；或者名称只差一两个字，上限也相同                       |
+| 两种已确认的怪名称相近，多半是两种（灰字） | 名称只差一两个字，头像和上限都没有相同的，例如“偷猎者”和“纵火者” |
+| 可能混进了别的怪                           | 同一种怪有 3 组以上不同的上限（只有头像不同的版本不算）          |
+| 一直没有确认                               | 候选遇到过 3 次以上                                              |
+
+- **当时的画面**：先找存盘的帧，再找同一次运行的录像（录像每秒只有几帧，没有那一帧时链接到最近的一帧并写明），都没有就写“没有存帧”。
+- **看不了的时候**：数据库没启用、正在打开、版本不对、被占用、损坏时，这一页写明原因，其他页面照常。图片文件丢了显示“图片不在了”。
+- **图片地址**（`/knowledge/images/<校验值>`）只接受 64 位小写十六进制的校验值，不接受路径。
+- **加一个新页面**：在 `knowledge.py` 的 `TABS` 里加一项，在 `add_knowledge_routes` 里加路由，模板继承 `knowledge_base.html`；别的页面不用改。
 
 ## 决策页面
 
@@ -514,6 +541,7 @@ uv run --group detect python -m agl_workbench.replay --from 2026-12-23 --run 202
 - 战斗读数的线程 `agl_workbench.combat`，基准头像的文件 `agl_workbench.avatars`（Issue #134）。
 - 当前地图的线程 `agl_workbench.zones`，登记过的地图的图片 `agl_workbench.zone_files`，`maps` 表的写入 `agl_workbench.db.maps`（Issue #92）。
 - 回放比较 `agl_workbench.replay`（Issue #90）。
+- 知识库的标签、路由和“当时的画面在哪里” `agl_workbench.knowledge`，怪物档案页的查询和提示 `agl_workbench.archive.view`（Issue #155）。
 - 本机数据库 `agl_workbench.db`（Issue #137，`docs/modules/database.md`），怪物自动建档 `agl_workbench.archive`（Issue #127，`docs/modules/monster-archive.md`）。
 - stdio 代理 `agl_workbench.mcp_proxy`，经同意解除急停的命令 `agl_workbench.clear_stop`（Issue #101）。
 - 测试用的假对象在 `agl_workbench.testing`。

@@ -186,7 +186,7 @@ def test_a_name_that_reads_differently_when_shifted(
     monster = only(read(db))
     assert monster.read_as is not None
     assert [c.passed for c in monster.checks] == [False, True, True, True]
-    assert "9 个位置读，结果不全相同" in check(monster, "名称").text
+    assert "9 个位置读，结果多半不全相同" in check(monster, "名称").text
     html = site().page()
     assert "为什么还是候选" in html
     assert f"读到的是“{monster.read_as}”" in html
@@ -257,7 +257,7 @@ def test_a_candidate_without_a_portrait_says_that_it_does_not_matter(
 
 
 def test_merged_records_are_hidden_until_asked_for(archive: ArchiveRig, site: Open) -> None:
-    meet(archive, lambda looks: looks.target(), recognizer=None)
+    meet(archive, lambda looks: looks.target(), recognizer=unsteady())
     archive.db.write(
         "INSERT INTO monsters (name, tier, status, first_seen_at, last_seen_at) "
         "SELECT '美洲狮', 3, 'confirmed', first_seen_at, last_seen_at FROM monsters"
@@ -270,6 +270,8 @@ def test_merged_records_are_hidden_until_asked_for(archive: ArchiveRig, site: Op
     html = opened.page(f"{MONSTERS}?merged=1")
     row = html[html.index('id="monster-1"') :].split("</tbody>")[0]
     assert re.search(r'到 <a href="/knowledge/monsters/2"[^>]*>#2 美洲狮', row)
+    assert "读到的是“偷" in row
+    assert "为什么还是候选" not in row
     assert "是同一种" in opened.page(f"{MONSTERS}/1")
     assert "合并到这里的" in opened.page(f"{MONSTERS}/2")
 

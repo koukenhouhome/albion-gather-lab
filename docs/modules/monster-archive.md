@@ -14,6 +14,8 @@
 uv run python -m agl_workbench.archive list
 ```
 
+或者在工作台的网页上看图核对：<http://127.0.0.1:18765/knowledge/monsters>（`docs/WORKBENCH.md`“知识库”，#155）。候选旁边写着缺哪几条，可疑的重复会列出来。
+
 **从旧录像导入**（要先停掉工作台：同一时间只能有一个程序写数据库）：
 
 ```powershell
@@ -58,6 +60,8 @@ uv run --group ocr python -m agl_workbench.archive import --all                 
 置信度存在 `observations.name_conf` 里备查，不当门槛：读对的“偷猎者”只有 0.85。
 
 候选不完整时名称或等级是空的，不写猜的内容；读到的原文在 `observations.name_raw`。以后再遇到同一种怪，并且读准了，候选会自己补上名称并转为已确认。
+
+网页上的“为什么还是候选”是事后重新核对出来的：数据库只存读到的原文，不存 9 次读取各自的结果。字数和名牌用存下的图片重新核对，矛盾用现在的档案重新查；这些都通过、名称却还空着时，才推断是“多半读得不全相同”。
 
 ## 是不是同一种怪
 
@@ -137,6 +141,7 @@ if known is not None and known.confirmed:
 | `archive/known.py`       | 内存里的索引，`identify`               |
 | `archive/monitor.py`     | 在工作台里运行的线程                   |
 | `archive/importer.py`    | 导入录像                               |
+| `archive/view.py`        | 网页用的只读查询、候选原因和可疑提示   |
 | `agl_agent/ocr/check.py` | 换位置再读、字数核对、名牌有没有被盖住 |
 
-测试：`test_archive_rules.py`（上面两张表的每一行）、`test_archive_workbench.py`（在工作台里，包括数据库不响应）、`test_archive_import.py`（导入两次）、`test_ocr_check.py`。真实录像的结果见 `docs/trials/2026-12-25-monster-archive.md`。
+测试：`test_archive_rules.py`（上面两张表的每一行）、`test_archive_workbench.py`（在工作台里，包括数据库不响应）、`test_archive_import.py`（导入两次）、`test_knowledge.py`（网页，#155）、`test_ocr_check.py`。真实录像的结果见 `docs/trials/2026-12-25-monster-archive.md`。
