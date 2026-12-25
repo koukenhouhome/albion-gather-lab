@@ -1,10 +1,10 @@
 """When each rule last had its say, from the records on disk (Issue #153).
 
-The gathering rules are found in the decision log (`decider` is the agent and `reason` starts with
-the rule's name), the counterattack rules in the records of their shadow mode. `RuleHistory` reads
-every file once, oldest first, and after that only the lines added since; it keeps one entry per
-rule and no record. Lines are taken as plain JSON: a page about the past must not stop working over
-a record an older version wrote. Nothing here writes a file.
+The rules of gathering and of self-defence are found in the decision log (`decider` is the agent and
+`reason` starts with the rule's name), the counterattack rules in the records of their shadow mode.
+`RuleHistory` reads every file once, oldest first, and after that only the lines added since; it
+keeps one entry per rule and no record. Lines are taken as plain JSON: a page about the past must
+not stop working over a record an older version wrote. Nothing here writes a file.
 """
 
 import datetime
@@ -40,10 +40,10 @@ class RuleHistory:
     """The last trigger of every rule. Thread-safe."""
 
     def __init__(self, decisions_dir: Path, fights_dir: Path) -> None:
-        self._sources: Mapping[Family, tuple[Path, str, _Read]] = {
-            "gather": (decisions_dir, "decisions-*.jsonl", _decision),
-            "fight": (fights_dir, "fights-*.jsonl", _fight),
-        }
+        self._sources: tuple[tuple[Path, str, _Read, tuple[Family, ...]], ...] = (
+            (decisions_dir, "decisions-*.jsonl", _decision, ("gather", "defence")),
+            (fights_dir, "fights-*.jsonl", _fight, ("fight",)),
+        )
         self._lock = threading.Lock()
         self._done: dict[Path, int] = {}
         """File -> bytes read."""
@@ -54,19 +54,19 @@ class RuleHistory:
         """Read what is new. Returns the last trigger by (family, rule), and what went wrong."""
         problem = None
         with self._lock:
-            for family, (directory, pattern, read) in self._sources.items():
+            for directory, pattern, read, families in self._sources:
                 try:
                     paths = sorted(directory.glob(pattern))  # the date is in the name
                     for i, path in enumerate(paths):
                         if path not in self._done or i >= len(paths) - GROWING:
-                            self._read(path, family, read)
+                            self._read(path, families, read)
                 except OSError as error:
                     problem = f"记录读不出来：{error}"
             if self._unreadable:
                 problem = problem or f"有 {self._unreadable} 行记录读不懂，没有算进来"
             return dict(self._last), problem
 
-    def _read(self, path: Path, family: Family, read: _Read) -> None:
+    def _read(self, path: Path, families: tuple[Family, ...], read: _Read) -> None:
         done = self._done.get(path, 0)
         size = path.stat().st_size
         if size < done:
@@ -79,10 +79,10 @@ class RuleHistory:
                 if not line.endswith(b"\n"):
                     break  # still being written
                 done += len(line)
-                self._take(line, family, read)
+                self._take(line, families, read)
         self._done[path] = done
 
-    def _take(self, line: bytes, family: Family, read: _Read) -> None:
+    def _take(self, line: bytes, families: tuple[Family, ...], read: _Read) -> None:
         if not line.strip():
             return
         try:
@@ -90,8 +90,11 @@ class RuleHistory:
         except ValueError, KeyError, TypeError, AttributeError:
             self._unreadable += 1
             return
-        if found is not None and found[0] in RULES[family]:
-            self._last[family, found[0]] = found[1]
+        if found is None:
+            return
+        for family in families:
+            if found[0] in RULES[family]:
+                self._last[family, found[0]] = found[1]
 
 
 def _decision(record: Mapping[str, Any]) -> tuple[str, Trigger] | None:

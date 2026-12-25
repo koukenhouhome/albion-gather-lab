@@ -34,6 +34,7 @@ from agl_agent.policy import (
     WorldPoint,
     likeness,
 )
+from agl_agent.policy.loop import View
 from agl_agent.policy.machine import clickable
 from agl_agent.state import (
     CHANNELING,
@@ -969,3 +970,22 @@ def test_the_loop_clicks_what_the_detector_finds_and_retries_a_refused_click() -
     with pytest.raises(RuntimeError, match="enough"):
         agent.run(io)
     assert io.clicks == [ClientPoint(x=1200, y=400)] * 2
+
+
+def test_the_same_frame_after_the_picture_was_gone_gives_no_nodes() -> None:
+    """E.g. a window minimized for a moment (#168, criterion 2): wait for a new frame, as before
+    the loop was split (#140)."""
+    io = FakeIO()
+    node = RawDetection(class_id=0, confidence=0.9, x1=1177, y1=373, x2=1223, y2=427)
+    detector = FakeNodeDetector(detections=[node])
+    view = View(detector)
+    first = io.look()
+    seen = view.nodes(io, first)
+    assert seen is not None
+    assert view.nodes(io, first) is seen  # a repeat keeps its result
+
+    assert view.nodes(io, Look(first.snapshot, None)) is None
+    assert view.nodes(io, first) is None
+    assert len(detector.seen) == 1
+    assert view.nodes(io, io.look()) is not None
+    assert len(detector.seen) == 2

@@ -76,6 +76,11 @@ The counterattack rules in shadow mode (Issue #139): `FightShadow` gets every lo
 and writes down what the rules would do. All it is given is a file to write to and a way to keep a
 frame: no controller, no lease, no port, so it has no way to input.
 
+Self-defence (Issue #140): asked for at the start of a run, and refused while it is locked
+(`agl_workbench.self_defence`). For the lease of such a run the guard does not take a target or a
+fight as a reason; it judges the fight by its own reading and its own time instead. For Claude's
+lease, and for a run without self-defence, nothing changes.
+
 Watching (Issue #67): `peek_state` runs the same tree for the live page and changes nothing that
 input depends on: it pins no frame, keeps no snapshot and does not count its frame as seen, so the
 page can poll as often as it likes without pushing out the snapshots Claude's input names.
@@ -111,7 +116,7 @@ from typing import Final
 from pydantic import ValidationError
 
 from agl_agent.ocr import RecognizerFactory
-from agl_agent.policy import TICK_S, UNKNOWN_TARGET, GatherParams, TargetVerdict
+from agl_agent.policy import TICK_S, UNKNOWN_TARGET, DefenceParams, GatherParams, TargetVerdict
 from agl_agent.state import ENGAGED, FIGHTING, GAME_TREE, Classification, Scene, has_picture
 from agl_agent.state.combat import KeptBaseline, Watched
 from agl_contracts import (
@@ -132,6 +137,7 @@ from agl_io.capture import Frame
 from agl_io.input import (
     ClearResult,
     ConsentClear,
+    ExecutionResult,
     FocusResult,
     InputController,
     Lease,
@@ -143,7 +149,7 @@ from agl_io.input import (
 )
 from agl_io.window import GameProbe
 from agl_workbench.agent_host import AgentHost, AgentOutcome
-from agl_workbench.agent_task import DetectorFactory, RuleAgentTask
+from agl_workbench.agent_task import AgentProgress, DetectorFactory, RuleAgentTask
 from agl_workbench.archive.known import KnownMonster
 from agl_workbench.archive.monitor import ArchiveMonitor
 from agl_workbench.avatars import AvatarFiles
@@ -175,6 +181,13 @@ from agl_workbench.keys import name_of
 from agl_workbench.nodes_seen import NodeWatch
 from agl_workbench.recorder import Recorder, RecordingParams, Via
 from agl_workbench.screenshot import ImageFormat, Region, Screenshot, ScreenshotError, take
+from agl_workbench.self_defence import (
+    GUARD_FRESH_S,
+    NOT_HERE,
+    FightGuard,
+    SelfDefenceRefusedError,
+    locked,
+)
 from agl_workbench.status import (
     PAUSE_ONLY,
     PAUSE_OR_CONSENT,
@@ -307,6 +320,8 @@ class Workbench:
         self._safety = safety or SafetyConfig()
         self._node_watch = NodeWatch(now_ns)
         self._agent_task: RuleAgentTask | None = None
+        self._defended: tuple[Lease, FightGuard] | None = None
+        """The agent's lease under the rules for self-defence, and the guard's watch over it."""
         self._agent_evidence_problem: str | None = None
         """The last failure to save the agent's evidence; None while every save worked."""
         self._screenshot_dir = screenshot_dir
@@ -329,6 +344,9 @@ class Workbench:
         self._guard: threading.Thread | None = None
         self._guarded: tuple[Lease, int] | None = None
         """The lease the guard last looked for and the frame it last judged for it."""
+        self._guard_look: tuple[Lease | None, int] | None = None
+        """The lease the guard's own rounds last finished a check for (None: nobody's), and when.
+        Checks others make when they take a lease do not count: they say nothing of its thread."""
         self._evidence: list[threading.Thread] = []
         """Threads saving frames of revocations; one per revoked lease, joined on close."""
         self._snapshots: OrderedDict[str, tuple[StateSnapshot, Frame | None]] = OrderedDict()
@@ -356,8 +374,8 @@ class Workbench:
             self._run_id,
             None if fights_dir is None else FightLog(fights_dir, background=background),
             save_frame=self._save_fight_frame,
-            target=self._target_verdict,
-            map_allowed=self._map_allowed,
+            target=self.target_verdict,
+            map_allowed=self.map_allowed,
         )
         self._archive = (
             None
@@ -462,7 +480,7 @@ class Workbench:
     ) -> None:
         self._fight_shadow.look(frame, seen.reading, wall)
 
-    def _target_verdict(self, frame: Frame | None, reading: HudReading) -> TargetVerdict:
+    def target_verdict(self, frame: Frame | None, reading: HudReading) -> TargetVerdict:
         """The archive's answer to the counterattack rules (Issues #127 and #139), from memory."""
         if self._archive is None or frame is None:
             return UNKNOWN_TARGET
@@ -472,7 +490,8 @@ class Workbench:
         standing = TargetStanding.CONFIRMED if known.confirmed else TargetStanding.CANDIDATE
         return TargetVerdict(standing, known.name)
 
-    def _map_allowed(self) -> bool:
+    def map_allowed(self) -> bool:
+        """Whether the player is known to be where self-defence is allowed (Issue #92)."""
         return self._zones.in_allowed_zone()
 
     @property
@@ -506,6 +525,18 @@ class Workbench:
         """The host of the agent task (Issue #29); `start_agent` and `stop_agent` drive it."""
         return self._agent
 
+    def defend_lease(self, lease: Lease) -> None:
+        """Let the guard judge this lease of the agent's by the rules for self-defence (Issue
+        #140) instead of taking it at the first target. Raises `SelfDefenceRefusedError` while
+        self-defence is locked."""
+        if (why := locked()) is not None:
+            raise SelfDefenceRefusedError(why)
+        if lease.holder is not Issuer.AGENT:
+            raise SelfDefenceRefusedError("only the agent defends itself")
+        if self._defended is None or self._defended[0] != lease:
+            # Asked again for the same lease, a fight's time must go on.
+            self._defended = (lease, FightGuard())
+
     @property
     def clock(self) -> SessionClock:
         """The session clock snapshots and decisions are stamped with."""
@@ -524,6 +555,7 @@ class Workbench:
         return RunSettings(
             gather=self._agent_params or GatherParams(),
             fight=self._fight_shadow.params,
+            defence=DefenceParams(),  # a run with self-defence takes the defaults
             input=self._safety,
             guard_interval_s=GUARD_INTERVAL_S,
             guard_blind_s=GUARD_BLIND_S,
@@ -544,13 +576,26 @@ class Workbench:
 
     # --- the agent (Issue #89) -----------------------------------------------------------------
 
-    def start_agent(self) -> AgentStatus:
+    def start_agent(self, self_defence: bool = False) -> AgentStatus:
         """Start the rule agent; raises `AgentUnavailableError` without a detector and
-        `AgentBusyError` while it runs. It takes the lease itself, once its detector is loaded."""
+        `AgentBusyError` while it runs. It takes the lease itself, once its detector is loaded.
+
+        With `self_defence` it strikes back when attacked (Issue #140); raises
+        `SelfDefenceRefusedError`, starting nothing, while that is locked or where it is not
+        allowed."""
+        if self_defence:
+            why = locked() or (None if self.map_allowed() else NOT_HERE)
+            if why is not None:
+                raise SelfDefenceRefusedError(why)
         if self._detector is None:
             raise AgentUnavailableError(self._no_detector)
-        detector = self._node_watch.wrap(self._detector)
-        task = RuleAgentTask(self, detector, self._agent_params, tick_s=self._agent_tick_s)
+        task = RuleAgentTask(
+            self,
+            self._node_watch.wrap(self._detector),
+            self._agent_params,
+            tick_s=self._agent_tick_s,
+            self_defence=self_defence,
+        )
         self._agent.start(task)
         self._agent_task = task
         self._agent_evidence_problem = None
@@ -564,7 +609,7 @@ class Workbench:
     def agent_status(self) -> AgentStatus:
         run = self._agent.status()
         task = self._agent_task
-        mode, nodes_done = (None, 0) if task is None else task.progress()
+        progress = AgentProgress() if task is None else task.progress()
         now = self._now_ns()
         return AgentStatus(
             available=self._detector is not None,
@@ -577,8 +622,11 @@ class Workbench:
             elapsed_s=(
                 None if run is None else round(((run.ended_ns or now) - run.started_ns) / 1e9, 1)
             ),
-            mode=None if mode is None else mode.value,
-            nodes_done=nodes_done,
+            mode=progress.mode,
+            nodes_done=progress.nodes_done,
+            self_defence=task is not None and task.self_defence,
+            fights=progress.fights,
+            self_defence_locked=locked(),
             evidence_problem=self._agent_evidence_problem,
         )
 
@@ -696,16 +744,74 @@ class Workbench:
 
     # --- the guard (Issue #56) -------------------------------------------------------------------
 
+    def guard_round(self) -> Reason | None:
+        """One round of the guard's thread, every `GUARD_INTERVAL_S`; tests call it by hand. Like
+        `guard_once`, and it shows that the guard is at work (`require_guard`, the status)."""
+        return self._guard_once(counts=True)
+
     def guard_once(self) -> Reason | None:
         """Look once whether Claude may keep the lease; revoke it if not. Never raises.
 
-        Returns why the lease was revoked, or None. The guard thread calls this every
-        `GUARD_INTERVAL_S`; tests call it by hand."""
-        with self._lease_lock:
-            lease = self._lease
-        if lease is None or not self._controller.holds_lease(lease):
-            lease = self._agent.lease()  # one lease at a time: Claude's or the agent's
-        return self._check_lease(lease, blind_check=True)
+        Returns why the lease was revoked, or None. For whoever has just taken a lease; the guard's
+        thread calls `guard_round`."""
+        return self._guard_once(counts=False)
+
+    def _guard_once(self, *, counts: bool) -> Reason | None:
+        try:
+            with self._lease_lock:
+                lease = self._lease
+            if lease is None or not self._holds(lease):
+                lease = self._agent.lease()  # one lease at a time: Claude's or the agent's
+            return self._check_lease(lease, blind_check=True, counts=counts)
+        except Exception as error:  # the thread must live; `require_guard` sees that it is blind
+            print(f"warning: the guard failed: {type(error).__name__}: {error}", file=sys.stderr)
+            return None
+
+    def _holds(self, lease: Lease) -> bool:
+        """Whether Claude's lease is held; a question that fails must not keep the guard from the
+        agent's lease, which `_check_lease` asks about again and fails closed."""
+        try:
+            return self._controller.holds_lease(lease)
+        except Exception:
+            return self._agent.lease() is None
+
+    def guard_has_seen(self, lease: Lease) -> bool:
+        """Whether the guard's own rounds have reached this lease."""
+        seen = self._guard_look
+        return seen is not None and seen[0] == lease
+
+    def require_guard(self, lease: Lease) -> str | None:
+        """Before an attack key: None when the guard has looked for this lease within
+        `GUARD_FRESH_S`. Else takes the lease away and says why (Issue #140)."""
+        seen = self._guard_look
+        if seen is not None and seen[0] == lease:
+            ago_s = (self._now_ns() - seen[1]) / 1e9
+            if ago_s <= GUARD_FRESH_S:
+                return None
+            why = f"the guard has not looked for {ago_s:.1f} s"
+        else:
+            why = "the guard has not looked for this lease yet"
+        self._controller.revoke_lease(Actor.SYSTEM, why, reason=Reason.GUARD_ERROR, lease=lease)
+        return why
+
+    def require_released(self, lease: Lease, broken: ExecutionResult | None = None) -> None:
+        """Around an attack key (Issues #140 and #165): with a key that cannot be released, or after
+        a press that broke off (`broken`), takes the lease away, so the agent hands back at once,
+        even if the next try lets the key go. The input layer keeps trying whoever holds the
+        lease."""
+        stuck = _pending_release(self._controller.status().pending_release)
+        if stuck is not None:
+            reason = Reason.RELEASE_PENDING
+            why = f"a key could not be released: {', '.join(stuck.keys)}: {stuck.error}"
+        elif broken is None:
+            return
+        elif broken.reason in (None, Reason.SEND_FAILED, Reason.RELEASE_PENDING):
+            reason = Reason.RELEASE_PENDING
+            why = f"a key could not be released at first: {broken.detail}"
+        else:
+            reason = broken.reason
+            why = f"an attack key broke off: {broken.detail}"
+        self._controller.revoke_lease(Actor.SYSTEM, why[:_MAX_DETAIL], reason=reason, lease=lease)
 
     def wait_for_evidence(self, timeout_s: float = 5.0) -> None:
         """Wait until the frames of revocations so far are on disk (or failed to be saved)."""
@@ -713,12 +819,19 @@ class Workbench:
             thread.join(timeout=timeout_s)
         self._evidence = [thread for thread in self._evidence if thread.is_alive()]
 
-    def _check_lease(self, lease: Lease | None, *, blind_check: bool) -> Reason | None:
+    def _check_lease(
+        self, lease: Lease | None, *, blind_check: bool, counts: bool = False
+    ) -> Reason | None:
         try:
             if lease is None or not self._controller.holds_lease(lease):
                 self._guarded = None
+                if counts:
+                    self._guard_look = (None, self._now_ns())
                 return None
-            return self._guard_check(lease, blind_check=blind_check)
+            reason = self._guard_check(lease, blind_check=blind_check)
+            if counts:
+                self._guard_look = (lease, self._now_ns())
+            return reason
         except Exception as error:  # fail closed: a guard that cannot look must not let input on
             if lease is None:
                 return None
@@ -750,10 +863,19 @@ class Workbench:
             return None  # judged already; only ever the newest frame, so it cannot fall behind
         self._guarded = (lease, frame_id)
         result = GAME_TREE.classify(Scene(probe=self._eyes.probe(), frame=frame), frame.meta.ref)
-        if ENGAGED not in result.states:
+        engaged = ENGAGED in result.states
+        seen = "fight" if FIGHTING in result.states else "target plate"
+        defended = self._defended
+        if defended is not None and defended[0] == lease and locked() is None:
+            why = defended[1].look(frame, engaged, now)
+            if why is None and engaged and not self.map_allowed():
+                why = "the player is not known to be where self-defence is allowed"
+            if why is None:
+                return None
+            seen = f"self-defence ended by the guard: {why};"
+        elif not engaged:
             return None
         self._note_frame(frame)
-        seen = "fight" if FIGHTING in result.states else "target plate"
         detail = f"{seen} in frame {frame_id} (run {self._run_id})"
         return self._guard_revoke(lease, Reason.ENGAGED, detail, frame)
 
@@ -785,7 +907,8 @@ class Workbench:
 
     def _guard_loop(self) -> None:
         while not self._stop_sampling.wait(GUARD_INTERVAL_S):
-            self.guard_once()
+            with contextlib.suppress(Exception):  # it never raises; should it, the guard goes on
+                self.guard_round()
 
     def status(self) -> WorkbenchStatus:
         probe = self._eyes.probe()
@@ -842,6 +965,11 @@ class Workbench:
             lease_holder=control.lease_holder,
             lease_left_s=_rounded(control.lease_left_s),
             monitor_alive=control.monitor_alive,
+            guard_looked_ago_s=(
+                None
+                if self._guard_look is None
+                else round((self._now_ns() - self._guard_look[1]) / 1e9, 1)
+            ),
             since_human_input_s=_rounded(control.since_human_input_s),
             last_lease_end=_lease_end(control.last_lease_end, control.since_lease_end_s),
             audit_problem=self._controller.audit_problem(),

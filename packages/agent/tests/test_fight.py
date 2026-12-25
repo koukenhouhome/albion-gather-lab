@@ -525,3 +525,15 @@ HudReadingStub = HudReading(
     situation=None,
 )
 """A reading for the calls that do not look at it."""
+
+
+def test_a_pause_between_two_quiet_looks_is_not_the_end(game: Game) -> None:
+    """Nobody saw what was between them (#140, safety review)."""
+    game.watch(1.0)
+    game.glow, game.target = False, None
+    game.look()
+    game.now += 5
+    game.look()
+    assert FightRule.FIGHT_OVER not in game.rules()
+    game.watch(1.6)
+    assert FightRule.FIGHT_OVER in game.rules()

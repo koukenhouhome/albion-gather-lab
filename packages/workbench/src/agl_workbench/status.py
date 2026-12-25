@@ -98,6 +98,9 @@ PAUSE_ONLY: Final = "physical Pause key, pressed by the user"
 PAUSE_OR_CONSENT: Final = "physical Pause key, or clear_stop with the user's consent"
 
 
+GUARD_SILENT_S: Final = 1.0
+
+
 class InputStatus(_Status):
     emergency_stopped: bool
     clear_stop_with: Literal[
@@ -115,6 +118,10 @@ class InputStatus(_Status):
     lease_left_s: float | None
     monitor_alive: bool
     """Whether the keyboard and mouse hooks run; without them the Pause key goes unseen."""
+    guard_looked_ago_s: float | None = None
+    """How long ago the workbench's guard finished a check, with or without a lease to check; None
+    before the first. It does so several times a second: more than `GUARD_SILENT_S` means that
+    it is stuck or gone (Issue #140)."""
     since_human_input_s: float | None
     last_lease_end: LeaseEndStatus | None
     """None while no lease of this run has been taken away."""
@@ -261,9 +268,17 @@ class AgentStatus(_Status):
     elapsed_s: float | None
     """How long the run has lasted, or lasted."""
     mode: str | None
-    """The state machine's mode: `seek`, `approach`, `detour`, `gather`, `wait`, `finished`."""
+    """The state machine's mode: `seek`, `approach`, `detour`, `gather`, `wait`, `finished`; with
+    self-defence also `hold`, `fight`, `settle`."""
     nodes_done: int
     """Nodes the agent judged used up in this run."""
+    self_defence: bool
+    """Whether this run may strike back when attacked (Issue #140)."""
+    fights: int
+    """Fights in this run, one more for every further creature struck back at in one of them; the
+    run has a limit."""
+    self_defence_locked: str | None
+    """Why no run can be started with self-defence at all; None once it is released."""
     evidence_problem: str | None
     """The last failure to save the frames or clip of an agent decision; the record stays."""
 
@@ -281,6 +296,15 @@ class WorkbenchStatus(_Status):
     archive: ArchiveStatus | None = None
     """None without a database."""
     service: ServiceStatus
+
+
+def guard_silent(status: WorkbenchStatus) -> str | None:
+    """Why the guard is not at work, for the pages; None while it is, or has only just started."""
+    ago = status.input.guard_looked_ago_s
+    if ago is None:
+        up_s = status.service.uptime_s
+        return None if up_s <= GUARD_SILENT_S else f"启动 {up_s:.0f} 秒了还没有检查成功过"
+    return None if ago <= GUARD_SILENT_S else f"上次检查在 {ago:.0f} 秒前"
 
 
 _BUTTONS: Final = {
