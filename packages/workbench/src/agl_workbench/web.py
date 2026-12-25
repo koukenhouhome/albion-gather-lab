@@ -103,6 +103,7 @@ from agl_workbench.recordings import (
     thumbnail_page,
 )
 from agl_workbench.security import BearerToken, LocalOnly
+from agl_workbench.self_defence import SelfDefenceRefusedError, locked
 from agl_workbench.service import AgentUnavailableError, Workbench
 from agl_workbench.status import (
     NO_BACKUP_ROOT,
@@ -546,7 +547,12 @@ AGENT_MODES: Final = {
     "gather": "采集中",
     "wait": "等画面稳定",
     "finished": "已交还",
+    "hold": "看到目标，先停下",
+    "fight": "自卫反击中",
+    "settle": "打完了，等画面稳定",
 }
+SELF_DEFENCE_LOCKED: Final = "自卫反击还不能打开，要先在游戏里录像核对（#142），再由你同意"
+SELF_DEFENCE_NOT_HERE: Final = "这里不能打开自卫反击：当前地图不在允许清单里，或者认不出来"
 
 
 def agent_text(status: WorkbenchStatus) -> str:
@@ -562,6 +568,8 @@ def agent_text(status: WorkbenchStatus) -> str:
     if agent.running and agent.mode:
         text += f"，{AGENT_MODES.get(agent.mode, agent.mode)}"
     text += f"，采完 {agent.nodes_done} 个"
+    if agent.self_defence:
+        text += f"，自卫已打开，反击过 {agent.fights} 只"
     if agent.elapsed_s is not None:
         text += f"，{agent.elapsed_s:.0f} 秒"
     return text
@@ -701,6 +709,7 @@ def create_routes(
             **shell(request, status),
             **status_context(status),
             **form_context(),
+            "self_defence_locked": SELF_DEFENCE_LOCKED,
         }
         return templates.TemplateResponse(request, "index.html", context)
 
@@ -793,11 +802,20 @@ def create_routes(
     async def start_agent(request: Request) -> Response:
         if (refusal := refused_write(request)) is not None:
             return refusal
+        body = await request.body()
+        if len(body) > _MAX_FORM_BYTES:
+            return answer(request, "拒绝：表单太大", 413)
+        form = dict(parse_qsl(body.decode("utf-8", errors="replace")))
+        self_defence = form.get("self_defence") == "on"
         try:
-            await run_in_threadpool(workbench.start_agent)
+            await run_in_threadpool(workbench.start_agent, self_defence)
+        except SelfDefenceRefusedError as error:
+            why = SELF_DEFENCE_LOCKED if locked() else SELF_DEFENCE_NOT_HERE
+            return answer(request, f"没有启动：{why}（{error}）", 409)
         except (AgentUnavailableError, AgentBusyError) as error:
             return answer(request, f"没有启动：{error}", 409)
-        return answer(request, "已启动：agent 会自己申请租约，开始找矿")
+        mode = "，被怪攻击时会还手" if self_defence else ""
+        return answer(request, f"已启动：agent 会自己申请租约，开始找矿{mode}")
 
     def stop_agent(request: Request) -> Response:
         # Like the stop button: stopping is always safe, so no page token is needed.

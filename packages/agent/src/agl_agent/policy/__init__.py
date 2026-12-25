@@ -4,12 +4,21 @@
 observations and picture shifts; `loop` runs it on an `AgentIO` the workbench provides (ADR 0013);
 `motion` turns picture shifts into the character's world position; `ground` tells how much a place
 looks like ground; `blacklist` remembers the nodes given up on. `fight` holds the rules for striking
-back, which only say what they would do (Issue #139). The workbench imports this package
+back, which only say what they would do (Issue #139); `defence` puts them into a gathering run,
+for a workbench that lets it (Issue #140). The workbench imports this package
 and `agl_agent.state`, nothing else of the agent apart from the node detector it loads (ADR 0012
 decision 9, revised for #89).
 """
 
 from agl_agent.policy.blacklist import Blacklist
+from agl_agent.policy.defence import (
+    Defence,
+    DefenceIO,
+    DefenceMode,
+    DefenceParams,
+    DefenceRule,
+    DefendingAgent,
+)
 from agl_agent.policy.fight import (
     UNKNOWN_TARGET,
     Errand,
@@ -46,6 +55,12 @@ __all__ = [
     "AgentIO",
     "Blacklist",
     "Click",
+    "Defence",
+    "DefenceIO",
+    "DefenceMode",
+    "DefenceParams",
+    "DefenceRule",
+    "DefendingAgent",
     "Errand",
     "FightMachine",
     "FightMode",

@@ -23,23 +23,40 @@ import sys
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from agl_agent.nodes import NodeDetector
-from agl_agent.policy import AgentIO, GatherAgent, GatherParams, Look, Mode
+from agl_agent.policy import (
+    TICK_S,
+    DefenceIO,
+    DefendingAgent,
+    GatherAgent,
+    GatherParams,
+    Look,
+    TargetVerdict,
+)
+from agl_agent.state.chat import ChatCheck, chat_line
 from agl_contracts import (
+    Action,
     ActionIntent,
     AuditOutcome,
     ClientPoint,
     DecisionKind,
+    FightKey,
     FrameRef,
+    HudReading,
     Issuer,
+    Key,
+    KeyHold,
     MouseClick,
     SessionClock,
 )
 from agl_io.capture import Frame
 from agl_workbench.agent_host import AgentLostInput, AgentPort, AgentStopping
+from agl_workbench.keys import key_named
+from agl_workbench.self_defence import SelfDefenceRefusedError, locked
 
 if TYPE_CHECKING:
     from agl_workbench.service import Workbench
@@ -49,7 +66,23 @@ FRAMES_KEPT: Final = 64
 """Frames of recent looks kept for citing: about 16 s at the agent's 4 looks a second, more than a
 node-done judgement spans (its last gathering frame comes about a second before it)."""
 
+KEY_MS: Final = 50
+"""How long an attack key stays down: always the same (ADR 0001, decision 6)."""
+FIGHT_KEYS: Final[Mapping[FightKey, Key]] = {
+    FightKey.SKILL_Q: key_named("q"),
+    FightKey.SPACE: key_named("space"),
+}
+
 type DetectorFactory = Callable[[], NodeDetector]
+
+
+@dataclass(frozen=True, slots=True)
+class AgentProgress:
+    """How far a run has come, for the status."""
+
+    mode: str | None = None
+    nodes_done: int = 0
+    fights: int = 0
 
 
 class RuleAgentTask:
@@ -62,36 +95,44 @@ class RuleAgentTask:
         params: GatherParams | None = None,
         *,
         tick_s: float | None = None,
+        self_defence: bool = False,
+        chat: ChatCheck = chat_line,
     ) -> None:
+        """`self_defence` lets it strike back (Issue #140); `chat` replaces the look at the chat
+        line in tests."""
         self._workbench = workbench
         self._detector = detector
         self._params = params
         self._tick_s = tick_s
-        self._agent: GatherAgent | None = None
+        self.self_defence = self_defence
+        self._chat = chat
+        self._agent: GatherAgent | DefendingAgent | None = None
         self._lock = threading.Lock()
 
     @property
     def name(self) -> str:
         return TASK_NAME
 
-    def progress(self) -> tuple[Mode | None, int]:
-        """The state machine's mode and how many nodes it judged used up, for the status."""
+    def progress(self) -> AgentProgress:
         with self._lock:
             agent = self._agent
         machine = None if agent is None else agent.machine
-        if machine is None:
-            return None, 0
-        return machine.mode, machine.nodes_done
+        if agent is None or machine is None:
+            return AgentProgress()
+        if isinstance(agent, DefendingAgent):
+            return AgentProgress(agent.mode, machine.nodes_done, agent.defence.fights)
+        return AgentProgress(machine.mode.value, machine.nodes_done)
 
     def run(self, port: AgentPort) -> None:
         detector = self._detector()  # seconds for the real model: before the lease is taken
-        if self._tick_s is None:
-            agent = GatherAgent(detector, self._params)
+        tick_s = TICK_S if self._tick_s is None else self._tick_s
+        if self.self_defence:
+            agent = DefendingAgent(detector, self._params, tick_s=tick_s, chat=self._chat)
         else:
-            agent = GatherAgent(detector, self._params, tick_s=self._tick_s)
+            agent = GatherAgent(detector, self._params, tick_s=tick_s)
         with self._lock:
             self._agent = agent
-        io = WorkbenchIO(self._workbench, port)
+        io = WorkbenchIO(self._workbench, port, self_defence=self.self_defence)
         try:
             agent.run(io)
         except AgentStopping:
@@ -105,10 +146,13 @@ class RuleAgentTask:
             raise
 
 
-class WorkbenchIO(AgentIO):
+class WorkbenchIO(DefenceIO):
     """The agent's eyes, hands and logs, through the workbench and the agent's port."""
 
-    def __init__(self, workbench: Workbench, port: AgentPort) -> None:
+    def __init__(
+        self, workbench: Workbench, port: AgentPort, *, self_defence: bool = False
+    ) -> None:
+        self._self_defence = self_defence
         self._workbench = workbench
         self._port = port
         self._frames: OrderedDict[int, Frame] = OrderedDict()
@@ -120,6 +164,10 @@ class WorkbenchIO(AgentIO):
 
     def take_input(self) -> None:
         self._port.take_input()
+        lease = self._port.lease
+        if self._self_defence and lease is not None:
+            # Until this is said the guard keeps to the stricter rules, and takes the lease.
+            self._workbench.defend_lease(lease)
         # As `acquire_input` does for Claude: a lease taken while the target plate is up is
         # taken back before any input; the port's next call reports why.
         self._workbench.guard_once()
@@ -151,12 +199,43 @@ class WorkbenchIO(AgentIO):
         )
         if not self._workbench.game_in_front():
             self._port.focus_game()
+        return self._execute(intent_id, frame, MouseClick(at=at))
+
+    def target(self, frame: Frame, reading: HudReading) -> TargetVerdict:
+        return self._workbench.target_verdict(frame, reading)
+
+    def map_allowed(self) -> bool:
+        return self._workbench.map_allowed()
+
+    def press(self, look: Look, key: FightKey, decision: str, reason: str, expect: str) -> bool:
+        """The game is not brought to the front for this: behind another window the input layer
+        refuses the key, and after a few of those the agent hands back."""
+        if (why := locked()) is not None or not self._self_defence:
+            raise SelfDefenceRefusedError(why or "this run was started without self-defence")
+        frame = look.frame
+        if frame is None or look.snapshot.frame is None:
+            return False
+        intent_id = f"agent-{uuid.uuid4().hex[:12]}"
+        self._workbench.agent_decision(
+            DecisionKind.INPUT,
+            look.snapshot.snapshot_id,
+            decision,
+            reason,
+            intent_id=intent_id,
+            expect=expect,
+        )
+        scan = FIGHT_KEYS[key]
+        hold = KeyHold(scan_code=scan.scan_code, extended=scan.extended, duration_ms=KEY_MS)
+        return self._execute(intent_id, frame, hold)
+
+    def _execute(self, intent_id: str, frame: Frame, action: Action) -> bool:
+        """Send an action whose decision is on record; False when the input layer refused it."""
         intent = ActionIntent(
             intent_id=intent_id,
             ts=self.clock.stamp(),
             issuer=Issuer.AGENT,
             based_on=frame.meta.ref,
-            action=MouseClick(at=at),
+            action=action,
         )
         result = self._port.execute(intent)
         self._workbench.save_agent_frames([frame])  # after the input: no delay before it

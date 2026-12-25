@@ -76,6 +76,11 @@ The counterattack rules in shadow mode (Issue #139): `FightShadow` gets every lo
 and writes down what the rules would do. All it is given is a file to write to and a way to keep a
 frame: no controller, no lease, no port, so it has no way to input.
 
+Self-defence (Issue #140): asked for at the start of a run, and refused while it is locked
+(`agl_workbench.self_defence`). For the lease of such a run the guard does not take a target or a
+fight as a reason; it judges the fight by its own reading and its own time instead. For Claude's
+lease, and for a run without self-defence, nothing changes.
+
 Watching (Issue #67): `peek_state` runs the same tree for the live page and changes nothing that
 input depends on: it pins no frame, keeps no snapshot and does not count its frame as seen, so the
 page can poll as often as it likes without pushing out the snapshots Claude's input names.
@@ -142,7 +147,7 @@ from agl_io.input import (
 )
 from agl_io.window import GameProbe
 from agl_workbench.agent_host import AgentHost, AgentOutcome
-from agl_workbench.agent_task import DetectorFactory, RuleAgentTask
+from agl_workbench.agent_task import AgentProgress, DetectorFactory, RuleAgentTask
 from agl_workbench.archive.known import KnownMonster
 from agl_workbench.archive.monitor import ArchiveMonitor
 from agl_workbench.avatars import AvatarFiles
@@ -173,6 +178,12 @@ from agl_workbench.hands import (
 from agl_workbench.nodes_seen import NodeWatch
 from agl_workbench.recorder import Recorder, RecordingParams, Via
 from agl_workbench.screenshot import ImageFormat, Region, Screenshot, ScreenshotError, take
+from agl_workbench.self_defence import (
+    NOT_HERE,
+    FightGuard,
+    SelfDefenceRefusedError,
+    locked,
+)
 from agl_workbench.status import (
     PAUSE_ONLY,
     PAUSE_OR_CONSENT,
@@ -304,6 +315,8 @@ class Workbench:
         self._safety = safety or SafetyConfig()
         self._node_watch = NodeWatch(now_ns)
         self._agent_task: RuleAgentTask | None = None
+        self._defended: tuple[Lease, FightGuard] | None = None
+        """The agent's lease under the rules for self-defence, and the guard's watch over it."""
         self._agent_evidence_problem: str | None = None
         """The last failure to save the agent's evidence; None while every save worked."""
         self._screenshot_dir = screenshot_dir
@@ -353,8 +366,8 @@ class Workbench:
             self._run_id,
             None if fights_dir is None else FightLog(fights_dir, background=background),
             save_frame=self._save_fight_frame,
-            target=self._target_verdict,
-            map_allowed=self._map_allowed,
+            target=self.target_verdict,
+            map_allowed=self.map_allowed,
         )
         self._archive = (
             None
@@ -459,7 +472,7 @@ class Workbench:
     ) -> None:
         self._fight_shadow.look(frame, seen.reading, wall)
 
-    def _target_verdict(self, frame: Frame | None, reading: HudReading) -> TargetVerdict:
+    def target_verdict(self, frame: Frame | None, reading: HudReading) -> TargetVerdict:
         """The archive's answer to the counterattack rules (Issues #127 and #139), from memory."""
         if self._archive is None or frame is None:
             return UNKNOWN_TARGET
@@ -469,7 +482,8 @@ class Workbench:
         standing = TargetStanding.CONFIRMED if known.confirmed else TargetStanding.CANDIDATE
         return TargetVerdict(standing, known.name)
 
-    def _map_allowed(self) -> bool:
+    def map_allowed(self) -> bool:
+        """Whether the player is known to be where self-defence is allowed (Issue #92)."""
         return self._zones.in_allowed_zone()
 
     @property
@@ -502,6 +516,16 @@ class Workbench:
     def agent(self) -> AgentHost:
         """The host of the agent task (Issue #29); `start_agent` and `stop_agent` drive it."""
         return self._agent
+
+    def defend_lease(self, lease: Lease) -> None:
+        """Let the guard judge this lease of the agent's by the rules for self-defence (Issue
+        #140) instead of taking it at the first target. Raises `SelfDefenceRefusedError` while
+        self-defence is locked."""
+        if (why := locked()) is not None:
+            raise SelfDefenceRefusedError(why)
+        if lease.holder is not Issuer.AGENT:
+            raise SelfDefenceRefusedError("only the agent defends itself")
+        self._defended = (lease, FightGuard())
 
     @property
     def clock(self) -> SessionClock:
@@ -541,13 +565,26 @@ class Workbench:
 
     # --- the agent (Issue #89) -----------------------------------------------------------------
 
-    def start_agent(self) -> AgentStatus:
+    def start_agent(self, self_defence: bool = False) -> AgentStatus:
         """Start the rule agent; raises `AgentUnavailableError` without a detector and
-        `AgentBusyError` while it runs. It takes the lease itself, once its detector is loaded."""
+        `AgentBusyError` while it runs. It takes the lease itself, once its detector is loaded.
+
+        With `self_defence` it strikes back when attacked (Issue #140); raises
+        `SelfDefenceRefusedError`, starting nothing, while that is locked or where it is not
+        allowed."""
+        if self_defence:
+            why = locked() or (None if self.map_allowed() else NOT_HERE)
+            if why is not None:
+                raise SelfDefenceRefusedError(why)
         if self._detector is None:
             raise AgentUnavailableError(self._no_detector)
-        detector = self._node_watch.wrap(self._detector)
-        task = RuleAgentTask(self, detector, self._agent_params, tick_s=self._agent_tick_s)
+        task = RuleAgentTask(
+            self,
+            self._node_watch.wrap(self._detector),
+            self._agent_params,
+            tick_s=self._agent_tick_s,
+            self_defence=self_defence,
+        )
         self._agent.start(task)
         self._agent_task = task
         self._agent_evidence_problem = None
@@ -561,7 +598,7 @@ class Workbench:
     def agent_status(self) -> AgentStatus:
         run = self._agent.status()
         task = self._agent_task
-        mode, nodes_done = (None, 0) if task is None else task.progress()
+        progress = AgentProgress() if task is None else task.progress()
         now = self._now_ns()
         return AgentStatus(
             available=self._detector is not None,
@@ -574,8 +611,11 @@ class Workbench:
             elapsed_s=(
                 None if run is None else round(((run.ended_ns or now) - run.started_ns) / 1e9, 1)
             ),
-            mode=None if mode is None else mode.value,
-            nodes_done=nodes_done,
+            mode=progress.mode,
+            nodes_done=progress.nodes_done,
+            self_defence=task is not None and task.self_defence,
+            fights=progress.fights,
+            self_defence_locked=locked(),
             evidence_problem=self._agent_evidence_problem,
         )
 
@@ -747,10 +787,19 @@ class Workbench:
             return None  # judged already; only ever the newest frame, so it cannot fall behind
         self._guarded = (lease, frame_id)
         result = GAME_TREE.classify(Scene(probe=self._eyes.probe(), frame=frame), frame.meta.ref)
-        if ENGAGED not in result.states:
+        engaged = ENGAGED in result.states
+        seen = "fight" if FIGHTING in result.states else "target plate"
+        defended = self._defended
+        if defended is not None and defended[0] == lease and locked() is None:
+            why = defended[1].look(frame, engaged, now)
+            if why is None and engaged and not self.map_allowed():
+                why = "the player is not known to be where self-defence is allowed"
+            if why is None:
+                return None
+            seen = f"self-defence ended by the guard: {why};"
+        elif not engaged:
             return None
         self._note_frame(frame)
-        seen = "fight" if FIGHTING in result.states else "target plate"
         detail = f"{seen} in frame {frame_id} (run {self._run_id})"
         return self._guard_revoke(lease, Reason.ENGAGED, detail, frame)
 

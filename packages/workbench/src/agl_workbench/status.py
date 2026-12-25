@@ -245,9 +245,16 @@ class AgentStatus(_Status):
     elapsed_s: float | None
     """How long the run has lasted, or lasted."""
     mode: str | None
-    """The state machine's mode: `seek`, `approach`, `detour`, `gather`, `wait`, `finished`."""
+    """The state machine's mode: `seek`, `approach`, `detour`, `gather`, `wait`, `finished`; with
+    self-defence also `hold`, `fight`, `settle`."""
     nodes_done: int
     """Nodes the agent judged used up in this run."""
+    self_defence: bool
+    """Whether this run may strike back when attacked (Issue #140)."""
+    fights: int
+    """Creatures it struck back at in this run."""
+    self_defence_locked: str | None
+    """Why no run can be started with self-defence at all; None once it is released."""
     evidence_problem: str | None
     """The last failure to save the frames or clip of an agent decision; the record stays."""
 
