@@ -11,6 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from agl_contracts.assets.manifest import (
+    CompanionFile,
     Manifest,
     ModelAsset,
     TreeAsset,
@@ -91,15 +92,19 @@ def _compare(expected: TreeEntry, actual: TreeEntry, path: str) -> Finding | Non
     return None
 
 
-def _verify_model(asset: ModelAsset, data_root: Path) -> list[Finding]:
-    target = data_root / asset.path
+def _verify_file(expected: ModelAsset | CompanionFile, data_root: Path) -> Finding | None:
+    target = data_root / expected.path
     if not target.exists():
-        return [Finding(Problem.MISSING, asset.path)]
+        return Finding(Problem.MISSING, expected.path)
     if not target.is_file():
-        return [Finding(Problem.WRONG_TYPE, asset.path, "file", "not a file")]
-    actual = hash_file(target)
-    finding = _compare(TreeEntry(target.name, asset.size, asset.sha256), actual, asset.path)
-    return [finding] if finding else []
+        return Finding(Problem.WRONG_TYPE, expected.path, "file", "not a file")
+    entry = TreeEntry(target.name, expected.size, expected.sha256)
+    return _compare(entry, hash_file(target), expected.path)
+
+
+def _verify_model(asset: ModelAsset, data_root: Path) -> list[Finding]:
+    findings = [_verify_file(file, data_root) for file in (asset, *asset.companions)]
+    return [finding for finding in findings if finding]
 
 
 def _verify_tree(asset: TreeAsset, data_root: Path, repo_root: Path) -> list[Finding]:

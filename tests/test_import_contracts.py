@@ -29,7 +29,9 @@ def lint_imports_with(
     for module in ROOT_PACKAGES:
         (package,) = ROOT.glob(f"packages/*/src/{module}")
         shutil.copytree(package, src / module)
-    (src / importer / "_probe.py").write_text(f"import {imported}\n", encoding="utf-8")
+    (src / importer.replace(".", "/") / "_probe.py").write_text(
+        f"import {imported}\n", encoding="utf-8"
+    )
     lint_imports = shutil.which("lint-imports", path=str(Path(sys.executable).parent))
     assert lint_imports, "lint-imports is not installed in this environment"
     # PYTHONPATH comes before the editable installs, so the copies shadow the real packages.
@@ -59,6 +61,8 @@ def test_every_root_package_exists() -> None:
         ("agl_io", "agl_workbench"),
         ("agl_agent", "agl_workbench"),
         ("agl_workbench", "agl_agent.baseline_eval"),
+        ("agl_workbench", "agl_agent.ocr.evaluate"),
+        ("agl_agent.state", "agl_agent.ocr"),
         ("agl_contracts", "cv2"),
         ("agl_contracts", "torch"),
     ],
@@ -78,6 +82,7 @@ def test_forbidden_import_is_rejected(tmp_path: Path, importer: str, imported: s
         ("agl_workbench", "agl_io"),
         ("agl_workbench", "agl_contracts"),
         ("agl_workbench", "agl_agent.state"),
+        ("agl_workbench", "agl_agent.ocr"),
         ("agl_io", "cv2"),
         ("agl_agent", "torch"),
     ],
