@@ -82,12 +82,23 @@ BUTTON_FLAGS: Final = {
 }
 """(down, up) `MOUSEEVENTF_*` flags of each button."""
 
+LLKHF_EXTENDED: Final = 0x01
 LLKHF_LOWER_IL_INJECTED: Final = 0x02
 LLKHF_INJECTED: Final = 0x10
 LLMHF_INJECTED: Final = 0x01
 LLMHF_LOWER_IL_INJECTED: Final = 0x02
 WM_KEYDOWN: Final = 0x0100
 WM_SYSKEYDOWN: Final = 0x0104
+_BUTTON_MESSAGES: Final = {
+    0x0201: RawButton(MouseButton.LEFT, True),
+    0x0202: RawButton(MouseButton.LEFT, False),
+    0x0204: RawButton(MouseButton.RIGHT, True),
+    0x0205: RawButton(MouseButton.RIGHT, False),
+    0x0207: RawButton(MouseButton.MIDDLE, True),
+    0x0208: RawButton(MouseButton.MIDDLE, False),
+}
+"""`WM_LBUTTONDOWN` and so on, as the mouse hook names them."""
+_RSHIFT_SCAN: Final = 0x36
 VK_SHIFT: Final = 0x10
 VK_CONTROL: Final = 0x11
 VK_MENU: Final = 0x12
@@ -397,12 +408,13 @@ class Win32InputOwnership:
             self._handle = int(handle)
             return crashed
 
-    def release(self) -> None:
+    def release(self, *, clean: bool = True) -> None:
         with self._lock:
             if self._handle is None:
                 return
-            with contextlib.suppress(OSError):
-                self._marker.unlink(missing_ok=True)
+            if clean:
+                with contextlib.suppress(OSError):
+                    self._marker.unlink(missing_ok=True)
             _kernel32.CloseHandle(self._handle)
             self._handle = None
 
@@ -469,6 +481,15 @@ def keyboard_injected(flags: int) -> bool:
 
 def mouse_injected(flags: int) -> bool:
     return bool(flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED))
+
+
+def key_event(message: int, scan_code: int, flags: int) -> RawKey | None:
+    """The key a keyboard hook event is about, named as we send it."""
+    if scan_code == 0:
+        return None  # sent as a virtual key or a character: no key we could have pressed
+    # The hook flags the right Shift as extended, but it has no E0 prefix.
+    extended = bool(flags & LLKHF_EXTENDED) and scan_code != _RSHIFT_SCAN
+    return RawKey(scan_code, extended, message in (WM_KEYDOWN, WM_SYSKEYDOWN))
 
 
 def is_hotkey(message: int, vk: int, hotkey: HotKey, ctrl_down: bool, alt_down: bool) -> bool:
@@ -559,7 +580,11 @@ class Win32InputMonitor:
                     own = is_own(int(event.dwExtraInfo))
                     self.key_log.append((int(wparam), int(event.vkCode), int(event.flags), own))
                 self._keyboard(
-                    int(wparam), int(event.vkCode), int(event.flags), int(event.dwExtraInfo)
+                    int(wparam),
+                    int(event.vkCode),
+                    int(event.flags),
+                    int(event.dwExtraInfo),
+                    int(event.scanCode),
                 )
             except Exception:  # never let an error escape into Windows; fail closed instead
                 self._failed = True
@@ -570,7 +595,7 @@ class Win32InputMonitor:
             try:
                 event = MSLLHOOKSTRUCT.from_address(lparam)
                 self._lag(int(event.time))
-                self._mouse(int(event.flags), int(event.dwExtraInfo))
+                self._mouse(int(event.flags), int(event.dwExtraInfo), int(wparam))
             except Exception:
                 self._failed = True
         return int(_user32.CallNextHookEx(None, code, wparam, lparam))
@@ -584,7 +609,9 @@ class Win32InputMonitor:
             if lag > 100:
                 self.slow_callbacks += 1
 
-    def _keyboard(self, message: int, vk: int, flags: int, extra_info: int) -> None:
+    def _keyboard(
+        self, message: int, vk: int, flags: int, extra_info: int, scan_code: int = 0
+    ) -> None:
         listener = self._listener
         if listener is None:
             return
@@ -597,16 +624,16 @@ class Win32InputMonitor:
         if is_hotkey(message, vk, self._hotkey, ctrl, alt):
             listener.hotkey(injected)
         else:
-            listener.human_input(True, injected)
+            listener.human_input(True, injected, key_event(message, scan_code, flags))
 
-    def _mouse(self, flags: int, extra_info: int) -> None:
+    def _mouse(self, flags: int, extra_info: int, message: int = 0) -> None:
         listener = self._listener
         if listener is None:
             return
         if is_own(extra_info):
             listener.own_input()
         else:
-            listener.human_input(False, mouse_injected(flags))
+            listener.human_input(False, mouse_injected(flags), _BUTTON_MESSAGES.get(message))
 
 
 def open_input_controller(
