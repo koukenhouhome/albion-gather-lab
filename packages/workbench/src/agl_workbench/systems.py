@@ -35,7 +35,7 @@ from agl_workbench.catalog import (
     tree_layers,
     value_text,
 )
-from agl_workbench.knowledge import MONSTERS_PATH, TABS
+from agl_workbench.knowledge import MAPS_PATH, MONSTERS_PATH, TABS
 from agl_workbench.live import STALE_READING_S, gauge_text
 from agl_workbench.nodes_seen import NodesSeen
 from agl_workbench.service import Workbench
@@ -50,8 +50,11 @@ HIT_SHOWN_S: Final = 10.0
 SOURCE_URL: Final = "https://github.com/koukenhouhome/albion-gather-lab/blob/main/"
 """Where the evidence can be read: the repository is public (ADR 0002)."""
 
-_KNOWLEDGE: Final[Mapping[str, str]] = {"monster_name": MONSTERS_PATH}
-"""Item -> the page of the knowledge base about what it recognises. The zone's comes with #158."""
+_KNOWLEDGE: Final[Mapping[str, str]] = {
+    "monster_name": MONSTERS_PATH,
+    "zone": MAPS_PATH,
+}
+"""Item -> the page of the knowledge base about what it recognises."""
 
 type Dot = Literal["on", "off", "alert"]
 type Tone = Literal["good", "warn", "bad", "plain"]

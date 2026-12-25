@@ -58,6 +58,7 @@ ROUTES = {
     ("/frames/{run_id}/{frame_id}/image", "GET"),
     ("/frames/{run_id}/{frame_id}/thumb.jpg", "GET"),
     ("/emergency-stop", "POST"),
+    ("/recording/state", "GET"),  # Issue #154: read only
     ("/recording/start", "POST"),  # Issue #68: needs the page token and our Origin
     ("/recording/start-current", "POST"),
     ("/recording/stop", "POST"),
@@ -69,6 +70,9 @@ ROUTES = {
     ("/knowledge/monsters", "GET"),  # the knowledge base (Issue #155): read only
     ("/knowledge/monsters/{monster_id}", "GET"),
     ("/knowledge/images/{sha256}", "GET"),
+    ("/knowledge/maps", "GET"),  # Issue #158: read only
+    ("/knowledge/zones/{zone_id}", "GET"),
+    ("/knowledge/character", "GET"),
     ("/agent/start", "POST"),  # Issue #89: needs the page token and our Origin
     ("/agent/stop", "POST"),
     ("/mcp", "*"),
