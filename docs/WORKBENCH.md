@@ -29,6 +29,7 @@ uv run python -m agl_workbench
 - 要录像或让 Claude 操作游戏时，在会话里调用 `/play`（`.claude/skills/play/SKILL.md`）：Claude 查工作台、没运行就在浏览器面板启动并打开状态页，再查急停和人类输入，等到可以开始；结束时交还租约并放回急停。
 - 同一时间只能运行一个工作台，第二个会报错退出，端口也不能改。整台机器只能有一个输入控制器（ADR 0013）：工作台运行时 `python -m agl_io input-trial` 会被拒绝，反过来也一样，错误里写着占用输入的进程号和程序名。上一个持有者被强行结束过时，工作台启动时会先松开 Windows 认为还按着的键和鼠标键，审计里记一条 `previous_owner_crashed`。
 - agent 在工作台进程里作为托管任务运行（`AgentHost`，ADR 0013），和 Claude 共用急停、租约和审计：agent 持有租约时 Claude 的 `acquire_input` 被拒绝（`lease_held_by_other`）；agent 失去租约（急停、人类输入、过期、被收回）就结束，解除急停后不会自己恢复。启动和停止见下面“规则 agent”。
+- 要认没见过的地图时（见下面“当前地图”），启动时加上 `ocr` 依赖组：`uv run --group ocr python -m agl_workbench`；可以和 `detect` 一起用：`uv run --group detect --group ocr python -m agl_workbench`。不带时，见过的地图照样认得。
 - 要运行规则 agent 时，用 `detect` 依赖组启动：`uv run --group detect python -m agl_workbench`（节点检测模型要 Ultralytics 和 torch，ADR 0009）。不带这个组启动时其他功能照常，只是 agent 不能启动，控制台和状态页会说明原因。
 - 游戏窗口出现后自动开始截屏，消失后自动停止。截屏期间游戏四周有黄框，Windows 10 上关不掉（ADR 0010）。
 
@@ -85,8 +86,32 @@ uv run python -m agl_workbench
 | 急停解除     | 上一次是不是 Claude 经你同意解除的：是的话**标红**，写几秒前和同意原文（Issue #101）                                                                                                                                             | `input.last_consent_clear`                   |
 | 审计日志     | 能不能写。写不了时标红，并说明原因：这时不能给租约，也不能发送输入，修好日志后要重启工作台（Issue #50）                                                                                                                          | `input.audit_problem`（`null` 表示能写）     |
 | 数据库       | 能不能写、表结构版本、最近的备份；丢了写入、没有备份位置、打不开时标红。它出问题不影响其他功能（Issue #137，`docs/modules/database.md`）                                                                                         | `database`                                   |
+| 当前地图     | 角色在哪张地图、等级、置信度、能不能自卫；不知道时写原因，见下面“当前地图”（Issue #92）                                                                                                                                          | `zone`                                       |
 
 帧编号：守卫收回时是它判断的那一帧，其他情况是收回那一刻的最新一帧。后面的“看这一帧”链接到帧详情页（Issue #78）。
+
+### 当前地图
+
+工作台另有一个线程，每 0.5 秒看一次右下角小地图下面那一行，读出角色在哪张地图（Issue #92，怎么读见 `docs/modules/agent.md`“当前地图”）。只读画面，不发输入。代码里问两个问题，答案都不会超过 2 秒旧：
+
+- `workbench.zones.current()`：当前地图（`ZoneReading`），不知道时是 `None`。
+- `workbench.zones.in_allowed_zone()`：是不是在允许自卫的地图里（现在只有 Prospector's Hope）。不知道在哪时回答“不在”。
+
+总览页“当前地图”一行和 `get_status` 的 `zone` 显示同样的结果。不知道时的原因：
+
+| `unknown_because` | 意思                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------- |
+| `no_picture`      | 2 秒没有新的画面                                                                      |
+| `not_shown`       | 画面上没有那一行：加载、黑屏、被面板或提示框挡住，或者窗口不是 1920×1080              |
+| `confirming`      | 见过的地图，正在确认（连续 3 次）                                                     |
+| `learning`        | 没见过的地图，正在读名字：要在 4 种不同的背景前读到同一个名字，站着不动时不会有进展   |
+| `not_read`        | 没见过的地图，名字读不准                                                              |
+| `too_alike`       | 读到的名字和见过的地图只差一两个字母，当成读错，不登记                                |
+| `no_ocr`          | 没见过的地图，文字识别用不了；`ocr_problem` 写着原因，多半是启动时没有加 `ocr` 依赖组 |
+
+- **自动登记**：没见过的地图认出来以后，终端里写 `zone: learned …`，数据库的 `maps` 加一行，那一行画面的裁剪图存进 `AGL_DATA_ROOT\zones\`（一个 PNG 和一个同名的 JSON），下次启动就认得，不再需要文字识别。
+- **登记错了**：停掉工作台，删掉 `zones` 里那一对文件，再启动。`maps` 里多出来的那一行不影响识别。
+- 后三种原因连续 5 次时，把那一帧存进这次运行的 `frames` 目录，每次运行最多 10 帧，用来查为什么读不出。
 
 ## 实时检测页面
 
@@ -479,12 +504,13 @@ uv run --group detect python -m agl_workbench.replay --from 2026-12-23 --run 202
 
 ## 代码里的位置
 
-- 包 `packages/workbench`，导入名 `agl_workbench`，依赖 `agent`、`io`、`contracts`，从 `agent` 只导入公开接口：`agl_agent.state`、规则 agent `agl_agent.policy` 和节点检测器，不导入评测工具（import-linter 检查，ADR 0002、ADR 0012 第 9 条）。
+- 包 `packages/workbench`，导入名 `agl_workbench`，依赖 `agent`、`io`、`contracts`，从 `agent` 只导入公开接口：`agl_agent.state`、规则 agent `agl_agent.policy`、节点检测器、文字识别 `agl_agent.ocr` 和当前地图 `agl_agent.zone`，不导入评测工具（import-linter 检查，ADR 0002、ADR 0012 第 9 条）。
 - 规则 agent 的托管任务 `agl_workbench.agent_task`，加载检测模型 `agl_workbench.detector`（Issue #89）。
 - 网页和 MCP 工具共用一个进程；录像组件 `agl_workbench.recorder`，画面存盘 `agl_workbench.evidence`。
 - 决策页和帧详情页（Issue #78）：读日志和对账 `agl_workbench.ledger`，存盘帧的索引 `agl_workbench.frames`，页面内容 `agl_workbench.browse`。
 - 实时检测页面 `agl_workbench.live`（看、后台时间线、定住的帧），误判标记的存盘 `agl_workbench.flags`（Issue #67、#79、#80）。
 - 战斗读数的线程 `agl_workbench.combat`，基准头像的文件 `agl_workbench.avatars`（Issue #134）。
+- 当前地图的线程 `agl_workbench.zones`，登记过的地图的图片 `agl_workbench.zone_files`，`maps` 表的写入 `agl_workbench.db.maps`（Issue #92）。
 - 回放比较 `agl_workbench.replay`（Issue #90）。
 - 本机数据库 `agl_workbench.db`（Issue #137，`docs/modules/database.md`）。
 - stdio 代理 `agl_workbench.mcp_proxy`，经同意解除急停的命令 `agl_workbench.clear_stop`（Issue #101）。

@@ -55,6 +55,8 @@ from agl_contracts import (
     TargetReading,
     TimedStep,
     Timestamp,
+    ZoneReading,
+    ZoneSource,
     dump_record,
     load_record,
     read_jsonl,
@@ -206,6 +208,17 @@ RECORDS: list[Record] = [
             ),
         ),
     ),
+    ZoneReading(
+        ts=TS,
+        frame=FrameRef(frame_id=9),
+        detector="zone_line",
+        version="1",
+        name="Prospector's Hope",
+        tier=3,
+        confidence=0.97,
+        source=ZoneSource.PICTURE,
+        text="Prospector's Hope",
+    ),
     HudReading(
         ts=TS,
         frame=FrameRef(frame_id=9),
@@ -257,7 +270,9 @@ SINCE_3 = [
 ]
 SINCE_4 = [r for r in RECORDS if r.record_type in {"state_snapshot", "decision"}]
 SINCE_5 = [r for r in RECORDS if r.record_type == "node_observations"]
-SINCE_7 = [r for r in RECORDS if r.record_type in {"hud_reading", "hit", "avatar_baseline"}]
+SINCE_7 = [
+    r for r in RECORDS if r.record_type in {"hud_reading", "hit", "avatar_baseline", "zone_reading"}
+]
 
 
 @pytest.mark.parametrize("record", RECORDS, ids=lambda r: f"{r.record_type}")
@@ -293,6 +308,7 @@ def test_mixed_file_round_trip(tmp_path: Path) -> None:
             "hud_reading",
             "hit",
             "avatar_baseline",
+            "zone_reading",
         }
 
 

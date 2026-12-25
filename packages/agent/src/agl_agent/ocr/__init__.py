@@ -1,4 +1,4 @@
-"""Reading text in fixed regions of the picture: target names now, zone names later (Issue #136).
+"""Reading text in fixed regions of the picture: target names and zone names (Issues #136, #92).
 
     uv run --group ocr python -m agl_agent.ocr   # accuracy and time on the labelled names
 

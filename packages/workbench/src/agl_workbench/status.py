@@ -150,6 +150,30 @@ class DatabaseStatus(_Status):
     """Why the workbench could not back up when it started."""
 
 
+class ZoneStatus(_Status):
+    """Which zone the player is in, read off the line under the minimap (Issue #92)."""
+
+    name: str | None
+    """As the game writes it; None while unknown."""
+    tier: int | None
+    confidence: float
+    source: str | None
+    """`picture` (like a kept picture) or `ocr` (just learned by the text recogniser)."""
+    allowed: bool
+    """Whether self-defence is allowed there; false while the zone is unknown."""
+    unknown_because: str | None
+    """`not_shown`, `confirming`, `learning`, `not_read`, `too_alike`, `no_ocr`
+    (`agl_contracts.ZoneProblem`), or `no_picture`: no new frame lately."""
+    text: str
+    """What the last look read, believed or not."""
+    age_s: float | None
+    """How old the frame of the last look is; None before the first."""
+    ocr_problem: str | None
+    """Why zones without a picture cannot be read; None while they can, or none has come up."""
+    problem: str | None
+    """The last look's failure; None while the looks work."""
+
+
 class ServiceStatus(_Status):
     commit: str
     """`git describe` of the running code, or "unknown"."""
@@ -219,4 +243,5 @@ class WorkbenchStatus(_Status):
     storage: StorageStatus
     database: DatabaseStatus | None = None
     """None only in tests: `python -m agl_workbench` always has one."""
+    zone: ZoneStatus
     service: ServiceStatus

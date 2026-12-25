@@ -111,9 +111,10 @@ name = "ADR 0002 dependency direction"
 type = "layers"
 layers = ["agl_workbench", "agl_agent", "agl_io", "agl_contracts"]
 
-# ADR 0012, decision 9 (revised for #89): the workbench imports the agent's public interfaces
-# (`agl_agent.state`, the rule agent `agl_agent.policy` it hosts, the node detector it loads),
-# never its evaluation tools.
+# ADR 0012, decision 9 (revised for #89 and #92): the workbench imports the agent's public
+# interfaces (`agl_agent.state`, the rule agent `agl_agent.policy` it hosts, the node detector it
+# loads, the text recogniser `agl_agent.ocr`, the zone reader `agl_agent.zone`), never its
+# evaluation tools.
 [[tool.importlinter.contracts]]
 name = "ADR 0012 workbench uses the agent's public interfaces, not its evaluation tools"
 type = "forbidden"
@@ -126,15 +127,18 @@ forbidden_modules = [
   "agl_agent.nodes.__main__",
   "agl_agent.ocr.__main__",
   "agl_agent.ocr.evaluate",
+  "agl_agent.zone.__main__",
+  "agl_agent.zone.evaluate",
 ]
 
 # Issue #136, criterion 6 (Issue #127): whether there is a target or a fight is a safety question
 # and is judged from the plate and the bars alone; a misread name must not be able to change it.
+# The zone (Issue #92) belongs to the world model for the same reason, not to the tree.
 [[tool.importlinter.contracts]]
-name = "Issue #136 recognised text takes no part in the screen state"
+name = "Issue #136 recognised text and the zone take no part in the screen state"
 type = "forbidden"
 source_modules = ["agl_agent.state"]
-forbidden_modules = ["agl_agent.ocr"]
+forbidden_modules = ["agl_agent.ocr", "agl_agent.zone"]
 
 # ADR 0002: contracts depends only on basic libraries such as Pydantic. Heavy runtime libraries
 # (capture, vision, inference) belong in io or agent.

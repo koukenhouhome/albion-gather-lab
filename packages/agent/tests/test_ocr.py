@@ -25,12 +25,12 @@ from agl_agent.ocr import (
 from agl_agent.ocr.evaluate import (
     ORIGIN,
     NameDatasetError,
-    edit_distance,
     format_scores,
     load_names,
     score,
 )
 from agl_agent.ocr.ppocr import PpOcrRecognizer, decode, model_input
+from agl_agent.ocr.spelling import edit_distance
 from agl_agent.ocr.testing import FakeTextRecognizer, reading
 from agl_contracts import ClientGeometry, ScreenPoint
 from agl_contracts.assets import hash_file

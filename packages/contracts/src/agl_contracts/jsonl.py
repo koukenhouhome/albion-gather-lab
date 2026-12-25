@@ -10,6 +10,7 @@ from agl_contracts.combat import AvatarBaseline, HitEvent, HudReading
 from agl_contracts.nodes import NodeObservations
 from agl_contracts.records import ActionIntent, Event, FrameMeta, InputAudit
 from agl_contracts.state import DecisionRecord, StateSnapshot
+from agl_contracts.zone import ZoneReading
 
 type Record = Annotated[
     FrameMeta
@@ -21,7 +22,8 @@ type Record = Annotated[
     | NodeObservations
     | HudReading
     | HitEvent
-    | AvatarBaseline,
+    | AvatarBaseline
+    | ZoneReading,
     Field(discriminator="record_type"),
 ]
 """Any record that can appear in a JSONL file."""

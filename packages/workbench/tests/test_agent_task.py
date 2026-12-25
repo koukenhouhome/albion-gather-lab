@@ -298,6 +298,7 @@ def test_without_a_detector_the_agent_cannot_start(rig: WorkbenchRig) -> None:
         frames_dir=rig.config.frames_dir,
         recordings_dir=rig.config.recordings_dir,
         avatars_dir=rig.config.avatars_dir,
+        zones_dir=rig.config.zones_dir,
         background=False,
         no_detector="no detect group",
     )

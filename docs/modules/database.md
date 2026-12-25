@@ -141,6 +141,8 @@ def remember_map(conn: sqlite3.Connection) -> None:
 workbench.database.submit(remember_map)  # never waits; False when the job was dropped
 ```
 
+`maps` 由 #92 写（`agl_workbench.db.maps`）：确认在某张地图时加一行或更新 `last_seen_at`，待着不动时每分钟一次。别的表要填 `map_id` 时，在自己的任务里调用 `record_map(conn, 地图名, 等级, 时间)`，它返回编号，没有这一行时先加上。认地图用的参考图不在数据库里，在 `AGL_DATA_ROOT\zones\`，丢了会重新登记（`docs/WORKBENCH.md`“当前地图”）。
+
 一个任务（job）是一个事务（transaction）：全部成功或全部撤销。时间用 `records.utc_text()` 转成文本，图片用 `images.save_image()`。
 
 ## 约定
