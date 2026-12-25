@@ -68,13 +68,17 @@ from agl_agent.state import (
     CHANNELING,
     CHARACTER_SELECT,
     CLIENT_LAYER,
+    COMBAT_LAYER,
     ENGAGED,
+    FIGHTING,
     GAME_LAYER,
     GATHERING,
     LOGIN,
     OCCLUDED,
     OPERABLE,
+    SELECTED,
 )
+from agl_agent.state.screen import TARGET_PLATE
 from agl_agent.watchdog import DEFAULT_TIMEOUT_S, TransitionWatchdog, transition_cause
 from agl_contracts import (
     ClientPoint,
@@ -446,7 +450,7 @@ class GatherMachine:
         if game == ENGAGED:
             return self._hand_back(
                 Rule.ENGAGED,
-                "a target plate is up (attacked, or a target selected); fighting is out of scope",
+                f"{_engagement(snapshot)}; fighting is out of scope",
                 snapshot,
             )
         if game == OCCLUDED:
@@ -947,6 +951,28 @@ def _layer(snapshot: StateSnapshot, name: str) -> tuple[str | None, float | None
         if layer.layer == name:
             return layer.state, layer.confidence
     return None, None
+
+
+def _engagement(snapshot: StateSnapshot) -> str:
+    """Which sign of a fight is up. The glow alone counts too: the target frame may be missing for a
+    moment in the middle of a fight (#134)."""
+    combat, _ = _layer(snapshot, COMBAT_LAYER)
+    if combat == SELECTED:
+        return "a target plate is up without the combat glow (a target is selected)"
+    if combat != FIGHTING:
+        return "a target plate or the combat glow is up"
+    if _target_plate_up(snapshot):
+        return "the combat glow and a target plate are up (in a fight)"
+    return "the combat glow is up without a target plate (in a fight)"
+
+
+def _target_plate_up(snapshot: StateSnapshot) -> bool:
+    for element in snapshot.elements:
+        if element.state == ENGAGED and isinstance(element.value, dict):
+            value = element.value.get(TARGET_PLATE.name)
+            if isinstance(value, int | float):
+                return TARGET_PLATE.holds(value)
+    return False
 
 
 def _shown(likeness: float | None) -> str:
