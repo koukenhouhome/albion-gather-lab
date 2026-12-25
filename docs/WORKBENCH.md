@@ -24,6 +24,7 @@ uv run python -m agl_workbench
 
 - 总览（状态页）：<http://127.0.0.1:18765>（见下面“网页”）
 - 实时检测页面：<http://127.0.0.1:18765/live>（见下面“实时检测页面”）
+- 检测和规则页面：<http://127.0.0.1:18765/systems>（见下面“检测和规则页面”）
 - 知识库的怪物档案：<http://127.0.0.1:18765/knowledge/monsters>（见下面“知识库”）
 - 录像列表页：<http://127.0.0.1:18765/recordings>（见下面“录像列表页面”）
 - 在 Claude 桌面应用的浏览器面板里：`.claude/launch.json` 有两项，`workbench` 启动工作台并打开页面，`workbench-running` 只打开已经在运行的工作台。`workbench` 这一项已经带上文字识别的依赖组 `ocr`，`/play` 用的也是它（Issue #127）；在终端里手动启动时仍要自己加 `--group ocr`。它不带 `detect`：要运行规则 agent 时，在终端里手动启动并加上 `--group detect`。
@@ -56,7 +57,7 @@ uv run python -m agl_workbench
 
 所有页面共用一个基础模板（`templates/base.html`）：一份 `<head>`、顶栏导航和全局安全条（Issue #77）。新页面继承它，只写自己的内容；导航项加在 `web.py` 的 `NAV` 里。
 
-**顶栏导航**：总览 `/`、实时检测 `/live`、知识库 `/knowledge/monsters`、决策 `/decisions`、录像 `/recordings`。当前页加粗，带下划线（`aria-current="page"`）。
+**顶栏导航**：总览 `/`、实时检测 `/live`、检测和规则 `/systems`、知识库 `/knowledge/monsters`、决策 `/decisions`、录像 `/recordings`。当前页加粗，带下划线（`aria-current="page"`）。
 
 **安全条**：在导航下面，滚动时固定在顶部，每秒刷新一次（`/status/strip`）。从左到右：
 
@@ -195,6 +196,45 @@ uv run python -m agl_workbench.fight_report --recording i106/s24-22 --files 120-
 | `expected`、`note`           | 用户选的正确状态和备注，格式和数据集 `labels.csv` 相同           |
 
 **整理进数据集**：标记是没有复核的原始素材，不会自动进数据集。复核后手工挑进状态树的**调整集**的新版本：把 PNG 复制到 `images/`，在 `index.csv` 加一行（`file`、`session`、`frame_id`、`captured_local` 等），在 `labels.csv` 加一行（`file`、`expected`、`note` 照抄，补上 `counted`、`visit`、`labeler`、`reviewer`），再更新资产清单并运行 `npm run assets:verify`（`assets/README.md`）。不要放进测试集：测试集不能用来调检测要素（ADR 0012 第 8 条）。
+
+## 检测和规则页面
+
+<http://127.0.0.1:18765/systems>（顶栏导航里的“检测和规则”，Issue #153）回答“现在一共能认什么、按什么规则做、各自可不可靠”。为什么这样判断一帧，看实时检测页面。每秒刷新一次，点开的项刷新后仍然开着。页面只读，除了安全条上的紧急停止没有别的按钮。
+
+| 区域         | 内容                                                                                                                                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A 状态检测   | 状态树每一层一项：现在的判断；点开看每个状态的检测要素、阈值、成绩和依据                                                                                                                                      |
+| B 资源检测   | 可采的锡矿、采空的锡矿、采完判定、其他资源（不支持）。检测模型只在规则 agent 运行时才跑，平时写“只在 agent 运行时检测”，不显示以前的数量                                                                      |
+| C 读数和文字 | 血量能量等级、挨打、怪物名称（点开有到知识库怪物档案的链接）、当前地图                                                                                                                                        |
+| 规则         | 采矿和反击的规则按组列出，点开看每条的条件、用到的检测、参数和最近一次触发（链接到那一帧）。最近触发从全部决策记录和反击影子的记录里找，第一次打开时读一遍，之后只读新加的行；只有规则 agent 自己的决策算触发 |
+| 安全限制     | 急停、你的键鼠优先、租约、画面够新、频率上限、守卫、自卫反击，各自现在的情况和参数                                                                                                                            |
+
+没有游戏、窗口最小化、没有新画面、窗口不是 1920x1080、没装 `detect` 或 `ocr`、没有数据库时，对应的项写原因，不显示最后一次的值。
+
+**可靠程度的标签**：
+
+| 标签                   | 意思                                                                                         |
+| ---------------------- | -------------------------------------------------------------------------------------------- |
+| 独立测试达标           | 在用途为 `holdout_test` 的数据集上评测过并达标，写成绩                                       |
+| 独立测试达标（旧版本） | 成绩是用旧版本的状态树测的，之后没有重新做独立测试；程序比较版本号，状态树升版后自动变成这个 |
+| 弱                     | 独立测试过，但不够单独拿来做判断                                                             |
+| 待实测                 | 只在调整集或看过的录像上测过，写明由哪个 Issue 实测                                          |
+| 样本少                 | 测过的都对，但种类很少                                                                       |
+| 不支持                 | 认不出                                                                                       |
+| 不看画面               | 由 Windows 接口得到                                                                          |
+
+**内容从哪里来**：层、状态、要素、阈值来自 `GAME_TREE`，规则名来自 `Rule` 和 `FightRule`，参数是这次运行实际用的值。要人写的只有 `packages/workbench/src/agl_workbench/catalog.toml`：中文说明、用到的检测、可靠程度和依据。
+
+什么时候改 `catalog.toml`（没改时 `test_catalog.py` 失败，并写明缺哪一条或多了哪一条）：
+
+- 新增、删除或改名一条规则、一个状态、一层，或者一个参数（`GatherParams`、`NodeDoneParams`、`FightParams`、`SafetyConfig`）。
+- 规则的说明里不写数字，把参数名写进 `params`，页面显示实际的值。每个参数至少要在一处显示。
+- 重新评测以后：改 `score`、`date`、`evidence`；和状态树有关的还要改 `tree_version`。拿不准时写低一级，没有独立测试的不能写 `holdout`。
+- 新增一种安全限制：`agl_workbench.catalog` 的 `Limit`、`catalog.toml` 的 `limits`、`agl_workbench.systems` 的 `_limits_now` 各加一项。
+
+`catalog.toml` 和代码对不上时，工作台照常启动，只有这一页写出问题。
+
+实测（2026-12-25，`kou-01`，录像画面按每秒 60 帧喂给一个不接游戏的工作台，守卫有租约，开着和关着各 3 段、每段 9.5 秒）：守卫两次检查的间隔中位数，关着是 139.5–139.7 毫秒，开着是 139.4–139.6 毫秒；战斗读数都是每秒 22.2 次。
 
 ## 知识库
 
@@ -560,6 +600,7 @@ uv run --group detect python -m agl_workbench.replay --from 2026-12-23 --run 202
 - 网页和 MCP 工具共用一个进程；录像组件 `agl_workbench.recorder`，画面存盘 `agl_workbench.evidence`。
 - 决策页和帧详情页（Issue #78）：读日志和对账 `agl_workbench.ledger`，存盘帧的索引 `agl_workbench.frames`，页面内容 `agl_workbench.browse`。
 - 实时检测页面 `agl_workbench.live`（看、后台时间线、定住的帧），误判标记的存盘 `agl_workbench.flags`（Issue #67、#79、#80）。
+- 检测和规则页面 `agl_workbench.systems`，说明文字和完整性检查 `agl_workbench.catalog`、`catalog.toml`，规则的最近触发 `agl_workbench.triggers`，agent 的检测器最近看到什么 `agl_workbench.nodes_seen`（Issue #153）。
 - 战斗读数的线程 `agl_workbench.combat`，基准头像的文件 `agl_workbench.avatars`（Issue #134）。
 - 反击影子 `agl_workbench.fight_shadow`，对比表 `agl_workbench.fight_report`（Issue #139）。import-linter 检查它们够不到输入库。
 - 当前地图的线程 `agl_workbench.zones`，登记过的地图的图片 `agl_workbench.zone_files`，`maps` 表的写入 `agl_workbench.db.maps`（Issue #92）。

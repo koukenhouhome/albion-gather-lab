@@ -1,0 +1,139 @@
+{% macro settings_list(settings) %}{% if settings %}
+<ul class="settings">
+  {% for s in settings %}
+  <li><span class="k">{{ s.name }}</span> <strong>{{ s.value }}</strong></li>
+  {% endfor %}
+</ul>
+{% endif %}{% endmacro %} {% macro uses(letters) %}{% for letter in letters %}<span
+  class="letter letter-{{ letter }}"
+  >{{ letter }}</span
+>{% else %}<span class="k">-</span>{% endfor %}{% endmacro %} {% macro fired(f) %}{% if f.trigger is
+not none and f.trigger.frame_id is not none %}<a
+  href="{{ frame_url(f.trigger.run_id, f.trigger.frame_id) }}"
+  >{{ f.text }}</a
+>{% else %}{{ f.text }}{% endif %}{% endmacro %} {% macro proof(p) %}
+<p class="proof">
+  {{ p.lines | join("；") }}。依据：{% for link in p.evidence %}<a
+    href="{{ link.url }}"
+    target="_blank"
+    rel="noopener noreferrer"
+    >{{ link.text }}</a
+  >{{ "" if loop.last else "、" }}{% endfor %}
+</p>
+{% endmacro %} {% for problem in view.problems %}
+<p class="alert-text" role="alert">{{ problem }}</p>
+{% endfor %}
+<div class="system-columns">
+  {% for system in view.systems %}
+  <section class="card system-{{ system.letter }}" aria-labelledby="system-{{ system.letter }}">
+    <h2 id="system-{{ system.letter }}">{{ system.letter }} {{ system.name }}</h2>
+    <p class="note">{{ system.asks }}方法：{{ system.how }}</p>
+    <p class="summary-now">{{ system.summary }}</p>
+    {% if system.notice %}
+    <p class="note">{{ system.notice }}</p>
+    {% endif %} {% for item in system.items %}
+    <details class="item" data-key="item-{{ item.key }}">
+      <summary id="item-{{ item.key }}">
+        <span class="line">
+          <span class="state {{ item.now.dot }}"><span class="dot"></span></span>
+          <span class="item-name">{{ item.name }}</span>
+          {% for tag in item.tags %}<span class="tag tag-{{ tag.tone }}">{{ tag.text }}</span>{%
+          endfor %}
+          <span class="now">{{ item.now.text }}</span>
+        </span>
+        <span class="about"
+          >{{ item.about }}{% if item.now.detail %}<span class="detail">{{ item.now.detail }}</span
+          >{% endif %}</span
+        >
+      </summary>
+      <div class="more">
+        {% if item.note %}
+        <p>{{ item.note }}</p>
+        {% endif %} {% if item.knowledge is not none %}
+        <p><a href="{{ item.knowledge.url }}">知识库：{{ item.knowledge.text }}</a></p>
+        {% endif %} {{ settings_list(item.settings) }} {% if item.proof is not none %}{{
+        proof(item.proof) }}{% endif %} {% for state in item.states %}
+        <div class="state-text">
+          <p>
+            <span class="{{ 'held' if state.held else '' }}">{{ state.name }}</span>
+            <code>{{ state.key }}</code>
+            <span class="tag tag-{{ state.proof.tag.tone }}">{{ state.proof.tag.text }}</span>
+          </p>
+          {% if state.note %}
+          <p>{{ state.note }}</p>
+          {% endif %}
+          <ul class="settings">
+            {% for name, threshold in state.elements %}
+            <li>
+              <code>{{ name }}</code>{% if threshold != "-" %}
+              <span class="num">{{ threshold }}</span>{% endif %}
+            </li>
+            {% endfor %}
+          </ul>
+          {{ proof(state.proof) }}
+        </div>
+        {% endfor %}
+      </div>
+    </details>
+    {% endfor %}
+  </section>
+  {% endfor %}
+</div>
+<p class="note">
+  状态树版本 {{ view.tree_version }}。辅助检测：{% for helper in view.helpers %}{{ helper.name
+  }}（{{ helper.about }}{% for s in helper.settings %}，{{ s.name }} {{ s.value }}{% endfor %}）{{
+  "。" if loop.last else "、" }}{% endfor %}
+</p>
+<div class="rule-columns">
+  <section class="card" aria-labelledby="rules-title">
+    <h2 id="rules-title">规则：根据检测结果决定做什么</h2>
+    <p class="note">点开一组看每条规则的条件、参数和最近一次触发；时间链接到那一帧。</p>
+    <div class="rule-row rule-head">
+      <span>规则</span><span>用到的检测</span><span>什么时候 → 做什么</span><span>最近触发</span>
+    </div>
+    {% for family in view.families %}
+    <h3 class="family">{{ family.name }}：{{ family.count }} 条，{{ family.mode }}</h3>
+    {% for group in family.groups %}
+    <details class="group" data-key="group-{{ group.key }}">
+      <summary id="group-{{ group.key }}" class="rule-row">
+        <span>{{ group.name }}（{{ group.rules | length }}）</span>
+        <span>{{ uses(group.uses) }}</span>
+        <span>{{ group.about }}</span>
+        <span>{{ fired(group.fired) }}</span>
+      </summary>
+      {% for rule in group.rules %}
+      <div class="rule-row rule">
+        <code>{{ rule.name }}</code>
+        <span>{{ uses(rule.uses) }}</span>
+        <div>{{ rule.when }} → {{ rule.does }} {{ settings_list(rule.settings) }}</div>
+        <span>{{ fired(rule.fired) }}</span>
+      </div>
+      {% endfor %}
+    </details>
+    {% endfor %} {% endfor %}
+    <p class="note">
+      采矿规则每次都先看 A，表里只标真正决定这一条的检测。反击规则里的 A 是“战斗读数”自己每秒看约 20
+      次的光圈和目标框，和状态树用同一套检测要素。
+    </p>
+  </section>
+  <section class="card" aria-labelledby="limits-title">
+    <h2 id="limits-title">安全限制</h2>
+    <p class="note">不管规则怎么决定，都要先过这一关。</p>
+    {% for limit in view.limits %}
+    <details class="item" data-key="limit-{{ limit.key }}">
+      <summary id="limit-{{ limit.key }}">
+        <span class="line">
+          <span class="state {{ limit.now.dot }}"><span class="dot"></span></span>
+          <span class="item-name">{{ limit.name }}</span>
+          <span class="now">{{ limit.now.text }}</span>
+        </span>
+        {% if limit.now.detail %}<span class="about">{{ limit.now.detail }}</span>{% endif %}
+      </summary>
+      <div class="more">
+        <p>{{ limit.about }}</p>
+        {{ settings_list(limit.settings) }}
+      </div>
+    </details>
+    {% endfor %}
+  </section>
+</div>

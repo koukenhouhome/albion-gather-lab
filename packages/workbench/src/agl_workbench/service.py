@@ -111,7 +111,7 @@ from typing import Final
 from pydantic import ValidationError
 
 from agl_agent.ocr import RecognizerFactory
-from agl_agent.policy import UNKNOWN_TARGET, GatherParams, TargetVerdict
+from agl_agent.policy import TICK_S, UNKNOWN_TARGET, GatherParams, TargetVerdict
 from agl_agent.state import ENGAGED, FIGHTING, GAME_TREE, Classification, Scene, has_picture
 from agl_agent.state.combat import KeptBaseline, Watched
 from agl_contracts import (
@@ -138,12 +138,15 @@ from agl_io.input import (
     LeaseDeniedError,
     LeaseEnd,
     Reason,
+    SafetyConfig,
 )
 from agl_io.window import GameProbe
 from agl_workbench.agent_host import AgentHost, AgentOutcome
 from agl_workbench.agent_task import DetectorFactory, RuleAgentTask
+from agl_workbench.archive.known import KnownMonster
 from agl_workbench.archive.monitor import ArchiveMonitor
 from agl_workbench.avatars import AvatarFiles
+from agl_workbench.catalog import RunSettings
 from agl_workbench.change import changed_regions
 from agl_workbench.combat import CombatMonitor
 from agl_workbench.db.database import Database, local_now
@@ -167,6 +170,7 @@ from agl_workbench.hands import (
     FocusToolResult,
     hint_for,
 )
+from agl_workbench.nodes_seen import NodeWatch
 from agl_workbench.recorder import Recorder, RecordingParams, Via
 from agl_workbench.screenshot import ImageFormat, Region, Screenshot, ScreenshotError, take
 from agl_workbench.status import (
@@ -260,6 +264,7 @@ class Workbench:
         no_detector: str = "the workbench was started without a node detector",
         agent_params: GatherParams | None = None,
         agent_tick_s: float | None = None,
+        safety: SafetyConfig | None = None,
         database: Database | None = None,
         recognizer: RecognizerFactory | None = None,
     ) -> None:
@@ -273,10 +278,11 @@ class Workbench:
         status in tests; `alert` the beep when the game cannot be brought to the foreground (Issue
         #39); `detector` loads the agent's node detector, and `no_detector` says why there is none
         (Issue #89); `agent_params` and `agent_tick_s` replace the agent's rules' settings and pace
-        in tests; `database` is the local database, started and closed with the workbench (Issue
-        #137); `recognizer` loads the model that reads the names of creatures for the archive,
-        which exists only with a database (Issue #127), and of zones without a picture (Issue
-        #92)."""
+        in tests; `safety` is what `controller` was made with, only to be shown (Issue #153), the
+        defaults when it was made without; `database` is the local database, started and closed with
+        the workbench (Issue #137); `recognizer` loads the model that reads the names of creatures
+        for the archive, which exists only with a database (Issue #127), and of zones without a
+        picture (Issue #92)."""
         self._eyes = eyes
         self._alert = alert or beep
         self._last_focus: tuple[FocusResult, bool, int] | None = None
@@ -295,6 +301,8 @@ class Workbench:
         self._no_detector = no_detector
         self._agent_params = agent_params
         self._agent_tick_s = agent_tick_s
+        self._safety = safety or SafetyConfig()
+        self._node_watch = NodeWatch(now_ns)
         self._agent_task: RuleAgentTask | None = None
         self._agent_evidence_problem: str | None = None
         """The last failure to save the agent's evidence; None while every save worked."""
@@ -505,6 +513,32 @@ class Workbench:
         window = self._eyes.probe().window
         return window is None or window.foreground
 
+    # --- for the page of detections and rules (Issue #153) ---------------------------------------
+
+    @property
+    def settings(self) -> RunSettings:
+        """The settings this run uses."""
+        return RunSettings(
+            gather=self._agent_params or GatherParams(),
+            fight=self._fight_shadow.params,
+            input=self._safety,
+            guard_interval_s=GUARD_INTERVAL_S,
+            guard_blind_s=GUARD_BLIND_S,
+            agent_tick_s=TICK_S if self._agent_tick_s is None else self._agent_tick_s,
+        )
+
+    @property
+    def node_watch(self) -> NodeWatch:
+        """What the agent's node detector found last; it runs only while the agent does."""
+        return self._node_watch
+
+    def known_target(self, reading: HudReading) -> KnownMonster | None:
+        """The archived creature that is the target now, or None; from memory."""
+        frame = self._eyes.latest()
+        if self._archive is None or frame is None:
+            return None
+        return self._archive.identify(frame, reading.target)
+
     # --- the agent (Issue #89) -----------------------------------------------------------------
 
     def start_agent(self) -> AgentStatus:
@@ -512,7 +546,8 @@ class Workbench:
         `AgentBusyError` while it runs. It takes the lease itself, once its detector is loaded."""
         if self._detector is None:
             raise AgentUnavailableError(self._no_detector)
-        task = RuleAgentTask(self, self._detector, self._agent_params, tick_s=self._agent_tick_s)
+        detector = self._node_watch.wrap(self._detector)
+        task = RuleAgentTask(self, detector, self._agent_params, tick_s=self._agent_tick_s)
         self._agent.start(task)
         self._agent_task = task
         self._agent_evidence_problem = None
@@ -952,6 +987,12 @@ class Workbench:
             )
             self._peeked = (probe, frame_id, peek)
             return peek
+
+    @property
+    def last_peek(self) -> Peek | None:
+        """The last look of `peek_state`, without looking; None before the first."""
+        with self._peek_lock:
+            return None if self._peeked is None else self._peeked[2]
 
     def record_decision(
         self,

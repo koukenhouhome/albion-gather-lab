@@ -1,0 +1,11 @@
+{% extends "base.html" %} {% block title %}检测和规则 · 工作台{% endblock %} {% block main_class
+%}systems{% endblock %} {% block content %}
+<h1>检测和规则</h1>
+<p class="note">
+  现在能认什么、可不可靠，按什么规则做，哪些限制挡着输入。名称、阈值和参数都从代码读；这一页只读，点开每一项看细节。
+</p>
+<div id="systems" class="poll" hx-get="/systems/state" hx-trigger="every 1s" hx-sync="this:drop">
+  {% include "systems_state.html" %}
+</div>
+<script src="/static/systems.js" defer></script>
+{% endblock %}

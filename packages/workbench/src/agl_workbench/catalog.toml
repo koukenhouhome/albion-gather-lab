@@ -1,0 +1,601 @@
+# What the page "检测和规则" (/systems, Issue #153) says in words. Names, thresholds and numbers come
+# from the code; `catalog.py` compares this file with the code and names whatever is missing or left
+# over, and test_catalog.py fails on it. How to change it: docs/WORKBENCH.md, "检测和规则页面".
+#
+# No numbers in the texts of rules and limits: name the setting in `params` and the page shows the
+# value this run uses.
+#
+# reliability.level:
+#   no_picture   told by Windows, not by the picture
+#   holdout      reached its goal on a `holdout_test` dataset; needs `score`
+#   weak         tested on one, but not good enough to decide on its own; needs `score`
+#   pending      only seen on tuning sets or recordings already looked at; `plan` says where it will
+#                be tested, or that nobody has planned it
+#   few          right so far, but on very few kinds; needs `score`
+#   unsupported  cannot be told at all
+# `tree_version` is the state tree the score was measured with: with another tree in the code the
+# page says "旧版本". When in doubt choose the lower level.
+
+# --- the three systems -------------------------------------------------------------------------
+
+[systems.A]
+name = "状态检测"
+asks = "现在是什么情况？"
+how = "看固定位置的颜色和图案"
+
+[systems.B]
+name = "资源检测"
+asks = "哪里有资源、哪一种、还能不能采？"
+how = "检测模型，加上跨帧的采完判定"
+
+[systems.C]
+name = "读数和文字"
+asks = "数字是多少、叫什么？"
+how = "字形比对、图片比对、文字识别"
+
+# --- A: one item per layer of the state tree, with every state of the layer --------------------
+
+[items.window]
+system = "A"
+name = "窗口"
+about = "游戏窗口在不在、看不看得见"
+
+[items.window.states.no_window]
+name = "没有窗口"
+reliability = { level = "no_picture", evidence = ["docs/modules/agent.md"], date = 2026-12-18 }
+
+[items.window.states.minimized]
+name = "最小化"
+reliability = { level = "no_picture", evidence = ["docs/modules/agent.md"], date = 2026-12-18 }
+
+[items.window.states.visible]
+name = "可见"
+reliability = { level = "no_picture", evidence = ["docs/modules/agent.md"], date = 2026-12-18 }
+
+[items.client]
+system = "A"
+name = "客户端"
+about = "客户端停在哪个大画面"
+
+[items.client.states.login]
+name = "登录"
+reliability = { level = "holdout", score = "27/27", tree_version = 4, evidence = ["docs/trials/2026-12-22-state-holdout-v3.md"], date = 2026-12-22 }
+
+[items.client.states.character_select]
+name = "选角色"
+reliability = { level = "holdout", score = "25/25", tree_version = 4, evidence = ["docs/trials/2026-12-22-state-holdout-v3.md"], date = 2026-12-22 }
+
+[items.client.states.loading]
+name = "加载"
+reliability = { level = "holdout", score = "23/23", tree_version = 4, evidence = ["docs/trials/2026-12-22-state-holdout-v3.md"], date = 2026-12-22 }
+
+[items.client.states.in_game]
+name = "游戏内"
+reliability = { level = "holdout", score = "289/299", tree_version = 4, evidence = ["docs/trials/2026-12-22-state-holdout-v3.md"], date = 2026-12-22 }
+
+[items.game]
+system = "A"
+name = "游戏内"
+about = "角色现在能不能操作"
+
+[items.game.states.operable]
+name = "可操作"
+reliability = { level = "holdout", score = "177/177", tree_version = 4, evidence = ["docs/trials/2026-12-22-state-holdout-v3.md"], date = 2026-12-22 }
+
+[items.game.states.gathering]
+name = "采集中"
+note = "只认得锡矿的读条图标，采别的资源会当成“施法中”"
+reliability = { level = "holdout", score = "32/32", tree_version = 4, evidence = ["docs/trials/2026-12-22-state-holdout-v3.md", "docs/trials/2026-12-23-cast-bar-icon.md"], date = 2026-12-22 }
+
+[items.game.states.channeling]
+name = "施法中"
+note = "召唤坐骑、站起来、技能等不是采锡矿的读条"
+reliability = { level = "pending", plan = "还没有安排", evidence = ["docs/trials/2026-12-23-cast-bar-icon.md"], date = 2026-12-23 }
+
+[items.game.states.occluded]
+name = "被面板挡住"
+reliability = { level = "holdout", score = "114/114", tree_version = 7, evidence = ["docs/trials/2026-12-22-state-holdout-v3.md"], date = 2026-12-22 }
+
+[items.game.states.engaged]
+name = "有目标或在战斗"
+note = "测的时候只看目标框，后来加了头像光圈"
+reliability = { level = "holdout", score = "26/27", tree_version = 4, evidence = ["docs/trials/2026-12-22-state-holdout-v3.md"], date = 2026-12-22 }
+
+[items.combat]
+system = "A"
+name = "战斗"
+about = "有目标时，是只选中还是已经打起来"
+
+[items.combat.states.selected]
+name = "只选中"
+reliability = { level = "pending", plan = "#142", evidence = ["docs/modules/agent.md"], date = 2026-12-25 }
+
+[items.combat.states.fighting]
+name = "战斗中"
+reliability = { level = "pending", plan = "#142", evidence = ["docs/modules/agent.md"], date = 2026-12-25 }
+
+# --- B -----------------------------------------------------------------------------------------
+
+[items.tin_available]
+system = "B"
+name = "锡矿：可采"
+about = "可信度够高才会去点"
+note = "测试集只有 26 帧，约 10 个不同的矿，没有空画面，所以量不出空地上会不会误报"
+label = "ore_t3_tin_available"
+params = ["gather.min_node_confidence"]
+reliability = { level = "holdout", score = "57/60", evidence = ["docs/models/tin_ore_v2.md"], date = 2026-12-22 }
+
+[items.tin_after]
+system = "B"
+name = "锡矿：已采空"
+about = "漏得多，所以不单独拿来做判断"
+note = "没有描边的残桩一个都认不出"
+label = "ore_t3_tin_after"
+reliability = { level = "weak", score = "8/14", evidence = ["docs/models/tin_ore_v2.md"], date = 2026-12-22 }
+
+[items.node_done]
+system = "B"
+name = "采完判定"
+about = "结合读条、残桩和画面平移，补上“已采空”的弱点"
+note = "测试集里只有锡矿，只在 Prospector's Hope 一处"
+params = ["node_done.radius_px", "node_done.confirm_s", "node_done.confirm_frames", "node_done.min_node_confidence", "node_done.same_place_px", "node_done.max_pan_px_s", "node_done.player"]
+reliability = { level = "holdout", score = "27/27", tree_version = 9, evidence = ["docs/datasets/node_done.md", "docs/modules/agent.md"], date = 2026-12-24 }
+
+[items.other_nodes]
+system = "B"
+name = "其他资源"
+about = "木头、石头、纤维、兽皮和其他矿都认不出"
+reliability = { level = "unsupported", evidence = ["docs/models/tin_ore_v2.md"], date = 2026-12-22 }
+
+# --- C -----------------------------------------------------------------------------------------
+
+[items.figures]
+system = "C"
+name = "血量、能量、等级"
+about = "读不准就报“未知”，不猜；目标等级只认 I、II、III"
+note = "调整集上 302 处数字全对"
+reliability = { level = "pending", plan = "#142", evidence = ["docs/modules/agent.md"], date = 2026-12-25 }
+
+[items.hits]
+system = "C"
+name = "挨打"
+about = "血量下降算挨打，头像变红只作佐证"
+note = "只在两段看过的录像上核对过"
+reliability = { level = "pending", plan = "#142", evidence = ["docs/modules/agent.md"], date = 2026-12-25 }
+
+[items.monster_name]
+system = "C"
+name = "怪物名称"
+about = "只能读出已选中的怪；和怪物档案对得上才显示名称"
+note = "没见过的名称能不能读对，没有验证过"
+reliability = { level = "few", score = "9 种", plan = "#142", evidence = ["docs/trials/2026-12-25-name-ocr.md", "docs/trials/2026-12-25-monster-archive.md"], date = 2026-12-25 }
+
+[items.zone]
+system = "C"
+name = "当前地图"
+about = "读不出时当作不允许反击"
+note = "4,437 次里报错 0 次；没见过的地图没有验证过"
+reliability = { level = "few", score = "3 张地图", plan = "#142", evidence = ["docs/trials/2026-12-25-zone-line.md"], date = 2026-12-25 }
+
+# --- detections that only help the rules ---------------------------------------------------------
+
+[[helpers]]
+name = "画面平移"
+about = "角色有没有在走"
+params = ["gather.move_px"]
+
+[[helpers]]
+name = "地面相似度"
+about = "绕行和挪一步时先选哪一侧"
+params = ["gather.side_margin", "gather.came_from_px", "gather.feet_px"]
+
+[[helpers]]
+name = "技能栏"
+about = "Q 能不能用，有没有东西挡着按键"
+
+# --- gathering rules: agl_agent.policy.Rule ------------------------------------------------------
+
+[groups.find]
+family = "gather"
+name = "找矿和点击"
+about = "看得到可采的锡矿 → 点最近的；看不到 → 确认几秒，再挪一步看"
+
+[groups.detour]
+family = "gather"
+name = "绕行"
+about = "点了以后走不动 → 从一侧绕过去，再点原来的矿"
+
+[groups.gather]
+family = "gather"
+name = "采集和采完"
+about = "出现采集读条 → 等它结束；判定采完 → 找下一个"
+
+[groups.give_up]
+family = "gather"
+name = "放弃这个矿"
+about = "走不到、点不到或采不起来 → 一段时间内不再点它"
+
+[groups.wait]
+family = "gather"
+name = "等待"
+about = "加载、画面判不出来或正在施法 → 等，不发输入"
+
+[groups.hand_back]
+family = "gather"
+name = "停手交还"
+about = "有目标或战斗、有面板、没有矿、连续失败、等太久 → 交还给你"
+
+[rules.gather.click_nearest_node]
+group = "find"
+uses = ["A", "B"]
+when = "可操作，看得到可信度够高、在能点的位置、不久前没有放弃过的可采锡矿；一轮采集结束而矿还没空时也算"
+does = "点离角色最近的一个"
+params = ["gather.min_node_confidence", "gather.round_grace_s", "gather.undecided_s"]
+
+[rules.gather.confirm_no_nodes]
+group = "find"
+uses = ["A", "B"]
+when = "可操作，看不到能点的矿"
+does = "不动，连续看够时间和帧数，确认不是漏看"
+params = ["gather.no_nodes_s", "gather.no_nodes_frames"]
+
+[rules.gather.step_aside]
+group = "find"
+uses = ["A", "B"]
+when = "确认没有能点的矿，而且点过上一个矿以后还没有挪过"
+does = "往最像地面的方向挪一步再看，排除矿被自己的名牌挡住"
+params = ["gather.step_aside_px"]
+
+[rules.gather.detour_left]
+group = "detour"
+uses = ["A", "B"]
+when = "点击后停着不走，也没有采集读条（目标已经在手边时多等一会儿）"
+does = "点左侧的绕行点。先试哪一侧：以前在附近走通过的，其次更像地面的，都分不出时先左"
+params = ["gather.stuck_s", "gather.reach_px", "gather.reach_grace_s", "gather.detour_offset_px", "gather.way_round_px"]
+
+[rules.gather.detour_right]
+group = "detour"
+uses = ["A", "B"]
+when = "和左侧绕行相同，轮到右侧时"
+does = "点右侧的绕行点；每侧最多试一次"
+params = ["gather.stuck_s", "gather.reach_px", "gather.reach_grace_s", "gather.detour_offset_px", "gather.way_round_px"]
+
+[rules.gather.click_after_detour]
+group = "detour"
+uses = ["A", "B"]
+when = "走到绕行点停下，或者一直没走动"
+does = "再点一次原来的矿，位置按现在看到的矿校正"
+params = ["gather.detour_settle_s", "gather.stuck_s", "gather.rematch_px"]
+
+[rules.gather.wait_gathering]
+group = "gather"
+uses = ["A"]
+when = "出现采集读条，包括游戏自己接着采"
+does = "等它结束，不再点"
+
+[rules.gather.node_done]
+group = "gather"
+uses = ["A", "B"]
+when = "读条消失，而且采完判定成立"
+does = "记下采完，存一段前后的画面，找下一个矿"
+params = ["node_done.confirm_s", "node_done.confirm_frames"]
+
+[rules.gather.detour_failed]
+group = "give_up"
+uses = ["A", "B"]
+when = "两侧都绕过，还是走不动"
+does = "放弃这个矿，一段时间内附近都不再点"
+params = ["gather.blacklist_ttl_s", "gather.blacklist_radius_px"]
+
+[rules.gather.gather_never_started]
+group = "give_up"
+uses = ["A"]
+when = "点击后过了很久还没有开始采集"
+does = "放弃这个矿"
+params = ["node_done.start_timeout_s", "gather.blacklist_ttl_s"]
+
+[rules.gather.target_off_screen]
+group = "give_up"
+uses = ["B"]
+when = "绕行之后要重新点时，矿在不能点的位置（小地图、技能栏、画面外等）"
+does = "放弃这个矿"
+params = ["gather.blacklist_ttl_s"]
+
+[rules.gather.wait_transition]
+group = "wait"
+uses = ["A"]
+when = "正在加载、没有画面，或者状态判不出来"
+does = "等画面稳定，不发输入"
+
+[rules.gather.wait_channeling]
+group = "wait"
+uses = ["A"]
+when = "正在施法，例如召唤坐骑"
+does = "等它结束，不打断"
+
+[rules.gather.no_nodes_in_view]
+group = "hand_back"
+uses = ["A", "B"]
+when = "挪过一步，仍然看不到能点的矿"
+does = "交还；不会自己走远去找"
+params = ["gather.no_nodes_s", "gather.no_nodes_frames"]
+
+[rules.gather.too_many_give_ups]
+group = "hand_back"
+uses = []
+when = "连续放弃了几个矿，中间一个都没采完"
+does = "交还"
+params = ["gather.max_give_ups"]
+
+[rules.gather.gather_too_long]
+group = "hand_back"
+uses = ["A"]
+when = "一个矿采得太久"
+does = "交还"
+params = ["gather.gather_timeout_s"]
+
+[rules.gather.channeling_too_long]
+group = "hand_back"
+uses = ["A"]
+when = "施法一直不结束"
+does = "交还"
+params = ["gather.channeling_timeout_s"]
+
+[rules.gather.dropped_to_login]
+group = "hand_back"
+uses = ["A"]
+when = "掉回登录或选角色画面"
+does = "立即交还，登录由你来做"
+
+[rules.gather.engaged]
+group = "hand_back"
+uses = ["A"]
+when = "有目标框，或头像有战斗光圈"
+does = "交还；守卫通常更早一步收回租约，那时记的是 lost_input，不算这条规则"
+
+[rules.gather.occluded]
+group = "hand_back"
+uses = ["A"]
+when = "有面板挡住画面"
+does = "交还，不去关面板"
+
+[rules.gather.transition_watchdog]
+group = "hand_back"
+uses = ["A"]
+when = "加载、没有画面或判不出来，一直不恢复"
+does = "交还"
+params = ["gather.watchdog_timeout_s"]
+
+[rules.gather.input_refused]
+group = "hand_back"
+uses = []
+when = "点击连续被输入层拒绝，例如游戏切不到前台"
+does = "交还，不无限重试"
+params = ["gather.max_refused_clicks"]
+
+# --- fight rules: agl_agent.policy.FightRule -----------------------------------------------------
+
+[groups.strike]
+family = "fight"
+name = "出手"
+about = "被已确认的怪攻击，地图也允许 → 按 Q，不能用时按空格键"
+
+[groups.hold]
+family = "fight"
+name = "等待"
+about = "刚打过、目标还没认出、有东西挡着 → 先不按"
+
+[groups.stop]
+family = "fight"
+name = "停手"
+about = "血量低、打太久、没效果、认不出目标、地图不允许 → 停手，交还给你"
+
+[groups.over]
+family = "fight"
+name = "结束"
+about = "光圈和目标框都消失 → 这一场结束"
+
+[rules.fight.fight_start]
+group = "strike"
+uses = ["A", "C"]
+when = "在战斗中，目标是档案里已确认的怪"
+does = "开始还手；同一场里换了目标会再记一次"
+params = ["fight.healed_share"]
+
+[rules.fight.attack_q]
+group = "strike"
+uses = ["A", "C"]
+when = "目标已确认，离上次攻击够久，Q 的图标显示能用，能量够"
+does = "按 Q"
+params = ["fight.attack_every_s", "fight.q_energy"]
+
+[rules.fight.attack_basic]
+group = "strike"
+uses = ["A", "C"]
+when = "和按 Q 一样，但 Q 不能用、看不出能不能用，或者能量不够、读不出"
+does = "按空格键（普通攻击）"
+params = ["fight.attack_every_s", "fight.q_energy"]
+
+[rules.fight.wait_effect]
+group = "hold"
+uses = ["A", "C"]
+when = "刚攻击过"
+does = "等到可以再攻击"
+params = ["fight.attack_every_s"]
+
+[rules.fight.wait_target]
+group = "hold"
+uses = ["A", "C"]
+when = "在战斗中，但目标框没出现、还没认出是什么怪，或者目标已经死了"
+does = "等待"
+
+[rules.fight.wait_busy]
+group = "hold"
+uses = ["A", "C"]
+when = "有技能读条、有面板、骑着坐骑、技能图标正在闪，或者自己的血量这一刻读不出"
+does = "等待"
+
+[rules.fight.fight_unreadable]
+group = "stop"
+uses = ["C"]
+when = "自己的血量一直读不出"
+does = "停手：没有血量，其他停手规则都不管用"
+params = ["fight.unreadable_s"]
+
+[rules.fight.fight_low_hp]
+group = "stop"
+uses = ["C"]
+when = "自己的血量太低"
+does = "停手"
+params = ["fight.min_health"]
+
+[rules.fight.fight_map_not_allowed]
+group = "stop"
+uses = ["A", "C"]
+when = "不在允许反击的地图，或者不知道在哪"
+does = "停手"
+
+[rules.fight.fight_too_long]
+group = "stop"
+uses = ["A", "C"]
+when = "和同一个目标打得太久；目标按血量上限区分，两只同种的怪合在一起算"
+does = "停手"
+params = ["fight.max_fight_s"]
+
+[rules.fight.fight_no_target]
+group = "stop"
+uses = ["A"]
+when = "在战斗中，但一直没有目标框"
+does = "停手"
+params = ["fight.no_target_s"]
+
+[rules.fight.fight_unknown_target]
+group = "stop"
+uses = ["A", "C"]
+when = "目标在档案里只是候选，或者一直没认出来"
+does = "停手"
+params = ["fight.unknown_target_s"]
+
+[rules.fight.fight_no_effect]
+group = "stop"
+uses = ["C"]
+when = "连续几次攻击，目标都没掉血；影子模式里数的是你放的技能"
+does = "停手，可能是打不到"
+params = ["fight.no_effect_attacks"]
+
+[rules.fight.fight_over]
+group = "over"
+uses = ["A"]
+when = "光圈和目标框都消失了一段时间"
+does = "这一场结束"
+params = ["fight.over_s"]
+
+# --- safety limits: agl_workbench.systems.Limit --------------------------------------------------
+
+[limits.stop]
+name = "急停"
+about = "工作台每次启动都停着；按下停止键后，谁都不能发输入"
+params = ["input.hotkey", "input.consent_quiet_s"]
+
+[limits.human]
+name = "你的键鼠优先"
+about = "你一动键盘或鼠标，就收回租约；安静一段时间后才能再申请"
+params = ["input.human_quiet_s"]
+
+[limits.lease]
+name = "租约"
+about = "同一时间只有一方能发输入，不用就会到期"
+params = ["input.lease_s", "input.max_hold_s", "input.echo_timeout_s"]
+
+[limits.fresh]
+name = "画面够新"
+about = "依据的画面太旧，或者要点的地方已经变了，就拒绝这次输入"
+params = ["input.latest_frame_max_age_s", "input.frame_max_age_s", "input.target_region_px", "input.target_change_threshold", "input.cursor_settle_s", "input.focus_settle_s"]
+
+[limits.rate]
+name = "频率上限"
+about = "超过就拒绝；代码里另有一个任何设置都不能超过的上限"
+params = ["input.rate_per_s", "input.burst", "input.hard_rate_per_s"]
+
+[limits.guard]
+name = "守卫"
+about = "有人持有租约时不停地看最新画面，看到目标框或战斗光圈、看不到画面、自己出错，都收回租约"
+params = ["guard.interval_s", "guard.blind_s", "agent.tick_s"]
+
+[limits.self_defence]
+name = "自卫反击"
+about = "反击规则现在只在影子模式里跑：写下打算按什么，不申请租约，不按键"
+
+# --- settings: [what it is, unit]; unit "%" shows a share as a percentage --------------------------
+
+[params.gather]
+min_node_confidence = ["可采锡矿的可信度至少", ""]
+no_nodes_s = ["看不到矿，连续看", "秒"]
+no_nodes_frames = ["并且至少看", "帧"]
+move_px = ["两帧之间平移超过这么多算在走", "像素"]
+stuck_s = ["没走动多久算卡住", "秒"]
+reach_px = ["离角色多近算在手边", "像素"]
+reach_grace_s = ["在手边时等读条", "秒"]
+detour_offset_px = ["绕行点偏离直线", "像素"]
+side_margin = ["两侧相似度至少差多少才分先后", ""]
+came_from_px = ["在角色身后多远取参考地面", "像素"]
+feet_px = ["脚在角色中心下方", "像素"]
+way_round_px = ["离上次卡住的地方多近，算同一处", "像素"]
+step_aside_px = ["挪一步的距离", "像素"]
+detour_settle_s = ["走动后停下多久算到了", "秒"]
+rematch_px = ["重新点时，多近的矿算同一个", "像素"]
+max_give_ups = ["连续放弃", "个"]
+blacklist_ttl_s = ["放弃后多久不再点", "秒"]
+blacklist_radius_px = ["放弃的位置周围多大范围不点", "像素"]
+watchdog_timeout_s = ["过渡画面最长", "秒"]
+channeling_timeout_s = ["施法最长", "秒"]
+round_grace_s = ["一轮结束后，先等游戏自己接着采", "秒"]
+undecided_s = ["读条消失后还判不出采没采完，最多等", "秒"]
+gather_timeout_s = ["一个矿最长", "秒"]
+max_refused_clicks = ["连续被拒绝", "次"]
+
+[params.node_done]
+player = ["角色在画面上的位置（客户区像素）", ""]
+radius_px = ["离角色多近的矿算正在采的", "像素"]
+confirm_s = ["矿不见了至少持续", "秒"]
+confirm_frames = ["并且至少", "帧"]
+min_node_confidence = ["判采完时，矿的可信度至少", ""]
+same_place_px = ["两帧里相差多近算同一个矿", "像素"]
+max_pan_px_s = ["画面平移最快", "像素/秒"]
+start_timeout_s = ["点击后最多等多久开始采", "秒"]
+
+[params.fight]
+attack_every_s = ["两次攻击至少间隔", "秒"]
+max_fight_s = ["和同一个目标最多打", "秒"]
+min_health = ["自己的血量低于", "%"]
+no_effect_attacks = ["连续没效果", "次"]
+unknown_target_s = ["认不出目标最多等", "秒"]
+no_target_s = ["没有目标框最多等", "秒"]
+unreadable_s = ["血量读不出最多等", "秒"]
+over_s = ["光圈和目标框消失", "秒"]
+q_energy = ["按 Q 要的能量至少", ""]
+healed_share = ["目标血量跳高超过上限的这么多，算同种的另一只", "%"]
+
+[params.input]
+rate_per_s = ["每秒最多", "次"]
+burst = ["短时间内最多连发", "次"]
+hard_rate_per_s = ["任何设置都不能超过每秒", "次"]
+lease_s = ["不用就到期", "秒"]
+human_quiet_s = ["你停手多久后才能申请租约", "秒"]
+hotkey = ["停止键", ""]
+frame_max_age_s = ["依据的画面最旧", "秒"]
+latest_frame_max_age_s = ["最新画面最旧", "秒"]
+target_region_px = ["比对目标周围的边长", "像素"]
+target_change_threshold = ["那块画面的平均变化最多（0–255）", ""]
+max_hold_s = ["一个键最长按住", "秒"]
+echo_timeout_s = ["发出的输入多久看不到回音就急停", "秒"]
+cursor_settle_s = ["鼠标最多用多久到位", "秒"]
+focus_settle_s = ["切到前台，每种方法最多等", "秒"]
+consent_quiet_s = ["经你同意解除急停前，要安静", "秒"]
+
+[params.guard]
+interval_s = ["每次检查之间等", "秒"]
+blind_s = ["多久没有新画面就收回租约", "秒"]
+
+[params.agent]
+tick_s = ["agent 自己每隔多久看一次", "秒"]
