@@ -2,7 +2,7 @@
 
     uv run python -m agl_workbench.db status
     uv run python -m agl_workbench.db backup --reason manual
-    uv run python -m agl_workbench.db backup --reason issue --issue 127
+    uv run python -m agl_workbench.db backup --reason issue --issue 127 --if-changed
     uv run python -m agl_workbench.db list
     uv run python -m agl_workbench.db check [<backup file>]
     uv run python -m agl_workbench.db restore <backup file>     # the workbench must be stopped
@@ -79,6 +79,11 @@ def _parser() -> argparse.ArgumentParser:
     backup.add_argument("--reason", choices=("manual", "issue"), default="manual")
     backup.add_argument(
         "--issue", type=int, nargs="+", default=[], help="with --reason issue; the first names it"
+    )
+    backup.add_argument(
+        "--if-changed",
+        action="store_true",
+        help="skip when the newest backup but the daily ones is the same",
     )
     commands.add_parser("list", help="the backups, newest first")
     check = commands.add_parser("check", help="check the database, or one backup, for damage")
@@ -171,6 +176,9 @@ def _backup(files: DatabaseFiles, args: argparse.Namespace) -> int:
         raise ConfigError("--reason issue needs --issue <number>, and --issue needs that reason")
     files.existing()
     folder = _needed_folder(args.backup_root, files)
+    if args.if_changed and (same := folder.unchanged_since()) is not None:
+        print(f"skipped: nothing has changed since {same.file}")
+        return 0
     info = folder.create(reason, commit=_commit(), moment=local_now(), issues=issues)
     print(f"backed up: {folder.root / info.file} (checked)")
     print(f"rows {sum(info.rows.values())}, pictures {info.images}, {info.size_bytes} bytes")

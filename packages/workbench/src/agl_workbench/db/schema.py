@@ -7,6 +7,7 @@ merged are never edited: a database that has run one would not run it again.
 """
 
 import contextlib
+import hashlib
 import re
 import sqlite3
 import urllib.parse
@@ -121,6 +122,19 @@ def row_counts(conn: sqlite3.Connection) -> dict[str, int]:
         name: int(conn.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0])
         for name in table_names(conn)
     }
+
+
+def content_digest(conn: sqlite3.Connection) -> str:
+    """The same text for two databases with the same version and the same rows (Issue #138).
+
+    Files cannot be compared instead: a backup is laid out differently from the database it was
+    made of. Every table starts with its key, so sorting by the first column fixes the order."""
+    digest = hashlib.sha256(str(schema_version(conn)).encode())
+    for name in table_names(conn):
+        digest.update(f"\n{name}\n".encode())
+        for row in conn.execute(f'SELECT * FROM "{name}" ORDER BY 1'):
+            digest.update(repr(row).encode())
+    return digest.hexdigest()
 
 
 def problems(conn: sqlite3.Connection) -> list[str]:
