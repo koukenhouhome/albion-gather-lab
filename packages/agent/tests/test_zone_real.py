@@ -8,6 +8,7 @@ the optional `ocr` dependency group as well:
 
 import importlib.util
 import os
+from dataclasses import replace
 from itertools import groupby
 from pathlib import Path
 
@@ -55,6 +56,23 @@ def test_eight_passages_never_show_the_old_zone(sheets: dict[str, Sheet]) -> Non
     score = play(sheet)
     assert (score.wrong, score.found_wrongly, score.late) == ([], [], [])
     assert score.unknown == 2 * 9  # two looks of every visit pass before it is confirmed
+
+
+def test_a_tooltip_over_the_name_teaches_nothing(data_root: Path, sheets: dict[str, Sheet]) -> None:
+    """Cover more and more of the right end of real lines: no cut-off name may be learned."""
+    if importlib.util.find_spec("onnxruntime") is None:
+        pytest.skip("the ocr dependency group is not installed (uv run --group ocr)")
+    if not (data_root / load_manifest(MANIFEST).get(MODEL_ID).path).exists():
+        pytest.skip(f"{MODEL_ID} is not in {data_root}")
+    recognizer = load_recognizer(data_root, MANIFEST)
+    for start in (130, 150, 170, 190, 210):
+        lines = tuple(
+            replace(line, picture=line.picture.copy()) for line in sheets[CROSSINGS].lines
+        )
+        for line in lines:
+            line.picture[:, start:] = 20
+        score = play(Sheet("covered", lines), lambda: recognizer, from_nothing=True)
+        assert (score.learned, score.wrong) == ([], [])
 
 
 def test_learning_from_nothing_finds_the_right_names_and_no_others(

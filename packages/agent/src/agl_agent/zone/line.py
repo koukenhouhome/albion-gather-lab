@@ -55,6 +55,11 @@ _NAME_GAP: Final = 22
 """From the diamond's left corner to where a name can start, over the diamond's right corner."""
 NAME_END: Final = 220
 """Where the clock starts."""
+_COLON: Final = (slice(6, 22), slice(239, 245))
+"""The clock's colon, the one part of the right end that never changes."""
+MIN_COLON: Final = 0.8
+"""How alike its ink must be to the reference's. On 4,437 labelled lines it is at 0.88 or more, but
+for 10 with a busy scene behind it (0.63 or less) and 20 with a tooltip over it (0.21 or less)."""
 _COLUMN_INK: Final = 1.0
 """A column with less ink than this is blank; the thinnest letter has about twice as much."""
 
@@ -129,6 +134,14 @@ class ZoneLine:
         return self.name_from + int(inked[0]), self.name_from + int(inked[-1]) + 1
 
     @property
+    def clock_shown(self) -> bool:
+        """Whether the clock behind the name is in the picture. When it is not, a tooltip may cover
+        the end of the name too, and what is left can look like a whole name ("Fractured")."""
+        rows, columns = _COLON
+        area = self.ink[rows, columns.start - 1 : columns.stop + 1]
+        return float(_likeness(area, _colon).max()) >= MIN_COLON
+
+    @property
     def tier(self) -> int | None:
         """The Roman numeral left of the diamond, when it is made of upright strokes alone: I, II
         or III. None for the others, which nobody has seen yet, and when it cannot be read."""
@@ -164,6 +177,9 @@ def ink_of(picture: BgrImage) -> Ink:
     return np.asarray(1.0 - grey / np.maximum(paper, 1.0), dtype=np.float32)
 
 
+_colon = ink_of(_reference)[_COLON]
+
+
 def read_line(picture: BgrImage) -> ZoneLine | None:
     """The line in a cut-out of `ZONE_LINE_RECT`; None when it is not there."""
     if int(picture.max()) < MIN_BRIGHT:
@@ -196,7 +212,7 @@ def find_line(frame: Frame) -> ZoneLine | None:
 
 
 def _likeness(
-    area: BgrImage, template: BgrImage, mask: NDArray[np.float32] | None = None
+    area: BgrImage | Ink, template: BgrImage | Ink, mask: NDArray[np.float32] | None = None
 ) -> NDArray[np.float32]:
     """Normalised correlation at every column the template fits in; 0 where the area is flat."""
     if mask is None:

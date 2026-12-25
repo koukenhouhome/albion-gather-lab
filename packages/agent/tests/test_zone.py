@@ -11,6 +11,7 @@ from agl_agent.ocr import OcrGroupMissingError, TextRecognizer
 from agl_agent.ocr.testing import FakeTextRecognizer
 from agl_agent.zone import (
     SELF_DEFENCE_ZONES,
+    ZONE_LINE_RECT,
     KnownZone,
     KnownZones,
     ZoneLine,
@@ -294,6 +295,26 @@ def test_what_is_not_written_like_a_name_is_never_learned(text: str) -> None:
     for scene in range(1, 3 * LEARN_SCENES):
         look = looks.show(NEW, scene)
         assert (look.learned, look.reading.problem) == (None, ZoneProblem.NOT_READ)
+
+
+def test_a_half_covered_name_is_not_learned() -> None:
+    """A tooltip over the right end leaves "Amber", which is written like a name."""
+    looks = Looks(lambda _: "Amber")
+    for scene in range(1, 3 * LEARN_SCENES):
+        pixels = draw_zone(NEW, scene)
+        rect = ZONE_LINE_RECT
+        pixels[rect.y : rect.y + rect.height, rect.x + 150 : rect.x + rect.width, :3] = 20
+        look = looks.reader.look(make_frame(scene, scene, GEOMETRY, pixels))
+        assert (look.learned, look.reading.problem) == (None, ZoneProblem.NOT_SHOWN)
+    assert looks.ocr.seen == []
+
+
+@pytest.mark.parametrize("name", [HOPE, GROUND, CROSS, NEW])
+def test_the_clock_is_told_from_a_panel_with_writing(name: str) -> None:
+    picture = draw_line(name)
+    assert line_of(picture).clock_shown
+    picture[:, 222:262] = picture[:, 110:150]
+    assert not line_of(picture).clock_shown
 
 
 def test_the_three_cuts_must_agree() -> None:

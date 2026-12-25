@@ -10,7 +10,8 @@ Rules, all of them so that a wrong or an old zone is never reported:
 - A zone without one is read by the text recogniser. Its name counts only after `LEARN_SCENES`
   looks in a row with the same name before different scenery: the strip is translucent, so while the
   player stands still every look shows the same picture and would repeat the same mistake. Then a
-  picture of it is kept, and the zone is known from there on.
+  picture of it is kept, and the zone is known from there on. A name is read only while the clock
+  behind it is in the picture too: the visible half of a covered name reads like a name.
 
 A `ZoneReader` keeps no time and starts no thread. Give it one frame at a time, in order.
 """
@@ -121,6 +122,9 @@ class ZoneReader:
     # --- a line without a fitting picture --------------------------------------------------------
 
     def _read(self, frame: Frame, line: ZoneLine) -> ZoneLook:
+        if not line.clock_shown:
+            self._forget()
+            return ZoneLook(_unknown(frame, ZoneProblem.NOT_SHOWN))
         scene = _scene(line)
         study = self._study
         if study is not None and any(_same(scene, seen) for seen in study.scenes):
