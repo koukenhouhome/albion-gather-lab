@@ -17,6 +17,7 @@ from agl_io.input import InputController, SafetyConfig
 from agl_io.testing import CLIENT
 from agl_workbench import __main__, systems, web
 from agl_workbench.catalog import CatalogError
+from agl_workbench.knowledge import TABS
 from agl_workbench.service import SNAPSHOTS_KEPT
 from agl_workbench.systems import ItemView, SystemsMonitor, SystemsView, ago_text
 from agl_workbench.testing import RUN_ID, WorkbenchRig, call_mcp, ready_to_act
@@ -92,6 +93,17 @@ def test_every_item_says_how_reliable_it_is_and_links_the_evidence(rig: Workbenc
     assert [t.text for t in shown["combat"].tags] == ["待实测 #142"]
     # Decision 1: measured with an older tree. And the untested state does not hide behind it.
     assert [t.text for t in shown["game"].tags] == ["独立测试达标（旧版本） 4/5", "待实测 1/5"]
+
+
+def test_the_monsters_name_links_to_the_knowledge_base(
+    rig: WorkbenchRig, client: TestClient
+) -> None:
+    linked = {k: i.knowledge for k, i in items(view(rig)).items() if i.knowledge is not None}
+    assert list(linked) == ["monster_name"]
+    link = linked["monster_name"]
+    assert link.url in {tab.path for tab in TABS}
+    assert f'<a href="{link.url}">知识库：怪物</a>' in client.get("/systems/state").text
+    assert client.get(link.url).status_code == 200
 
 
 # --- criterion 4: the settings of this run -------------------------------------------------------

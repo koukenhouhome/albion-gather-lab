@@ -49,6 +49,8 @@ not none and f.trigger.frame_id is not none %}<a
       <div class="more">
         {% if item.note %}
         <p>{{ item.note }}</p>
+        {% endif %} {% if item.knowledge is not none %}
+        <p><a href="{{ item.knowledge.url }}">知识库：{{ item.knowledge.text }}</a></p>
         {% endif %} {{ settings_list(item.settings) }} {% if item.proof is not none %}{{
         proof(item.proof) }}{% endif %} {% for state in item.states %}
         <div class="state-text">

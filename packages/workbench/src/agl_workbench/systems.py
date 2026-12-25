@@ -35,6 +35,7 @@ from agl_workbench.catalog import (
     tree_layers,
     value_text,
 )
+from agl_workbench.knowledge import MONSTERS_PATH, TABS
 from agl_workbench.live import STALE_READING_S, gauge_text
 from agl_workbench.nodes_seen import NodesSeen
 from agl_workbench.service import Workbench
@@ -48,6 +49,9 @@ OLD_PICTURE_S: Final = 2.0
 HIT_SHOWN_S: Final = 10.0
 SOURCE_URL: Final = "https://github.com/koukenhouhome/albion-gather-lab/blob/main/"
 """Where the evidence can be read: the repository is public (ADR 0002)."""
+
+_KNOWLEDGE: Final[Mapping[str, str]] = {"monster_name": MONSTERS_PATH}
+"""Item -> the page of the knowledge base about what it recognises. The zone's comes with #158."""
 
 type Dot = Literal["on", "off", "alert"]
 type Tone = Literal["good", "warn", "bad", "plain"]
@@ -124,6 +128,8 @@ class ItemView:
     states: tuple[StateView, ...]
     proof: Proof | None
     settings: tuple[Setting, ...]
+    knowledge: Link | None
+    """The page of the knowledge base about what it recognises."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -655,6 +661,9 @@ def _item_view(
         states=states,
         proof=None if item.reliability is None else _proof(item.reliability),
         settings=settings,
+        knowledge=next(
+            (Link(tab.label, tab.path) for tab in TABS if tab.path == _KNOWLEDGE.get(key)), None
+        ),
     )
 
 
