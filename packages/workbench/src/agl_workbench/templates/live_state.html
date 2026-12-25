@@ -52,11 +52,29 @@
         />
         {% endfor %}
       </g>
-      {% endfor %}
+      {% endfor %} {% if view.zone %}
+      <g class="region {{ 'seen' if view.zone.seen else 'unseen' }}" data-features="zone_line">
+        <title>当前地图：{{ view.zone.text }}</title>
+        <rect
+          x="{{ view.zone.rect.x }}"
+          y="{{ view.zone.rect.y }}"
+          width="{{ view.zone.rect.width }}"
+          height="{{ view.zone.rect.height }}"
+        />
+      </g>
+      {% endif %}
     </svg>
   </div>
   {% endif %}
 </div>
+
+{% if view.zone %}
+<p class="zone" data-features="zone_line">
+  当前地图（小地图下面那一行）：<span class="{{ 'held' if view.zone.seen else 'unknown' }}"
+    >{{ view.zone.text }}</span
+  >
+</p>
+{% endif %}
 
 <section class="combat timeline">
   <h2>战斗读数（左上角，和下面的状态树分开读）</h2>
