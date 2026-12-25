@@ -38,10 +38,15 @@ class NodeWatch:
         self._last: NodesSeen | None = None
 
     def wrap(self, factory: DetectorFactory) -> DetectorFactory:
-        """`factory` for a new run: what an earlier one saw is forgotten."""
-        with self._lock:
-            self._last = None
-        return lambda: _Watched(factory(), self._note)
+        """`factory` for a new run. What an earlier run saw is forgotten when the new one loads its
+        detector, not before: the host may refuse to start it."""
+
+        def load() -> NodeDetector:
+            with self._lock:
+                self._last = None
+            return _Watched(factory(), self._note)
+
+        return load
 
     def last(self) -> NodesSeen | None:
         """The last detections; None before the first of this run. Check their age, and whether

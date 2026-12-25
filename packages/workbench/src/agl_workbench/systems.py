@@ -232,7 +232,7 @@ class SystemsMonitor:
         def shown(names: tuple[str, ...]) -> tuple[Setting, ...]:
             return tuple(_setting(catalog, name, values[name]) for name in names)
 
-        path = self._path()
+        path, tree_problem = self._path()
         now = {
             **_layers_now(catalog, path, status),
             **_nodes_now(catalog, status, self._workbench.node_watch.last(), self._ns(), settings),
@@ -240,8 +240,8 @@ class SystemsMonitor:
         }
         held = {layer.state for layer in path if layer.state is not None}
         summaries: Mapping[SystemId, str] = {
-            "A": _path_summary(catalog, path),
-            "B": now["tin_available"].text,
+            "A": _path_summary(catalog, path, status),
+            "B": _nodes_summary(now["tin_available"], status),
             "C": _readings_summary(now, status),
         }
         systems = tuple(
@@ -277,7 +277,7 @@ class SystemsMonitor:
                 )
                 for limit in Limit
             ),
-            problems=() if problem is None else (problem,),
+            problems=tuple(p for p in (tree_problem, problem) if p is not None),
         )
 
     # --- now ------------------------------------------------------------------------------------
@@ -285,11 +285,15 @@ class SystemsMonitor:
     def _ns(self) -> int:
         return self._workbench.now_ns()
 
-    def _path(self) -> tuple[LayerResult, ...]:
+    def _path(self) -> tuple[tuple[LayerResult, ...], str | None]:
+        """What the tree concluded, or nothing and why it failed: the rest is still worth seeing."""
         peek = self._workbench.last_peek
         if peek is None or self._ns() - peek.at_ns > PEEK_AGE_S * 1e9:
-            peek = self._workbench.peek_state()
-        return peek.result.path
+            try:
+                peek = self._workbench.peek_state()
+            except Exception as error:
+                return (), f"状态树出错：{type(error).__name__}: {error}"
+        return peek.result.path, None
 
     def _readings_now(self, status: WorkbenchStatus, zone_text: str) -> dict[str, Now]:
         """System C. Each says why when it cannot tell."""
@@ -468,6 +472,8 @@ def _layers_now(
     catalog: Catalog, path: tuple[LayerResult, ...], status: WorkbenchStatus
 ) -> dict[str, Now]:
     """System A: what each layer of the tree concluded, or why it was not asked."""
+    if not path:
+        return dict.fromkeys(tree_layers(), Now("出错", "alert", "状态树出错"))
     blocked = no_picture(status)
     results = {layer.layer: layer for layer in path}
     now: dict[str, Now] = {}
@@ -491,7 +497,11 @@ def _layers_now(
     return now
 
 
-def _path_summary(catalog: Catalog, path: tuple[LayerResult, ...]) -> str:
+def _path_summary(catalog: Catalog, path: tuple[LayerResult, ...], status: WorkbenchStatus) -> str:
+    if not path:
+        return "出错"
+    if (blocked := no_picture(status)) is not None:
+        return f"{blocked.text}：{blocked.detail}"
     names = [
         "判不出来" if layer.state is None else catalog.items[layer.layer].states[layer.state].name
         for layer in path
@@ -546,6 +556,12 @@ def _nodes_now(
         near = f"最近的 {min(found):.0f} 像素" if found else ""
         counts[key] = Now(f"{len(found)} 个", "on" if found else "off", near)
     return {**counts, "node_done": done, **unsupported}
+
+
+def _nodes_summary(tin: Now, status: WorkbenchStatus) -> str:
+    if not status.agent.running or not tin.text.endswith("个"):
+        return tin.text
+    return "，".join(filter(None, [f"锡矿 {tin.text}", tin.detail]))
 
 
 def _figures_now(reading: HudReading) -> Now:

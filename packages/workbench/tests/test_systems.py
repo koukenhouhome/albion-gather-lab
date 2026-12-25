@@ -13,8 +13,9 @@ from fastapi.testclient import TestClient
 from agl_agent.nodes import RawDetection
 from agl_agent.policy import GatherParams
 from agl_agent.state.combat.testing import draw_hud
+from agl_io.input import InputController, SafetyConfig
 from agl_io.testing import CLIENT
-from agl_workbench import systems, web
+from agl_workbench import __main__, systems, web
 from agl_workbench.catalog import CatalogError
 from agl_workbench.service import SNAPSHOTS_KEPT
 from agl_workbench.systems import ItemView, SystemsMonitor, SystemsView, ago_text
@@ -136,7 +137,9 @@ def test_an_old_picture_is_not_now(rig: WorkbenchRig) -> None:
     rig.workbench.combat.look_once()
     assert items(view(rig))["figures"].now.text.startswith("HP ")
     rig.clock.advance(10)
-    shown = items(view(rig))
+    old = view(rig)
+    assert old.systems[0].summary == "没有新画面：最后一帧在 10 秒前"
+    shown = items(old)
     assert shown["figures"].now.text == "没有新画面"
     assert shown["game"].now.detail == "最后一帧在 10 秒前"
 
@@ -178,7 +181,9 @@ def test_nodes_are_shown_only_while_the_agent_runs(rig: WorkbenchRig) -> None:
     frame = rig.eyes.latest()
     assert frame is not None
     assert len(detector.detect(frame.pixels[..., :3])) == 3  # passed on unchanged
-    shown = items(monitor.view(running, ""))
+    both = monitor.view(running, "")
+    assert both.systems[1].summary == "锡矿 1 个，最近的 300 像素"
+    shown = items(both)
     assert (shown["tin_available"].now.text, shown["tin_available"].now.detail) == (
         "1 个",
         "最近的 300 像素",
@@ -187,7 +192,9 @@ def test_nodes_are_shown_only_while_the_agent_runs(rig: WorkbenchRig) -> None:
     assert shown["node_done"].now.text == "正在采，还没采完"
     # The agent has ended: the count is gone although the watch still holds it.
     assert items(view(rig))["tin_available"].now.text == "没有在检测"
-    watch.wrap(lambda: rig.detector)
+    again = watch.wrap(lambda: rig.detector)
+    assert watch.last() is not None  # the host may still refuse the new run
+    again()
     assert watch.last() is None
 
 
@@ -334,6 +341,33 @@ def test_a_look_the_strip_took_is_used_again(rig: WorkbenchRig) -> None:
     rig.clock.advance(1)
     view(rig)
     assert rig.workbench.last_peek is not peek
+
+
+def test_a_failing_tree_shows_and_the_rest_stays(
+    rig: WorkbenchRig, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail() -> None:
+        raise RuntimeError("no reference picture")
+
+    monkeypatch.setattr(rig.workbench, "peek_state", fail)
+    answer = client.get("/systems/state")
+    assert answer.status_code == 200
+    assert "状态树出错：RuntimeError: no reference picture" in answer.text
+    assert "安全限制" in answer.text
+
+
+def test_the_page_shows_the_controllers_own_limits(
+    rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[SafetyConfig] = []
+
+    def controller(*_: object, config: SafetyConfig, **__: object) -> InputController:
+        given.append(config)
+        return rig.controller
+
+    monkeypatch.setattr(__main__, "open_input_controller", controller)
+    workbench = __main__.open_workbench(rig.config)
+    assert workbench.settings.input is given[0]
 
 
 def test_a_broken_catalog_shows_on_the_page_only(
