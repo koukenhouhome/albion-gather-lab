@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from agl_agent.nodes.testing import FakeNodeDetector
-from agl_agent.policy import DefenceRule, DefendingAgent, FightRule, Look, TargetVerdict
+from agl_agent.policy import DefenceRule, DefendingAgent, FightRule, Look, Rule, TargetVerdict
 from agl_agent.state import ENGAGED, classify_frame, load_frame
 from agl_agent.state.chat import ChatLine
 from agl_contracts import (
@@ -128,21 +128,37 @@ class Recorded:
         pass
 
 
-def test_the_agent_fights_goes_back_to_gathering_and_fights_again() -> None:
-    """`i60/s14-01`: the player strikes a poacher (files 140 to 190), then an arsonist (199 to 236).
-    The recorded player's hits stand in for the agent's."""
-    io = Recorded(frames("i60/s14-01", 134, 202))
+def replayed(segment: str, first: int, last: int) -> tuple[list[tuple[int, str]], DefendingAgent]:
+    """What the agent wanted to do, by file number; the recorded player's hits stand in for its."""
+    io = Recorded(frames(segment, first, last))
     agent = DefendingAgent(FakeNodeDetector(), chat=lambda _: ChatLine.CLOSED)
     with pytest.raises(StopIteration):  # the recording ends, not the run
         agent.run(io)
-
-    starts = [number for number, what in io.log if what == FightRule.FIGHT_START]
-    assert starts == pytest.approx([140, 199], abs=1)
-    over = next(number for number, what in io.log if what == FightRule.FIGHT_OVER)
-    assert over == pytest.approx(190, abs=1)
-    presses = [number for number, what in io.log if what.startswith("press")]
-    assert len([n for n in presses if n < over]) >= 5
-    assert not [n for n in presses if over <= n < 199]  # nothing between the fights
-    assert [n for n in presses if n >= 199]
-    assert DefenceRule.ATTACK_LANDED in [what for _, what in io.log]
     assert not [what for _, what in io.log if what.startswith("click")]
+    return io.log, agent
+
+
+def test_the_agent_fights_the_next_creature_in_the_same_fight() -> None:
+    """`i60/s14-01`: the player strikes a poacher (files 140 to 179), then an arsonist (from 199).
+    Only 1.9 s lie between them, so it is one fight (#139), which counts as two."""
+    log, agent = replayed("i60/s14-01", 134, 202)
+    starts = [number for number, what in log if what == FightRule.FIGHT_START]
+    assert starts == pytest.approx([140, 199], abs=1)
+    assert FightRule.FIGHT_OVER not in [what for _, what in log]
+    presses = [number for number, what in log if what.startswith("press")]
+    assert len([n for n in presses if n < 180]) >= 5
+    assert not [n for n in presses if 180 <= n < 199]  # nobody there to strike
+    assert [n for n in presses if n >= 199]
+    assert DefenceRule.ATTACK_LANDED in [what for _, what in log]
+    assert agent.defence.fights == 2
+
+
+def test_the_agent_goes_back_to_gathering_after_a_fight() -> None:
+    """`i60/s14-01`, the fight with the impala (files 243 to 300)."""
+    log, agent = replayed("i60/s14-01", 238, 315)
+    rules = [what for _, what in log]
+    over = rules.index(FightRule.FIGHT_OVER)
+    assert log[over][0] == pytest.approx(301, abs=1)
+    assert rules[over + 1 : over + 3] == [DefenceRule.RESUME_GATHERING, Rule.WAIT_GATHERING]
+    assert not [number for number, what in log if what.startswith("press") and number >= 300]
+    assert agent.defence.fights == 1
