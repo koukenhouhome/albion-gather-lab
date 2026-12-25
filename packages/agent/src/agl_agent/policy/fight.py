@@ -73,6 +73,10 @@ class TargetVerdict:
 
 UNKNOWN_TARGET: Final = TargetVerdict(TargetStanding.UNKNOWN)
 
+LONGEST_GAP_S: Final = 0.5
+"""Two looks further apart than this do not show what was between them. The recordings have up to
+0.65 s between two frames."""
+
 type TargetCheck = Callable[[Frame | None, HudReading], TargetVerdict]
 """Asks the archive (#127) about the target of a reading; the frame it was read from is None when a
 recorded reading is judged without its picture. Called about 20 times a second in a fight:
@@ -216,9 +220,11 @@ class _Fight:
     """The creatures of this fight by their maximum health, which is all the picture tells them
     apart by: the target frame may go back and forth between two of them. Two of the same kind
     share one entry while it does, and so one time limit."""
-    quiet_since: int | None = None
-    """The first of the looks in a row that show the fight as over; None while it goes on. Counted
-    from a look, not from the last one that showed the fight: a gap in the looks shows nothing."""
+    quiet_at: int | None = None
+    """The last look, if it showed the fight as over; None while it goes on."""
+    quiet_ns: int = 0
+    """How long the looks in a row have shown it as over. A pause between two of them shows nothing
+    and counts for `LONGEST_GAP_S` at most."""
     stopped: bool = False
     attack_at: int | None = None
     said: FightRule | None = None
@@ -263,7 +269,7 @@ class FightMachine:
             self.fights += 1
             self.errand = sight.errand
         self._take_in(fight, reading, now)
-        quiet_s = 0.0 if fight.quiet_since is None else _s(now - fight.quiet_since)
+        quiet_s = _s(fight.quiet_ns)
         if quiet_s >= self.params.over_s:
             self._fight = None
             over = f"no glow and no target frame for {quiet_s:.1f} s"
@@ -280,9 +286,11 @@ class FightMachine:
 
     def _take_in(self, fight: _Fight, reading: HudReading, now: int) -> None:
         if reading.situation is None or reading.target is not None or _glows(reading):
-            fight.quiet_since = None  # without the HUD nobody can say that it is over
-        elif fight.quiet_since is None:
-            fight.quiet_since = now
+            fight.quiet_at, fight.quiet_ns = None, 0  # without the HUD nobody can say it is over
+        else:
+            if fight.quiet_at is not None:
+                fight.quiet_ns += min(now - fight.quiet_at, round(LONGEST_GAP_S * 1e9))
+            fight.quiet_at = now
         if reading.hp is not None and reading.hp.known:
             fight.health_at = now
         if reading.target is not None:
@@ -336,7 +344,7 @@ class FightMachine:
                 FightRule.FIGHT_LOW_HP,
                 f"own health {_shown(reading.hp)} is below {params.min_health:.0%}",
             )
-        if fight.quiet_since is not None:
+        if fight.quiet_at is not None:
             return None  # it looks over; what follows is about a fight that goes on
         if not sight.map_allowed:
             return _stop(

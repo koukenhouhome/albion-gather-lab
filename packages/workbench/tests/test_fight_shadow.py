@@ -50,8 +50,8 @@ def answer(monkeypatch: pytest.MonkeyPatch, target: TargetCheck) -> None:
     def allowed(_: Workbench) -> bool:
         return True
 
-    monkeypatch.setattr(Workbench, "_target_verdict", verdict)
-    monkeypatch.setattr(Workbench, "_map_allowed", allowed)
+    monkeypatch.setattr(Workbench, "target_verdict", verdict)
+    monkeypatch.setattr(Workbench, "map_allowed", allowed)
 
 
 @pytest.fixture

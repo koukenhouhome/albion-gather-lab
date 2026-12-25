@@ -112,10 +112,19 @@ class AgentPort:
                 self._controller.release_lease(self._lease)
                 self._lease = None
 
-    def execute(self, intent: ActionIntent) -> ExecutionResult:
-        """Run an intent the agent issued; raises `AgentLostInput` once the lease is gone."""
+    def execute(
+        self,
+        intent: ActionIntent,
+        *,
+        max_frame_age_s: float | None = None,
+        last_look: Callable[[], str | None] | None = None,
+    ) -> ExecutionResult:
+        """Run an intent the agent issued; raises `AgentLostInput` once the lease is gone. The
+        options are `InputController.execute`'s."""
         lease = self._held()
-        result = self._controller.execute(intent, lease)
+        result = self._controller.execute(
+            intent, lease, max_frame_age_s=max_frame_age_s, last_look=last_look
+        )
         self._held()
         return result
 

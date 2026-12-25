@@ -22,7 +22,7 @@ from typing import Final, Protocol
 from agl_agent.nodes import NodeDetector, observe_frame
 from agl_agent.policy.ground import likeness
 from agl_agent.policy.machine import Click, GatherMachine, GatherParams, Note, Sight, Step
-from agl_agent.policy.motion import FRAME_SIZE, PanEstimator
+from agl_agent.policy.motion import FRAME_SIZE, PanEstimator, Shift
 from agl_agent.state.combat import mounted
 from agl_agent.watchdog import transition_cause
 from agl_contracts import (
@@ -109,52 +109,80 @@ class GatherAgent:
         look = io.look()
         machine = GatherMachine(look.snapshot.ts, self.params)
         self.machine = machine
-        pan = PanEstimator()
-        last_frame: FrameRef | None = None
-        nodes: NodeObservations | None = None
-        on_mount = False
+        view = View(self._detector)
         while True:
             started = self._perf_ns()
-            frame = look.frame
-            new_frame = frame is not None and frame.meta.ref != last_frame
-            shift = None
-            if frame is None:
-                nodes = None
-            elif new_frame:
-                last_frame = frame.meta.ref
-                on_mount = frame.pixels.shape[1::-1] == FRAME_SIZE and mounted(frame)
-                nodes = observe_frame(self._detector, frame, io.clock)
-                if transition_cause(look.snapshot) is None:
-                    shift = pan.update(frame.pixels)
-                else:
-                    pan.reset()
-            sight = Sight(look.snapshot, nodes, new_frame, shift, mounted=on_mount)
-            query = None if frame is None else machine.ground_query(sight)
-            if frame is not None and query is not None:
-                sight = replace(sight, ground=likeness(frame.pixels, query))
-            step = machine.step(sight)
-            self._carry_out(io, look, step, machine)
+            new_frame, shift = view.move(look)
+            step = gather_step(io, look, machine, view.nodes(io, look), new_frame, shift)
             if step.finish:
                 return
             elapsed = (self._perf_ns() - started) / 1e9
             io.wait(max(0.0, self._tick_s - elapsed))
             look = io.look()
 
-    @staticmethod
-    def _carry_out(io: AgentIO, look: Look, step: Step, machine: GatherMachine) -> None:
-        for decision in step.decisions:
-            match decision:
-                case Click(at=at):
-                    if io.click(look, at, decision.decision, decision.reason, decision.expect):
-                        machine.click_sent()
-                    else:
-                        machine.click_failed()
-                case Note():
-                    io.record(
-                        look,
-                        decision.kind,
-                        decision.decision,
-                        decision.reason,
-                        decision.frames,
-                        decision.expect,
-                    )
+
+class View:
+    """What one look adds to the last: whether it is new, how far the picture moved, the nodes."""
+
+    def __init__(self, detector: NodeDetector) -> None:
+        self._detector = detector
+        self._pan = PanEstimator()
+        self._last: FrameRef | None = None
+        self._nodes: NodeObservations | None = None
+        self._detected: FrameRef | None = None
+        """The frame the detector last ran on."""
+
+    def move(self, look: Look) -> tuple[bool, Shift | None]:
+        """Whether the look's frame is a new one, and the picture's shift since the last (None if
+        unknown). Once per look, before `nodes`."""
+        frame = look.frame
+        if frame is None or frame.meta.ref == self._last:
+            return False, None
+        self._last = frame.meta.ref
+        if transition_cause(look.snapshot) is None:
+            return True, self._pan.update(frame.pixels)
+        self._pan.reset()
+        return True, None
+
+    def nodes(self, io: AgentIO, look: Look) -> NodeObservations | None:
+        """The nodes in the look's frame; the detector runs once per frame. When the picture was
+        gone in between, the same old frame gives None: nothing is clicked before a new one."""
+        frame = look.frame
+        if frame is None:
+            self._nodes = None
+        elif self._detected != frame.meta.ref:
+            self._detected = frame.meta.ref
+            self._nodes = observe_frame(self._detector, frame, io.clock)
+        return self._nodes
+
+
+def gather_step(
+    io: AgentIO,
+    look: Look,
+    machine: GatherMachine,
+    nodes: NodeObservations | None,
+    new_frame: bool,
+    shift: Shift | None,
+) -> Step:
+    """One step of the gathering rules on `look`, carried out."""
+    frame = look.frame
+    on_mount = frame is not None and frame.pixels.shape[1::-1] == FRAME_SIZE and mounted(frame)
+    sight = Sight(look.snapshot, nodes, new_frame, shift, mounted=on_mount)
+    query = None if look.frame is None else machine.ground_query(sight)
+    if look.frame is not None and query is not None:
+        sight = replace(sight, ground=likeness(look.frame.pixels, query))
+    step = machine.step(sight)
+    for decision in step.decisions:
+        match decision:
+            case Click(at=at):
+                if io.click(look, at, decision.decision, decision.reason, decision.expect):
+                    machine.click_sent()
+                else:
+                    machine.click_failed()
+            case Note():
+                record(io, look, decision)
+    return step
+
+
+def record(io: AgentIO, look: Look, note: Note) -> None:
+    io.record(look, note.kind, note.decision, note.reason, note.frames, note.expect)

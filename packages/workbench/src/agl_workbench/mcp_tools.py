@@ -46,6 +46,7 @@ from agl_workbench.recorder import (
     Via,
 )
 from agl_workbench.screenshot import MAX_IMAGE_BYTES, ImageFormat, Region, ScreenshotError, encode
+from agl_workbench.self_defence import SelfDefenceRefusedError
 from agl_workbench.service import AgentUnavailableError, DecisionError, Workbench
 from agl_workbench.status import AgentStatus, InputStatus, RecordingStatus, WorkbenchStatus
 
@@ -404,7 +405,16 @@ def build_mcp(workbench: Workbench) -> MCPServer:
             raise ToolError(str(error)) from error
         return workbench.recording_status()
 
-    def start_agent() -> AgentStatus:
+    def start_agent(
+        self_defence: Annotated[
+            bool,
+            Field(
+                description="Let the agent strike back with Q and the space bar when a creature "
+                "attacks it. Off by default, and refused until it is released (the status says "
+                "why: agent.self_defence_locked). Only when the user asked for it."
+            ),
+        ] = False,
+    ) -> AgentStatus:
         """Start the rule agent (Issue #89): it gathers tin nodes in view on its own, as issuer
         'agent', until none is left or something needs the user, then hands back.
 
@@ -412,8 +422,8 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         under the same rules as acquire_input (the stop, the user's own input, the target plate).
         While it runs, Claude's acquire_input is refused. Watch it with get_status (agent)."""
         try:
-            return workbench.start_agent()
-        except (AgentUnavailableError, AgentBusyError) as error:
+            return workbench.start_agent(self_defence)
+        except (AgentUnavailableError, AgentBusyError, SelfDefenceRefusedError) as error:
             raise ToolError(f"agent not started: {error}") from error
 
     def stop_agent() -> AgentStatus:

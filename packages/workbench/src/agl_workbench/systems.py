@@ -20,7 +20,7 @@ from typing import Final, Literal
 
 from agl_agent.policy import Mode
 from agl_agent.state import CALIBRATED_SIZE, GAME_TREE, WINDOW_LAYER
-from agl_contracts import HudReading, LayerResult
+from agl_contracts import HudReading, Issuer, LayerResult
 from agl_workbench.catalog import (
     Catalog,
     CatalogError,
@@ -38,8 +38,9 @@ from agl_workbench.catalog import (
 from agl_workbench.knowledge import MAPS_PATH, MONSTERS_PATH, TABS
 from agl_workbench.live import STALE_READING_S, gauge_text
 from agl_workbench.nodes_seen import NodesSeen
+from agl_workbench.self_defence import locked
 from agl_workbench.service import Workbench
-from agl_workbench.status import WorkbenchStatus, stuck_text
+from agl_workbench.status import WorkbenchStatus, guard_silent, stuck_text
 from agl_workbench.triggers import RuleHistory, Trigger
 
 PEEK_AGE_S: Final = 1.5
@@ -70,6 +71,7 @@ _TAGS: Final[Mapping[Level, tuple[str, Tone]]] = {
 FAMILIES: Final[Mapping[Family, tuple[str, str]]] = {
     "gather": ("采矿", "agent 运行时使用"),
     "fight": ("反击", "影子模式，只记录，不按键"),
+    "defence": ("采矿途中自卫", "打开自卫的 agent 运行时使用"),
 }
 
 
@@ -308,7 +310,8 @@ class SystemsMonitor:
         """System C. Each says why when it cannot tell."""
         blocked = no_picture(status)
         if blocked is not None:
-            return dict.fromkeys(("figures", "hits", "monster_name", "zone"), blocked)
+            return dict.fromkeys(("figures", "hits", "monster_name", "zone", "chat_line"), blocked)
+        chat = Now("判不出来", "off", "一律当作可能开着，不按键")
         zone = status.zone
         if zone.name is not None:
             zone_now = Now(zone.name, "on", zone_text)
@@ -328,7 +331,11 @@ class SystemsMonitor:
             broken = None
         if reading is None or broken is not None:
             why = broken or Now("还没有读到画面")
-            return {**dict.fromkeys(("figures", "hits", "monster_name"), why), "zone": zone_now}
+            return {
+                **dict.fromkeys(("figures", "hits", "monster_name"), why),
+                "zone": zone_now,
+                "chat_line": chat,
+            }
         hit = next(iter(combat.hits), None)
         ago = None if hit is None else (self._ns() - hit.ts.monotonic_ns) / 1e9
         if hit is None or ago is None:
@@ -341,6 +348,7 @@ class SystemsMonitor:
             "hits": hits,
             "monster_name": self._name_now(status, reading),
             "zone": zone_now,
+            "chat_line": chat,
         }
 
     def _name_now(self, status: WorkbenchStatus, reading: HudReading) -> Now:
@@ -393,14 +401,21 @@ class SystemsMonitor:
             ),
             Limit.FRESH: fresh,
             Limit.RATE: Now(f"每秒 {settings.input.rate_per_s:g} 次", "on"),
-            Limit.GUARD: (Now("有人持有租约时才看") if holder is None else Now("正在看", "on")),
+            Limit.GUARD: _guard_now(status),
+            Limit.FIGHT_GUARD: _fight_guard_now(status),
             Limit.SELF_DEFENCE: self._self_defence_now(status),
         }
 
     def _self_defence_now(self, status: WorkbenchStatus) -> Now:
-        """Why the agent does not strike back. The switch and the guard's table for it come with
-        #140; until then there is nothing that could be on."""
-        why = ["还没有能按键的开关，等 #142 实测后由 #140 放行"]
+        """Whether the agent may strike back, and why not."""
+        agent = status.agent
+        if agent.running and agent.self_defence:
+            return Now("打开", "on", f"这次运行战斗 {agent.fights} 次")
+        why = [
+            "每次启动 agent 时单独打开"
+            if locked() is None
+            else "锁着，要求打开也会被拒绝，等 #142 实测、你同意后才能放行"
+        ]
         if status.archive is None:
             why.append("没有启用数据库，认不出目标")
         if not status.zone.allowed:
@@ -453,7 +468,27 @@ class SystemsMonitor:
                 )
             )
         name, mode = FAMILIES[family]
+        if family == "defence" and locked() is not None:
+            mode = "锁着，现在打不开"
         return FamilyView(name, mode, len(texts), tuple(groups))
+
+
+def _guard_now(status: WorkbenchStatus) -> Now:
+    if (why := guard_silent(status)) is not None:
+        return Now("没有在工作", "alert", f"{why}，请重启工作台")
+    if status.input.lease_holder is None:
+        return Now("有人持有租约时才看")
+    return Now("正在看", "on")
+
+
+def _fight_guard_now(status: WorkbenchStatus) -> Now:
+    agent = status.agent
+    guard = _guard_now(status)
+    if guard.dot == "alert":
+        return guard
+    if agent.running and agent.self_defence and status.input.lease_holder is Issuer.AGENT:
+        return Now("正在看", "on")
+    return Now("用不到", "off", "没有打开自卫的 agent，看到目标或战斗就收回租约")
 
 
 # --- pieces ---------------------------------------------------------------------------------------
