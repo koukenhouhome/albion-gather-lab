@@ -13,11 +13,13 @@ fight: `agl_agent.state` must not import this package (import-linter checks it).
 """
 
 from agl_agent.ocr.check import (
+    NAME_READINGS,
     PLAYER_NAME_PICTURE,
     TARGET_NAME_PICTURE,
     CheckedName,
     blank_plate,
     check_name,
+    name_fits,
 )
 from agl_agent.ocr.name_plate import TARGET_NAME_RECT, prepare_name, target_name_image
 from agl_agent.ocr.ppocr import MODEL_ID, OcrGroupMissingError, OcrModelError, load_recognizer
@@ -32,6 +34,7 @@ from agl_agent.ocr.spelling import edit_distance
 
 __all__ = [
     "MODEL_ID",
+    "NAME_READINGS",
     "PLAYER_NAME_PICTURE",
     "TARGET_NAME_PICTURE",
     "TARGET_NAME_RECT",
@@ -47,6 +50,7 @@ __all__ = [
     "check_name",
     "edit_distance",
     "load_recognizer",
+    "name_fits",
     "prepare_name",
     "target_name_image",
 ]
