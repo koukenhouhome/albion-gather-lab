@@ -1,0 +1,108 @@
+{% extends "knowledge_base.html" %} {% from "knowledge_macros.html" import monster_link, proof_link
+%} {% block title %}地图 · 工作台{% endblock %} {% block knowledge %}
+<h1>地图</h1>
+<p role="status">
+  一共 <strong>{{ maps.places | length }}</strong> 张地图，其中 {{ maps.places |
+  selectattr("allowed") | list | length }} 张允许反击。{{ maps.learned_text }}
+</p>
+{% if database_problem %}
+<p class="alert-text">
+  {{ database_problem }}下面只有参考图和允许反击的清单，没有去过的时间和遇到过的怪。
+</p>
+{% endif %}
+
+<details class="how" data-remember="maps-how">
+  <summary>地图是怎么认出来的</summary>
+  <ol class="steps">
+    <li>
+      <strong>见过的地图</strong
+      ><span>拿小地图下面那一行和参考图比对，连续 {{ confirm_looks }} 次对得上才算</span>
+    </li>
+    <li>
+      <strong>没见过的地图</strong
+      ><span
+        >用文字识别读名字，在 {{ learn_scenes }}
+        种不同的背景前读到同一个名字才登记，并存一张参考图</span
+      >
+    </li>
+    <li><strong>读不出来</strong><span>当作不允许反击</span></li>
+  </ol>
+  <p class="note">
+    允许反击的清单写在代码里（<code>agl_agent.zone.SELF_DEFENCE_ZONES</code>），这一页不能改。
+    识别的细节见 <a href="{{ docs }}/modules/agent.md">docs/modules/agent.md</a>。
+  </p>
+  <p class="note">
+    图和名字对不上就是登记错了：停掉工作台，删掉 <code>AGL_DATA_ROOT\zones\</code>
+    里那一对文件（PNG 和 JSON），再启动。
+  </p>
+</details>
+
+<section class="suspicious">
+  <h2>可能有问题的</h2>
+  {% if maps.hints %}
+  <ul class="hints">
+    {% for hint in maps.hints %}
+    <li class="likely">{{ hint }}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="note">没有。名字只差一两个字母、参考图和数据库对不上、文件读不了的，会列在这里。</p>
+  {% endif %}
+</section>
+
+<table class="decisions monsters">
+  <thead>
+    <tr>
+      <th>参考图和来源</th>
+      <th>名字</th>
+      <th>等级</th>
+      <th>反击</th>
+      <th>遇到过的怪</th>
+      <th>第一次、最后见到</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for place in maps.places %}
+    <tr>
+      <td>
+        {% for picture in place.pictures %}
+        <img
+          class="zone-picture"
+          src="/knowledge/zones/{{ picture.zone_id | urlencode }}"
+          alt="{{ place.name }}的参考图"
+        />
+        <div class="note">
+          {% if picture.record %}自动登记，{{
+          picture.record.learned_at.astimezone().strftime("%Y-%m-%d %H:%M")
+          }}，最不确定的一个字置信度 {{ "%.2f" | format(picture.record.confidence) }}，{{
+          proof_link(proofs[picture.zone_id]) }}{% else %}仓库自带{% endif %}
+        </div>
+        {% else %}<span class="note">没有参考图</span>{% endfor %}
+      </td>
+      <th scope="row">{{ place.name }}</th>
+      <td>{{ place.tier or "没读出" }}</td>
+      <td>
+        {% if place.allowed %}<span class="status status-confirmed">允许</span>{% else %}<span
+          class="status status-merged"
+          >不允许</span
+        >{% endif %}
+      </td>
+      <td>
+        {% if place.monsters %}{{ place.monsters | length }} 种 {% for monster in place.monsters %}
+        <div>{{ monster_link(monster) }}</div>
+        {% endfor %}{% else %}<span class="note"
+          >{{ "不知道" if database_problem else "没有记录" }}</span
+        >{% endif %}
+      </td>
+      <td class="num when">
+        {% if place.row %}
+        <div>{{ place.row.first_seen.strftime("%Y-%m-%d %H:%M") }}</div>
+        <div>{{ place.row.last_seen.strftime("%Y-%m-%d %H:%M") }}</div>
+        {% else %}<span class="note">{{ "不知道" if database_problem else "没有去过的记录" }}</span
+        >{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

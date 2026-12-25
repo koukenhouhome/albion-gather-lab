@@ -1,4 +1,5 @@
-"""What the knowledge base shows of the archive of creatures (Issue #155). Only reads.
+"""What the knowledge base shows of the archive of creatures (Issue #155), of the player and of the
+maps in the database (Issue #158). Only reads.
 
 `read_archive` takes everything from one read transaction on a connection that cannot write
 (`connect_query`), so the page agrees with itself and never holds up the writer (ADR 0014). There
@@ -13,12 +14,12 @@ page says that this is concluded and not recorded.
 import itertools
 import re
 import sqlite3
-from collections.abc import Sequence
-from contextlib import closing
+from collections.abc import Generator, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 import cv2
 import numpy as np
@@ -26,7 +27,7 @@ import numpy as np
 from agl_agent import ocr
 from agl_io.capture import Pixels
 from agl_workbench.archive import tracker
-from agl_workbench.archive.store import near
+from agl_workbench.archive.store import UNNAMED_PLAYER, near
 from agl_workbench.db.database import Database
 from agl_workbench.db.files import DatabaseFiles
 from agl_workbench.db.images import image_path
@@ -231,6 +232,28 @@ class Archive:
 
 
 @dataclass(frozen=True, slots=True)
+class Character:
+    """A character of the player. The one seen last is the one being played."""
+
+    name: str | None
+    """None while it has not been read reliably."""
+    first_seen: datetime
+    last_seen: datetime
+    versions: tuple[Version, ...]
+    """The last seen first."""
+
+
+@dataclass(frozen=True, slots=True)
+class MapRow:
+    """A row of the table `maps`: the player has been there."""
+
+    name: str
+    tier: int | None
+    first_seen: datetime
+    last_seen: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class Step:
     title: str
     text: str
@@ -272,27 +295,52 @@ def readable_files(database: Database | None) -> DatabaseFiles:
 
 def read_archive(files: DatabaseFiles) -> Archive:
     """Every record. Raises `ArchiveUnreadableError`."""
-    with closing(_connect(files)) as conn:
-        try:
-            conn.execute("BEGIN")
-            return _archive(conn, files)
-        except (sqlite3.Error, OSError) as error:
-            raise _unreadable(error) from error
+    with _reading(files) as conn:
+        return _archive(conn, files)
 
 
 def read_names(files: DatabaseFiles, monster_id: int) -> list[Reading]:
     """How the name of one record was read, the most frequent spelling first."""
-    with closing(_connect(files)) as conn:
-        try:
-            rows = conn.execute(
-                "SELECT name_raw, count(*), min(name_conf), max(name_conf) FROM observations "
-                "WHERE monster_id = ? AND subject = 'target' GROUP BY name_raw "
-                "ORDER BY count(*) DESC, name_raw",
-                (monster_id,),
-            ).fetchall()
-        except sqlite3.Error as error:
-            raise _unreadable(error) from error
+    with _reading(files) as conn:
+        rows = conn.execute(
+            "SELECT name_raw, count(*), min(name_conf), max(name_conf) FROM observations "
+            "WHERE monster_id = ? AND subject = 'target' GROUP BY name_raw "
+            "ORDER BY count(*) DESC, name_raw",
+            (monster_id,),
+        ).fetchall()
     return [Reading(*row) for row in rows]
+
+
+def read_characters(files: DatabaseFiles) -> list[Character]:
+    """The player's characters, the last seen first. Raises `ArchiveUnreadableError`."""
+    with _reading(files) as conn:
+        images = _images(conn, files)
+        versions = _versions(conn, "character", images)
+        return [
+            Character(
+                name=None if name == UNNAMED_PLAYER else name,
+                first_seen=_local(first),
+                last_seen=_local(last),
+                versions=tuple(
+                    sorted(versions.get(number, ()), key=lambda v: v.last_seen, reverse=True)
+                ),
+            )
+            for number, name, first, last in conn.execute(
+                "SELECT character_id, name, first_seen_at, last_seen_at FROM characters "
+                "ORDER BY last_seen_at DESC, character_id"
+            )
+        ]
+
+
+def read_maps(files: DatabaseFiles) -> list[MapRow]:
+    """The maps the player has been to. Raises `ArchiveUnreadableError`."""
+    with _reading(files) as conn:
+        return [
+            MapRow(name, tier, _local(first), _local(last))
+            for name, tier, first, last in conn.execute(
+                "SELECT name, tier, first_seen_at, last_seen_at FROM maps ORDER BY name"
+            )
+        ]
 
 
 def picture_file(files: DatabaseFiles, sha256: str) -> Path | None:
@@ -301,6 +349,17 @@ def picture_file(files: DatabaseFiles, sha256: str) -> Path | None:
         return None
     path = files.images / image_path(sha256)
     return path if path.is_file() else None
+
+
+@contextmanager
+def _reading(files: DatabaseFiles) -> Generator[sqlite3.Connection]:
+    """One read transaction; what goes wrong in it becomes an `ArchiveUnreadableError`."""
+    with closing(_connect(files)) as conn:
+        try:
+            conn.execute("BEGIN")
+            yield conn
+        except (sqlite3.Error, OSError) as error:
+            raise _unreadable(error) from error
 
 
 def _connect(files: DatabaseFiles) -> sqlite3.Connection:
@@ -333,19 +392,31 @@ def _unreadable(error: Exception) -> ArchiveUnreadableError:
     return ArchiveUnreadableError(f"{why}（{error}）")
 
 
-def _archive(conn: sqlite3.Connection, files: DatabaseFiles) -> Archive:
-    images = {
+def _images(conn: sqlite3.Connection, files: DatabaseFiles) -> dict[int, Image]:
+    return {
         int(number): Image(str(sha256), (files.images / image_path(str(sha256))).is_file())
         for number, sha256 in conn.execute("SELECT image_id, sha256 FROM images")
     }
+
+
+def _versions(
+    conn: sqlite3.Connection, owner: Literal["monster", "character"], images: dict[int, Image]
+) -> dict[int, list[Version]]:
+    """By the number of the owner, oldest first."""
     versions: dict[int, list[Version]] = {}
-    for owner, max_hp, max_mp, portrait, first, last in conn.execute(
-        "SELECT monster_id, max_hp, max_mp, portrait_id, first_seen_at, last_seen_at "
-        "FROM monster_versions ORDER BY first_seen_at"
+    for number, max_hp, max_mp, portrait, first, last in conn.execute(
+        f"SELECT {owner}_id, max_hp, max_mp, portrait_id, first_seen_at, last_seen_at "
+        f"FROM {owner}_versions ORDER BY first_seen_at"
     ):
-        versions.setdefault(owner, []).append(
+        versions.setdefault(number, []).append(
             Version(max_hp, max_mp, images.get(portrait), _local(first), _local(last))
         )
+    return versions
+
+
+def _archive(conn: sqlite3.Connection, files: DatabaseFiles) -> Archive:
+    images = _images(conn, files)
+    versions = _versions(conn, "monster", images)
     encounters = _encounters(conn)
     met: dict[int | None, list[Encounter]] = {}
     for encounter in encounters:

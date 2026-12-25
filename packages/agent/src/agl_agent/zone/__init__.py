@@ -19,9 +19,12 @@ from agl_agent.zone.line import (
     load_line_picture,
     read_line,
 )
-from agl_agent.zone.reader import ZoneLook, ZoneReader
+from agl_agent.zone.names import misread_of
+from agl_agent.zone.reader import CONFIRM_LOOKS, LEARN_SCENES, ZoneLook, ZoneReader
 
 __all__ = [
+    "CONFIRM_LOOKS",
+    "LEARN_SCENES",
     "SELF_DEFENCE_ZONES",
     "ZONE_LINE_RECT",
     "KnownZone",
@@ -34,5 +37,6 @@ __all__ = [
     "find_line",
     "in_allowed_zone",
     "load_line_picture",
+    "misread_of",
     "read_line",
 ]
