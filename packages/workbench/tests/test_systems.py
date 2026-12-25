@@ -95,15 +95,19 @@ def test_every_item_says_how_reliable_it_is_and_links_the_evidence(rig: Workbenc
     assert [t.text for t in shown["game"].tags] == ["独立测试达标（旧版本） 4/5", "待实测 1/5"]
 
 
-def test_the_monsters_name_links_to_the_knowledge_base(
+def test_what_is_recognised_links_to_the_knowledge_base(
     rig: WorkbenchRig, client: TestClient
 ) -> None:
     linked = {k: i.knowledge for k, i in items(view(rig)).items() if i.knowledge is not None}
-    assert list(linked) == ["monster_name"]
-    link = linked["monster_name"]
-    assert link.url in {tab.path for tab in TABS}
-    assert f'<a href="{link.url}">知识库：怪物</a>' in client.get("/systems/state").text
-    assert client.get(link.url).status_code == 200
+    assert {key: link.text for key, link in linked.items()} == {
+        "monster_name": "怪物",
+        "zone": "地图",
+    }
+    html = client.get("/systems/state").text
+    for link in linked.values():
+        assert link.url in {tab.path for tab in TABS}
+        assert f'<a href="{link.url}">知识库：{link.text}</a>' in html
+        assert client.get(link.url).status_code == 200
 
 
 # --- criterion 4: the settings of this run -------------------------------------------------------

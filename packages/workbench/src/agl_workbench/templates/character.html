@@ -1,0 +1,53 @@
+{% extends "knowledge_base.html" %} {% from "knowledge_macros.html" import picture %} {% block title
+%}自己的角色 · 工作台{% endblock %} {% block knowledge %}
+<h1>自己的角色</h1>
+{% if characters %}
+<p class="note">
+  上限和头像是没有选中目标时自动记下的。能量上限会随采集工具变化，所以会有几组，不是错误。
+</p>
+<p class="note">
+  反击规则按当时画面上的上限算，血量低于 {{ "%g" | format(share * 100) }}%
+  就停手；表里是换算好的数字。现在是影子模式，只记录，不按键。
+</p>
+{% for character in characters %} {% set newest = loop.first %}
+<section>
+  <h2>{{ character.name or "名字还没读准" }}</h2>
+  {% if newest and character.versions %} {% set now = character.versions[0] %}
+  <p role="status">
+    现在用的（最后见到的一组）：HP <strong>{{ now.max_hp }}</strong> / MP
+    <strong>{{ now.max_mp }}</strong>，血量降到
+    <strong>{{ stop_health(now.max_hp, share) }}</strong>
+    或更少时停手。
+  </p>
+  {% endif %}
+  <table class="decisions monsters">
+    <thead>
+      <tr>
+        <th>头像</th>
+        <th>HP / MP 上限</th>
+        <th>停手的血量</th>
+        <th>第一次见到</th>
+        <th>最后见到</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for version in character.versions %}
+      <tr>
+        <td>{{ picture(version.portrait, "portrait", "这一组的头像") }}</td>
+        <td class="num">{{ version.max_hp }} / {{ version.max_mp }}</td>
+        <td class="num">{{ stop_health(version.max_hp, share) }} 或更少</td>
+        <td class="num when">{{ version.first_seen.strftime("%Y-%m-%d %H:%M") }}</td>
+        <td class="num when">{{ version.last_seen.strftime("%Y-%m-%d %H:%M") }}</td>
+        <td>
+          {% if newest and loop.first %}<span class="status status-confirmed">现在用的</span>{%
+          endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endfor %} {% else %}
+<p class="note">还没有记录。工作台开着、游戏里没有选中目标时，会自动记下上限和头像。</p>
+{% endif %} {% endblock %}

@@ -1180,6 +1180,13 @@ main.knowledge {
   border-radius: 4px;
 }
 
+/* The line under the minimap (Issue #158), twice as large as in the game. */
+.zone-picture {
+  display: block;
+  width: 540px;
+  height: 50px;
+}
+
 .no-picture {
   display: grid;
   place-items: center;
