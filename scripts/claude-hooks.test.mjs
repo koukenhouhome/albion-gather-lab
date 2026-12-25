@@ -377,6 +377,8 @@ describe('describeRole', () => {
     assert.ok(line.includes('当前目录是主目录，分支：main'));
     assert.ok(line.includes('默认做法，不强制'));
     assert.ok(!line.includes('专属会话，只处理'));
+    // An issue's session may start here too; its handover text decides (#149).
+    assert.ok(line.includes('以它为准') && line.includes('EnterWorktree'));
   });
 
   it("calls a session in a worktree the issue's own session, with the issue number", () => {
