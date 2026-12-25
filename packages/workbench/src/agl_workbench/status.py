@@ -81,6 +81,19 @@ class ConsentClearStatus(_Status):
     ago_s: float
 
 
+class PendingReleaseStatus(_Status):
+    """Keys and mouse buttons that are still down because Windows did not accept their release
+    (Issue #165). The input layer keeps trying; meanwhile there is no lease and no input."""
+
+    keys: tuple[str, ...]
+    """Key names as the tools take them (`w`), or scan codes (`0x56`); buttons as `left button`."""
+    reason: str
+    """Why they had to be released, e.g. `human_input`, `requested`."""
+    error: str
+    for_s: float
+    tries: int
+
+
 PAUSE_ONLY: Final = "physical Pause key, pressed by the user"
 PAUSE_OR_CONSENT: Final = "physical Pause key, or clear_stop with the user's consent"
 
@@ -110,6 +123,9 @@ class InputStatus(_Status):
     input until the log is repaired and the workbench restarted (Issue #50)."""
     last_focus: FocusStatus | None = None
     """The last attempt to bring the game to the foreground; None before the first."""
+    pending_release: PendingReleaseStatus | None = None
+    """What is still held down against our will; None normally. The user can fix it by pressing
+    the key once themselves."""
 
 
 class StorageStatus(_Status):
@@ -265,3 +281,16 @@ class WorkbenchStatus(_Status):
     archive: ArchiveStatus | None = None
     """None without a database."""
     service: ServiceStatus
+
+
+_BUTTONS: Final = {
+    "left button": "鼠标左键",
+    "right button": "鼠标右键",
+    "middle button": "鼠标中键",
+}
+
+
+def stuck_text(pending: PendingReleaseStatus) -> str:
+    """What the pages say about a key that cannot be released (Issue #165)."""
+    names = "、".join(_BUTTONS.get(key, key.upper()) for key in pending.keys)
+    return f"{names} 还按着，松不开，请自己按一下 {names}"

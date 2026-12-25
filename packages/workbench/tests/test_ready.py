@@ -7,6 +7,7 @@ from agl_contracts import Actor
 from agl_workbench import ready
 from agl_workbench.config import TOKEN_ENV
 from agl_workbench.record import Post, Unreachable
+from agl_workbench.status import PendingReleaseStatus
 from agl_workbench.testing import TOKEN, WorkbenchRig
 
 
@@ -151,3 +152,20 @@ def test_quiet_only_does_not_wait_for_the_stop(rig: WorkbenchRig, client: TestCl
     assert waiter.lines[-1] == "ready: the keyboard and mouse are quiet"
     assert waiter.slept == 4.0
     assert rig.workbench.status().input.emergency_stopped
+
+
+def test_it_names_a_key_that_is_stuck_down(rig: WorkbenchRig) -> None:
+    """Issue #165: no lease is granted until its release goes through."""
+    rig.workbench.start()
+    rig.monitor.press_hotkey()
+    rig.clock.advance(5)
+    control = rig.workbench.input_status().model_copy(
+        update={
+            "pending_release": PendingReleaseStatus(
+                keys=("w",), reason="requested", error="blocked", for_s=1.0, tries=4
+            )
+        }
+    )
+
+    assert ready.waiting_for(control, 3.0) == "w is stuck down: press it once yourself"
+    assert ready.waiting_for(control, 3.0, quiet_only=True) is None

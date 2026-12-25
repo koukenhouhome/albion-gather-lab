@@ -222,3 +222,57 @@ def test_a_slow_measurement_never_holds_up_the_status(
     assert measuring is not None
     measuring.join(5)
     assert rig.workbench.status().storage.frames_bytes == 42
+
+
+# --- a key that cannot be released (Issue #165) --------------------------------------------------
+
+
+def hold_w_and_fail_to_release(rig: WorkbenchRig, client: TestClient) -> None:
+    lease = ready_to_act(rig)
+    call_mcp(
+        client,
+        "tools/call",
+        {
+            "name": "act",
+            "arguments": {
+                "action": {"action_type": "key_down", "key": "w"},
+                "snapshot_id": lease,
+                "decision": "walk",
+                "reason": "test",
+            },
+        },
+    )
+    rig.input.fail = True
+    rig.workbench.release_input()
+
+
+def test_a_stuck_key_is_red_and_named_until_it_is_released(
+    rig: WorkbenchRig, client: TestClient
+) -> None:
+    assert rows(rig)["按住的键"] == web.Row("按住的键", "没有松不开的")
+    hold_w_and_fail_to_release(rig, client)
+
+    row = rows(rig)["按住的键"]
+    assert row.alert
+    assert row.text.startswith("W 还按着，松不开，请自己按一下 W。松开的原因：交还或收回租约，")
+    strip = client.get("/status/strip").text
+    assert "strip-items stopped" in strip
+    assert "请自己按一下 W。没有急停" in strip
+    assert "请自己按一下 W" in client.get("/status").text
+    assert "有键松不开" in client.get("/systems").text
+    result = call_mcp(client, "tools/call", {"name": "get_status", "arguments": {}})
+    pending = result["structuredContent"]["input"]["pending_release"]
+    assert (pending["keys"], pending["reason"]) == (["w"], "requested")
+    refused = call_mcp(client, "tools/call", {"name": "acquire_input", "arguments": {}})
+    assert refused["isError"]
+    assert "release_pending" in refused["content"][0]["text"]
+    assert "pressing it once themselves" in refused["content"][0]["text"]
+
+    rig.clock.advance(10)
+    strip = client.get("/status/strip").text
+    assert "请自己按一下 W。已急停（有键一直松不开），按 Pause 解除" in strip
+
+    rig.input.fail = False
+    rig.clock.advance(0.3)
+    assert rows(rig)["按住的键"].text == "没有松不开的"
+    assert rig.workbench.status().input.pending_release is None

@@ -149,5 +149,13 @@ KEYS: Final = MappingProxyType(
 """Every `KeyName` and its key."""
 
 
+_NAMES: Final = {key: name for name, key in KEYS.items()}
+
+
+def name_of(key: Key) -> str:
+    """The key's `KeyName`, or its scan code when it has none."""
+    return _NAMES.get(key) or f"{'extended ' if key.extended else ''}{key.scan_code:#x}"
+
+
 def key_named(name: KeyName) -> Key:
     return KEYS[name]

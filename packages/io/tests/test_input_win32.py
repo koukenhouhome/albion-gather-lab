@@ -96,9 +96,13 @@ def test_hotkey_matching() -> None:
 class Recorder:
     def __init__(self) -> None:
         self.calls: list[tuple[str, bool]] = []
+        self.events: list[RawKey | RawButton | None] = []
 
-    def human_input(self, keyboard: bool, injected: bool) -> None:
+    def human_input(
+        self, keyboard: bool, injected: bool, event: RawKey | RawButton | None = None
+    ) -> None:
         self.calls.append(("keyboard" if keyboard else "mouse", injected))
+        self.events.append(event)
 
     def hotkey(self, injected: bool) -> None:
         self.calls.append(("hotkey", injected))
@@ -128,3 +132,26 @@ def test_monitor_classifies_events_by_tag_and_injected_flag() -> None:
         ("hotkey", True),
     ]
     assert not monitor.alive
+
+
+def test_monitor_names_the_key_or_button_of_human_input() -> None:
+    """Issue #165: the controller compares it with the keys whose release is pending."""
+    monitor = Win32InputMonitor(PAUSE)
+    recorder = Recorder()
+    monitor._listener = recorder  # pyright: ignore[reportPrivateUsage] - no hooks installed
+
+    monitor._keyboard(WM_KEYDOWN, 0x57, 0, 0, 0x11)  # pyright: ignore[reportPrivateUsage]
+    monitor._keyboard(0x0101, 0x26, 0x81, 0, 0x48)  # pyright: ignore[reportPrivateUsage]
+    monitor._keyboard(WM_KEYDOWN, 0xA1, 0x01, 0, 0x36)  # pyright: ignore[reportPrivateUsage]
+    monitor._mouse(0, 0, 0x0201)  # pyright: ignore[reportPrivateUsage]
+    monitor._mouse(0, 0, 0x0205)  # pyright: ignore[reportPrivateUsage]
+    monitor._mouse(0, 0, 0x0200)  # pyright: ignore[reportPrivateUsage]
+
+    assert recorder.events == [
+        RawKey(0x11, False, True),
+        RawKey(0x48, True, False),  # Up arrow, released
+        RawKey(0x36, False, True),  # right Shift: the hook flags it as extended, it is not
+        RawButton(MouseButton.LEFT, True),
+        RawButton(MouseButton.RIGHT, False),
+        None,  # a move
+    ]
