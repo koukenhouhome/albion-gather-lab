@@ -100,11 +100,21 @@ class _AssetBase(ContractModel):
     changes: tuple[Identifier, ...] = ()
 
 
+class CompanionFile(ContractModel):
+    """A file a model cannot run without, e.g. a text recogniser's character table (#136)."""
+
+    path: RelativePath
+    size: NonNegativeInt
+    sha256: Sha256
+
+
 class ModelAsset(_AssetBase):
     """A single weights file. Every registered model has a model card (ADR 0006)."""
 
     kind: Literal[AssetKind.MODEL]
     model_card: RelativePath
+    # Checked together with the weights; `size` and `sha256` above are the weights' alone.
+    companions: tuple[CompanionFile, ...] = ()
     # Ids of the datasets in this manifest that trained or validated the model.
     trained_on: tuple[AssetId, ...] = ()
 
@@ -132,6 +142,13 @@ type TreeAsset = DatasetAsset | RecordingAsset
 type Asset = Annotated[ModelAsset | DatasetAsset | RecordingAsset, Field(discriminator="kind")]
 
 
+def _paths(asset: Asset) -> tuple[str, ...]:
+    """Everything the asset occupies in the data directory."""
+    if isinstance(asset, ModelAsset):
+        return (asset.path, *(companion.path for companion in asset.companions))
+    return (asset.path,)
+
+
 def _overlaps(a: str, b: str) -> bool:
     # Case-insensitive: the data directory may be on a Windows or macOS file system.
     a, b = a.casefold(), b.casefold()
@@ -156,8 +173,11 @@ class Manifest(ContractModel):
         for asset in self.assets:
             if asset.id in by_id:
                 raise ValueError(f"duplicate asset id {asset.id!r}")
+            own = _paths(asset)
+            if any(_overlaps(a, b) for i, a in enumerate(own) for b in own[i + 1 :]):
+                raise ValueError(f"model {asset.id!r}: its files overlap on disk")
             for other in by_id.values():
-                if _overlaps(asset.path, other.path):
+                if any(_overlaps(a, b) for a in own for b in _paths(other)):
                     raise ValueError(f"assets {other.id!r} and {asset.id!r} overlap on disk")
             by_id[asset.id] = asset
         for asset in self.assets:

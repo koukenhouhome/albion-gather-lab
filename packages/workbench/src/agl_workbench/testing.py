@@ -25,6 +25,7 @@ from agl_io.testing import (
 )
 from agl_io.window import ALBION_EXE
 from agl_workbench.config import WorkbenchConfig
+from agl_workbench.db.database import Database
 from agl_workbench.decisions import MemoryDecisions
 from agl_workbench.eyes import Eyes
 from agl_workbench.service import Workbench
@@ -43,7 +44,7 @@ class FakeWindowSource(FakeFrameSource):
 class WorkbenchRig:
     """Everything a test may want to poke, plus the workbench itself."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, database: Database | None = None) -> None:
         self.clock = FakeClock()
         self.monitor = FakeMonitor()
         self.input = FakeInput(monitor=self.monitor, clock=self.clock)
@@ -88,6 +89,7 @@ class WorkbenchRig:
             alert=self._beep,
             detector=lambda: self.detector,
             agent_tick_s=0.01,
+            database=database,
         )
 
     def _beep(self) -> None:

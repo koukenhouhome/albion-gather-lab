@@ -5,10 +5,13 @@
 //                                      numbering + acceptance code blocks that read a
 //                                      $env:AGL_* variable they do not set
 //
-// A docs-only PR (Issue #95, scripts/change-scope.mjs) may instead use the light body: 关联 Issue,
-// 改动说明 and one “## 验证（轻量通道）” section that gives the verify:docs result and the
-// cross-reference check. The light body is accepted only when PR_SCOPE is `docs`; CI sets it from
-// change-scope.mjs, so a PR that changes code cannot use it.
+// PR_SCOPE is the lowest verification level of the changed files (Issue #148); CI sets it from
+// scripts/change-scope.mjs. The body names its level in 改动说明, “验证级别：标准（理由）”, and may
+// not name a lower one, except that the owner may lower 标准 to 从简 (“用户决定” in the reason).
+// Two shorter bodies replace 验证与证据, 用户验收 and 风险与后续 with one section:
+//   - docs only (Issue #95): “## 验证（轻量通道）” with the verify:docs result and the
+//     cross-reference check; it is its own level, so it needs no level line;
+//   - 从简: “## 验证（从简）” with the static checks and the tests that were run.
 //
 // Whether the acceptance boxes are ticked is not checked: acceptance is the owner's own step, and
 // GitHub's PR list already shows the task progress (Wakarito ADR 0031, adopted by ADR 0003).
@@ -17,6 +20,9 @@
 // passes them through `env:` rather than inline `${{ }}` expressions, so PR text can never be
 // executed as shell code (script injection).
 import { pathToFileURL } from 'node:url';
+import { LEVELS, LEVEL_NAMES } from './change-scope.mjs';
+
+/** @typedef {import('./change-scope.mjs').Level} Level */
 
 export const TITLE_PATTERN =
   /^(feat|fix|docs|refactor|test|chore|build|ci|perf|revert)(\([a-z0-9-]+\))?!?: [^\s（].*（.+）$/;
@@ -39,10 +45,24 @@ export const SUBSECTIONS = {
   [SECTIONS.risks]: ['未验证', '决定记录', '后续'],
 };
 
-/** The one section that replaces 验证与证据, 用户验收 and 风险与后续 on the light track. */
+/** The one section that replaces 验证与证据, 用户验收 and 风险与后续 when only documents change. */
 export const LIGHT_SECTION = '验证（轻量通道）';
-/** What the light section must report (Issue #95, 做法 4). */
+/** What that section must report (Issue #95, 做法 4). */
 const LIGHT_MENTIONS = ['verify:docs', '交叉引用'];
+/** The same for the level 从简 (Issue #148). */
+export const SIMPLE_SECTION = '验证（从简）';
+const SIMPLE_MENTIONS = ['verify:static', '测试'];
+/**
+ * What 自动检查 must report at a level, if only to say why it does not apply: CI skips these.
+ * @type {Partial<Record<Level, string[]>>}
+ */
+const EVIDENCE_MENTIONS = { standard: ['真实画面测试'], full: ['真实画面测试', 'E2E'] };
+const LEVEL_LINE = new RegExp(
+  `^验证级别：[ \\t]*(${Object.values(LEVEL_NAMES).join('|')})[ \\t]*[（(](.*\\S.*)[）)]`,
+  'm',
+);
+/** The words in the reason that say the owner lowered the level. */
+const OWNER_DECIDED = '用户决定';
 
 const REQUIRED = [SECTIONS.issue, SECTIONS.change, SECTIONS.evidence];
 const OPTIONAL = [SECTIONS.acceptance, SECTIONS.risks];
@@ -106,7 +126,7 @@ function splitByHeading(text, pattern) {
 
 /**
  * @param {{ title: string, body: string, scope?: string }} pr scope is change-scope.mjs's verdict;
- *   anything but `docs` (including none) means the full track
+ *   anything that is not one of its levels (including none) means `full`
  * @returns {string[]} problems; empty when the PR is well-formed
  */
 export function checkFormat({ title, body, scope = 'full' }) {
@@ -117,14 +137,26 @@ export function checkFormat({ title, body, scope = 'full' }) {
     );
   }
   const sections = parseSections(body);
+  const minimum = LEVELS.find((level) => level === scope) ?? 'full';
   if (sections.has(LIGHT_SECTION)) {
-    if (scope !== 'docs') {
+    if (minimum !== 'docs') {
       problems.push(
-        `“## ${LIGHT_SECTION}”只用于只改文档的 PR；scripts/change-scope.mjs 判定这个 PR 为 full，请按完整模板写`,
+        `“## ${LIGHT_SECTION}”只用于只改文档的 PR；scripts/change-scope.mjs 判定这个 PR 的最低级别是“${LEVEL_NAMES[minimum]}”，请按这个级别写正文`,
       );
       return problems;
     }
-    return [...problems, ...checkLight(sections)];
+    return [...problems, ...checkShort(sections, LIGHT_SECTION, LIGHT_MENTIONS)];
+  }
+  const { declared, problem: levelProblem } = checkLevel(sections.get(SECTIONS.change), minimum);
+  if (levelProblem) problems.push(levelProblem);
+  if (sections.has(SIMPLE_SECTION)) {
+    if (declared && declared !== 'light') {
+      problems.push(
+        `“## ${SIMPLE_SECTION}”只用于“从简”级；这个 PR 写的是“${LEVEL_NAMES[declared]}”，请按完整模板写`,
+      );
+      return problems;
+    }
+    return [...problems, ...checkShort(sections, SIMPLE_SECTION, SIMPLE_MENTIONS)];
   }
   for (const name of [...REQUIRED, ...OPTIONAL]) {
     if (!sections.has(name)) problems.push(`缺少小节“## ${name}”`);
@@ -154,6 +186,14 @@ export function checkFormat({ title, body, scope = 'full' }) {
       }
     }
   }
+  const automatic = parseSubsections(sections.get(SECTIONS.evidence) ?? '').get('自动检查');
+  for (const mention of (declared && automatic && EVIDENCE_MENTIONS[declared]) || []) {
+    if (!automatic?.includes(mention)) {
+      problems.push(
+        `“${LEVEL_NAMES[/** @type {Level} */ (declared)]}”级的“自动检查”要写出${mention}的结果，不适用时写原因（docs/WORKFLOW.md 第 2 节“验证分级”）`,
+      );
+    }
+  }
   const acceptance = sections.get(SECTIONS.acceptance) ?? '';
   const numbering = checkNumbering(acceptance);
   if (numbering) problems.push(numbering);
@@ -176,14 +216,45 @@ function checkClosing(content) {
 }
 
 /**
- * The light body of a docs-only PR: 关联 Issue, 改动说明 and the light section are required; the
- * full track's other sections are not.
+ * Finds the level the PR names and compares it with the lowest one its files allow.
+ * @param {string | undefined} content the 改动说明 section; a missing one is reported elsewhere
+ * @param {Level} minimum
+ * @returns {{ declared?: Level, problem?: string }}
+ */
+function checkLevel(content, minimum) {
+  if (!content) return {};
+  const line = LEVEL_LINE.exec(content);
+  const declared = LEVELS.find((level) => LEVEL_NAMES[level] === line?.[1]);
+  if (!line || !declared) {
+    return {
+      problem: `“${SECTIONS.change}”里要有单独一行“验证级别：${LEVEL_NAMES[minimum]}（理由）”；最低级别由 scripts/change-scope.mjs 按文件判定`,
+    };
+  }
+  if (LEVELS.indexOf(declared) >= LEVELS.indexOf(minimum)) return { declared };
+  if (minimum === 'standard' && declared === 'light') {
+    if (line[2]?.includes(OWNER_DECIDED)) return { declared };
+    return {
+      declared,
+      problem: `最低级别是“标准”；只有用户能降成“从简”，这时写成“验证级别：从简（${OWNER_DECIDED}：……）”`,
+    };
+  }
+  return {
+    declared,
+    problem: `验证级别“${LEVEL_NAMES[declared]}”低于最低级别“${LEVEL_NAMES[minimum]}”${minimum === 'full' ? '，“完整”不能降低，要例外就改 scripts/change-scope.mjs 的规则' : ''}`,
+  };
+}
+
+/**
+ * A short body: 关联 Issue, 改动说明 and its one verification section are required; the full
+ * template's other sections are not.
  * @param {Map<string, string>} sections
+ * @param {string} section the verification section
+ * @param {string[]} mentions what it must report
  * @returns {string[]}
  */
-function checkLight(sections) {
+function checkShort(sections, section, mentions) {
   const problems = [];
-  for (const name of [SECTIONS.issue, SECTIONS.change, LIGHT_SECTION]) {
+  for (const name of [SECTIONS.issue, SECTIONS.change, section]) {
     const content = sections.get(name);
     if (content === undefined) problems.push(`缺少小节“## ${name}”`);
     else if (!content || content.startsWith('无')) {
@@ -191,11 +262,11 @@ function checkLight(sections) {
     }
   }
   problems.push(...checkClosing(sections.get(SECTIONS.issue)));
-  const light = sections.get(LIGHT_SECTION);
-  if (light) {
-    for (const mention of LIGHT_MENTIONS) {
-      if (!light.includes(mention)) {
-        problems.push(`“${LIGHT_SECTION}”要写出 ${mention} 的结果（docs/WORKFLOW.md 第 3 节）`);
+  const report = sections.get(section);
+  if (report) {
+    for (const mention of mentions) {
+      if (!report.includes(mention)) {
+        problems.push(`“${section}”要写出 ${mention} 的结果（docs/WORKFLOW.md 第 3 节）`);
       }
     }
   }

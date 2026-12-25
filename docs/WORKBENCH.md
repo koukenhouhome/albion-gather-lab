@@ -12,6 +12,8 @@ MCP 端点要求一个本机令牌，放在用户环境变量 `AGL_WORKBENCH_TOK
 
 然后重启终端和 Claude 桌面应用：已经在运行的程序看不到新的环境变量。数据目录 `AGL_DATA_ROOT` 也要设置好（ADR 0006）。
 
+数据库的备份位置 `AGL_BACKUP_ROOT` 可以以后再设，没设时总览页会提示；怎么设、怎么备份和恢复，见 `docs/modules/database.md`（Issue #137）。
+
 ## 启动和停止
 
 在仓库（或某个工作树）的目录里运行，用 Ctrl+C 停止：
@@ -82,6 +84,7 @@ uv run python -m agl_workbench
 | 剩余磁盘     | 数据目录所在磁盘的剩余空间；不到 20 GB（录像开始所需）时标红                                                                                                                                                                     | `storage.disk_free_bytes`                    |
 | 急停解除     | 上一次是不是 Claude 经你同意解除的：是的话**标红**，写几秒前和同意原文（Issue #101）                                                                                                                                             | `input.last_consent_clear`                   |
 | 审计日志     | 能不能写。写不了时标红，并说明原因：这时不能给租约，也不能发送输入，修好日志后要重启工作台（Issue #50）                                                                                                                          | `input.audit_problem`（`null` 表示能写）     |
+| 数据库       | 能不能写、表结构版本、最近的备份；丢了写入、没有备份位置、打不开时标红。它出问题不影响其他功能（Issue #137，`docs/modules/database.md`）                                                                                         | `database`                                   |
 
 帧编号：守卫收回时是它判断的那一帧，其他情况是收回那一刻的最新一帧。后面的“看这一帧”链接到帧详情页（Issue #78）。
 
@@ -294,7 +297,7 @@ v0.2 的规则 agent（Issue #89，ADR 0013）作为工作台的托管任务运�
 
 - **启动**：总览页右栏的“启动 agent”按钮（要页面令牌和本页的 `Origin`，和录像一样），或 MCP 工具 `start_agent`。启动前先解除急停、手离开键鼠 2 秒以上，Claude 不要持有租约。agent 先加载检测模型（几秒，并按资产清单核对权重），然后申请租约；申请不到（急停、人类输入、目标框还在）就直接结束，状态写“没拿到租约”。
 - **停止**：“停止 agent”按钮（不要求页面令牌，和紧急停止按钮一样）、MCP 工具 `stop_agent`、急停、或者你动一下键鼠。都会先收回租约（松开按住的键和鼠标键），再结束任务。停下的是输入，不是角色：游戏已经收到的点击会继续执行，角色可能仍走到矿边并采完它（`docs/game/gathering.md`）；要角色马上停下，自己在游戏里点一下旁边的地面。
-- **自己交还**：看不到可点的活矿（约 3 秒）、连续放弃 3 个目标、目标框出现、面板被打开、掉回登录画面、画面过渡超过 30 秒时，agent 写一条 `hand_back` 后结束。断线重连期间不发输入、只等待（`wait`）；但游戏窗口最小化或截屏超过约 1 秒没有新帧时，守卫照样收回租约（`guard_blind`），agent 交还。输入层连续拒绝 3 次点击（例如游戏在后台、Windows 不让切到前台）时也交还（`input_refused`），这时请点一下游戏窗口再启动。
+- **自己交还**：看不到可点的活矿（约 3 秒，再挪一步看约 3 秒，#113）、连续放弃 3 个目标、目标框出现、面板被打开、掉回登录画面、画面过渡超过 30 秒时，agent 写一条 `hand_back` 后结束。断线重连期间不发输入、只等待（`wait`）；但游戏窗口最小化或截屏超过约 1 秒没有新帧时，守卫照样收回租约（`guard_blind`），agent 交还。输入层连续拒绝 3 次点击（例如游戏在后台、Windows 不让切到前台）时也交还（`input_refused`），这时请点一下游戏窗口再启动。
 - **守卫**：agent 持有租约时，工作台的守卫同样每 100 ms 看最新帧，出现目标框或头像光圈（战斗中）就收回租约（`engaged`），看不到画面也收回（`guard_blind`）。agent 申请到租约后立即检查一次。
 - **决策记录**：每个决定写一条决策方为 `agent` 的记录，理由以规则名开头（例如 `click_nearest_node: …`、`detour_left: …`、`node_done: …`）；点击先写记录再发输入，写不进去就不发。失去租约时写 `hand_back`，理由 `lost_input: …`。`node_done` 的引用帧和前后片段在后台保存，agent 不停下等 5 秒（#89 决定 4）；存不下时状态页标红“证据没存下”，记录保留。
 - **状态**：总览页和 `get_status` 的 `agent`：是否能启动、运行中还是怎样结束的（`finished`、`stopped`、`lost_input`、`denied`、`crashed`）和原因、状态机所处的阶段（找矿、走向矿、绕行、采集中、等画面稳定）、这次采完几个。
@@ -483,6 +486,7 @@ uv run --group detect python -m agl_workbench.replay --from 2026-12-23 --run 202
 - 实时检测页面 `agl_workbench.live`（看、后台时间线、定住的帧），误判标记的存盘 `agl_workbench.flags`（Issue #67、#79、#80）。
 - 战斗读数的线程 `agl_workbench.combat`，基准头像的文件 `agl_workbench.avatars`（Issue #134）。
 - 回放比较 `agl_workbench.replay`（Issue #90）。
+- 本机数据库 `agl_workbench.db`（Issue #137，`docs/modules/database.md`）。
 - stdio 代理 `agl_workbench.mcp_proxy`，经同意解除急停的命令 `agl_workbench.clear_stop`（Issue #101）。
 - 测试用的假对象在 `agl_workbench.testing`。
 

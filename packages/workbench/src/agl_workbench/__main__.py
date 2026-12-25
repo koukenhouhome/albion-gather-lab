@@ -12,6 +12,8 @@ from agl_io.input import AuditLog
 from agl_io.input.win32 import open_input_controller
 from agl_io.window import default_system
 from agl_workbench.config import HOST, ConfigError, WorkbenchConfig, config_from_env
+from agl_workbench.db.database import Database
+from agl_workbench.db.files import DatabaseFiles
 from agl_workbench.decisions import DecisionLog
 from agl_workbench.detector import node_detector
 from agl_workbench.evidence import KEEP_MARKER, SIZE_LIMIT_BYTES, clean_up
@@ -49,6 +51,7 @@ def open_workbench(config: WorkbenchConfig) -> Workbench:
     detector, no_detector = node_detector(config.data_root)
     if detector is None:
         print(f"agent: cannot start: {no_detector}", flush=True)
+    commit = running_commit()
     return Workbench(
         eyes,
         controller,
@@ -57,9 +60,10 @@ def open_workbench(config: WorkbenchConfig) -> Workbench:
         frames_dir=config.frames_dir,
         recordings_dir=config.recordings_dir,
         avatars_dir=config.avatars_dir,
-        commit=running_commit(),
+        commit=commit,
         detector=detector,
         no_detector=no_detector,
+        database=Database(DatabaseFiles(config.database_dir), config.backup_root, commit=commit),
     )
 
 

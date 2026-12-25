@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import {
   LIGHT_SECTION,
   SECTIONS,
+  SIMPLE_SECTION,
   SUBSECTIONS,
   checkEnvReads,
   checkFormat,
@@ -50,7 +51,7 @@ const TITLE = 'chore(process): port workflow tooling（移植流程工具）';
 
 const EVIDENCE = [
   '### 自动检查',
-  'verify 通过，单元测试 812 → 815。',
+  'verify 通过，单元测试 812 → 815。真实画面测试：全部通过。E2E：不适用（没有界面）。',
   '### AI 审查',
   '/code-review 没有发现问题。',
   '### 前后对比',
@@ -71,12 +72,18 @@ const RISKS = [
   '无（没有发现新问题）',
 ].join('\n');
 
-function body({ acceptance = '- [x] 1. 启动：窗口出现', evidence = EVIDENCE, risks = RISKS } = {}) {
+function body({
+  acceptance = '- [x] 1. 启动：窗口出现',
+  evidence = EVIDENCE,
+  risks = RISKS,
+  level = '验证级别：完整（改了流程脚本）',
+} = {}) {
   return [
     '## 关联 Issue',
     'Closes #12',
     '## 改动说明',
     '修正了捕获顺序。',
+    level,
     '## 验证与证据',
     evidence,
     '## 用户验收',
@@ -362,6 +369,86 @@ describe('light track for docs-only PRs (Issue #95, criterion 4)', () => {
   it('reads the scope from PR_SCOPE on the command line', () => {
     assert.strictEqual(runCli('format', { title: TITLE, body: LIGHT, scope: 'docs' }).code, 0);
     assert.strictEqual(runCli('format', { title: TITLE, body: LIGHT }).code, 1);
+  });
+});
+
+const SIMPLE = [
+  '## 关联 Issue',
+  'Closes #86',
+  '## 改动说明',
+  '调整状态页的颜色。',
+  '',
+  '验证级别：从简（只改样式）',
+  `## ${SIMPLE_SECTION}`,
+  'npm run verify:static 通过；测试：test_pages.py 12 个通过。',
+].join('\n');
+
+describe('verification levels (Issue #148, criterion 5)', () => {
+  /** @param {string} name */
+  const atLevel = (name) => body({ level: `验证级别：${name}` });
+
+  each([
+    ['docs', '只改文档（记录）'],
+    ['docs', '标准（用户要求）'],
+    ['light', '从简（只改样式）'],
+    ['standard', '标准（读数）'],
+    ['standard', '完整（改了守卫的条件）'],
+    ['standard', '从简（用户决定：只改一行日志）'],
+    ['full', '完整（按键）'],
+  ])('scope %s accepts %s', (scope, level) => {
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: atLevel(level), scope }), []);
+  });
+
+  each([
+    ['light', '只改文档（记录）', '低于最低级别“从简”'],
+    ['standard', '从简（很简单）', '只有用户能降成“从简”'],
+    ['standard', '只改文档（用户决定：赶时间）', '低于最低级别“标准”'],
+    ['full', '标准（用户决定：赶时间）', '“完整”不能降低'],
+    ['full', '从简（用户决定：赶时间）', '“完整”不能降低'],
+    ['something else', '标准（用户决定）', '“完整”不能降低'],
+  ])('scope %s rejects %s', (scope, level, fragment) => {
+    const problems = checkFormat({ title: TITLE, body: atLevel(level), scope });
+    assertProblems(problems, [fragment]);
+  });
+
+  each([[''], ['验证级别：标准'], ['验证级别：标准（ ）'], ['验证级别：随便（理由）']])(
+    'requires a known level with a reason: %j',
+    (level) => {
+      const problems = checkFormat({ title: TITLE, body: body({ level }), scope: 'standard' });
+      assertProblems(problems, ['要有单独一行“验证级别：标准（理由）”']);
+    },
+  );
+
+  it('requires what CI cannot run to be reported', () => {
+    const evidence = EVIDENCE.replace('真实画面测试：全部通过。E2E：不适用（没有界面）。', '');
+    const full = checkFormat({ title: TITLE, body: body({ evidence }) });
+    assertProblems(full, ['要写出真实画面测试', '要写出E2E']);
+    const standard = body({ evidence, level: '验证级别：标准（读数）' });
+    assertProblems(checkFormat({ title: TITLE, body: standard, scope: 'standard' }), [
+      '要写出真实画面测试',
+    ]);
+  });
+
+  it('accepts the short body for 从简, also when the owner lowered 标准', () => {
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: SIMPLE, scope: 'light' }), []);
+    const lowered = SIMPLE.replace('只改样式', '用户决定：只改一行');
+    assert.deepStrictEqual(checkFormat({ title: TITLE, body: lowered, scope: 'standard' }), []);
+  });
+
+  it('rejects the short body at a higher level', () => {
+    assertProblems(checkFormat({ title: TITLE, body: SIMPLE, scope: 'full' }), ['“完整”不能降低']);
+    const standard = SIMPLE.replace('从简（只改样式）', '标准（读数）');
+    assertProblems(checkFormat({ title: TITLE, body: standard, scope: 'standard' }), [
+      '只用于“从简”级',
+    ]);
+  });
+
+  it('requires the static checks and the tests in the short body', () => {
+    const empty = SIMPLE.replace(/npm run verify:static.*/, '看过了。');
+    assertProblems(checkFormat({ title: TITLE, body: empty, scope: 'light' }), [
+      'verify:static',
+      '测试',
+    ]);
   });
 });
 

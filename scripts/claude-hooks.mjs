@@ -468,14 +468,16 @@ function isIgnored(file) {
 /**
  * Says which of the two session roles this session has (Wakarito #50): a session started in the
  * primary checkout coordinates, a session started in an issue's worktree works on that issue.
- * A default way of working, not a rule that anything enforces.
+ * A default way of working, not a rule that anything enforces. While the user works over Remote
+ * Control an issue's session also starts in the primary checkout (#149). The hook cannot tell: it
+ * runs before the title and the first message reach the transcript, so its text names the case.
  * @param {'primary' | 'worktree'} here where the session started
  * @param {string} branch
  * @param {number[]} [issues] every issue of the branch, main issue first (#115)
  */
 export function describeRole(here, branch, issues = []) {
   if (here === 'primary') {
-    return `- 这是调度会话：讨论、/issue、/start、/done；实现默认交给各个 Issue 的专属会话（/start 建好工作树后交接）。这是默认做法，不强制：用户要求在这个会话里处理 Issue 时，每条命令先进入工作树目录，编辑用工作树里的绝对路径。当前目录是主目录，分支：${branch}。主目录永远停在 main，不在里面编辑、提交或切换分支。`;
+    return `- 这是调度会话：讨论、/issue、/start、/done；实现默认交给各个 Issue 的专属会话（/start 建好工作树后交接）。这是默认做法，不强制：用户要求在这个会话里处理 Issue 时，每条命令先进入工作树目录，编辑用工作树里的绝对路径。例外：第一条消息（交接说明）写明你负责某个 Issue 时，以它为准，你是那个 Issue 的专属会话，先用 EnterWorktree 进入它的工作树（用户远程操作时的交接，#149）。当前目录是主目录，分支：${branch}。主目录永远停在 main，不在里面编辑、提交或切换分支。`;
   }
   const only =
     issues.length > 1

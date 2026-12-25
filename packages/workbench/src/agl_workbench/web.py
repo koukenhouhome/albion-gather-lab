@@ -90,8 +90,10 @@ from agl_workbench.recordings import (
 from agl_workbench.security import BearerToken, LocalOnly
 from agl_workbench.service import AgentUnavailableError, Workbench
 from agl_workbench.status import (
+    NO_BACKUP_ROOT,
     PAUSE_OR_CONSENT,
     CaptureStatus,
+    DatabaseStatus,
     FocusStatus,
     GameStatus,
     InputStatus,
@@ -366,7 +368,29 @@ def diagnosis(
             else f"写不了，不能给租约，也不能发送输入：{control.audit_problem}",
             alert=control.audit_problem is not None,
         ),
+        _database_row(status.database),
     ]
+
+
+def _database_row(database: DatabaseStatus | None) -> Row:
+    """The local database: nothing else depends on it, but lost rows and missing backups show."""
+    if database is None:
+        return Row("数据库", "没有启用")
+    if database.state == "unavailable":
+        return Row("数据库", f"用不了，其他功能照常：{database.problem}", alert=True)
+    if database.state != "ready":
+        return Row("数据库", "正在打开" if database.state == "opening" else "已关闭")
+    parts = [f"能写，结构版本 {database.schema_version}"]
+    if database.failed or database.dropped:
+        lost = f"丢了 {database.failed + database.dropped} 次写入"
+        parts.append(lost if database.problem is None else f"{lost}（{database.problem}）")
+    if database.backup_problem == NO_BACKUP_ROOT:
+        parts.append("没有备份位置（没有设置 AGL_BACKUP_ROOT）")
+    elif database.backup_problem is not None:
+        parts.append(f"没有备份成功：{database.backup_problem}")
+    else:
+        parts.append(f"最近的备份 {database.last_backup}")
+    return Row("数据库", "，".join(parts), alert=len(parts) > 2 or bool(database.backup_problem))
 
 
 def _lease_end_text(end: LeaseEndStatus | None, wall: datetime.datetime) -> str:

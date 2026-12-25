@@ -260,3 +260,36 @@ files = 1586
 size = 4870440495
 sha256 = "180c530effcb845b765f2a021d5bdd6d4d07293a6fb776abfee46f2e67685b0f"
 file_list = "assets/datasets/node_done_holdout_v3.files.tsv"
+
+# Issue #136 (ADR 0015): the official ONNX export of PaddleOCR's text line recogniser, Apache-2.0,
+# from https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx at revision
+# ed152b8b495f84de93cda5709d768548a9127622 (files unchanged; the hash of inference.onnx is the one
+# Hugging Face publishes).
+[[assets]]
+id = "ppocrv5_mobile_rec"
+kind = "model"
+description = "PP-OCRv5 mobile text line recognition (Chinese, English, Japanese; 18,383 characters), pretrained, not fine-tuned; reads target names."
+path = "models/ppocrv5_mobile_rec/inference.onnx"
+size = 16534782
+sha256 = "da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092"
+model_card = "docs/models/ppocrv5_mobile_rec.md"
+
+# The character table: without exactly this file the class numbers mean other characters.
+[[assets.companions]]
+path = "models/ppocrv5_mobile_rec/inference.yml"
+size = 148345
+sha256 = "5dfeb2777f6d0db8177d8128a8acfcf6e6276dc4ac73ea3bf0dc06d6a5e85d8e"
+
+# Issue #136: cut-outs of the target frame, client rectangle (330, 0, 290, 110), from the lossless
+# recordings i46, i60 and i106. Used to choose the recogniser and the picture's preparation, so it
+# is not a holdout set. Names read by eye by Claude; nobody has checked them a second time.
+[[assets]]
+id = "target_names_v1"
+kind = "dataset"
+description = "55 cut-outs of the target frame with 9 different names (HP and MP maxima, source frame) in labels.csv, for choosing and checking the text recogniser (#136)."
+purpose = "training"
+path = "datasets/target_names_v1"
+files = 56
+size = 2627336
+sha256 = "f7ce1cbe3c64611b973a8f75d64af1f49c6eae6debe7239c7a88b6ade55d3eeb"
+file_list = "assets/datasets/target_names_v1.files.tsv"

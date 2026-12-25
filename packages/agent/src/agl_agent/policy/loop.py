@@ -9,16 +9,18 @@ lets through: the workbench records the hand-back and ends the task (ADR 0013 de
 
 Only the newest frame is processed: one look per `tick_s`, no queue (CLAUDE.md engineering
 rules). The node detector runs once per new frame; a repeat of the same frame reuses its result.
+Places the machine asks about are compared with the ground on the same frame (`ground`).
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final, Protocol
 
 from agl_agent.nodes import NodeDetector, observe_frame
+from agl_agent.policy.ground import likeness
 from agl_agent.policy.machine import Click, GatherMachine, GatherParams, Note, Sight, Step
 from agl_agent.policy.motion import PanEstimator
 from agl_agent.watchdog import transition_cause
@@ -123,7 +125,11 @@ class GatherAgent:
                     shift = pan.update(frame.pixels)
                 else:
                     pan.reset()
-            step = machine.step(Sight(look.snapshot, nodes, new_frame, shift))
+            sight = Sight(look.snapshot, nodes, new_frame, shift)
+            query = None if frame is None else machine.ground_query(sight)
+            if frame is not None and query is not None:
+                sight = replace(sight, ground=likeness(frame.pixels, query))
+            step = machine.step(sight)
             self._carry_out(io, look, step, machine)
             if step.finish:
                 return
