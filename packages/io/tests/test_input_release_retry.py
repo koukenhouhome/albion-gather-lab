@@ -173,7 +173,7 @@ def test_the_watchdog_thread_retries_on_its_own() -> None:
         if Q_UP in events:
             sent.set()
 
-    rig.input.send = watched  # type: ignore[method-assign]
+    rig.input.send = watched
     try:
         stuck(rig)
         rig.input.fail = False
