@@ -177,12 +177,19 @@ about = "读不出时当作不允许反击"
 note = "4,437 次里报错 0 次；没见过的地图没有验证过"
 reliability = { level = "few", score = "3 张地图", plan = "#142", evidence = ["docs/trials/2026-12-25-zone-line.md"], date = 2026-12-25 }
 
+[items.chat_line]
+system = "C"
+name = "聊天框输入栏"
+about = "看不出是不是正在输入，所以一律当作可能开着：自卫时不按键"
+note = "已有录像里没有正在输入的画面，#142 录到以后才能做"
+reliability = { level = "unsupported", plan = "#142", evidence = ["docs/game/ui.md", "docs/modules/agent.md"], date = 2026-12-25 }
+
 # --- detections that only help the rules ---------------------------------------------------------
 
 [[helpers]]
 name = "画面平移"
-about = "角色有没有在走"
-params = ["gather.move_px"]
+about = "角色有没有在走；打完以后画面稳没稳"
+params = ["gather.move_px", "defence.settle_px"]
 
 [[helpers]]
 name = "地面相似度"
@@ -191,7 +198,7 @@ params = ["gather.side_margin", "gather.came_from_px", "gather.feet_px"]
 
 [[helpers]]
 name = "技能栏"
-about = "Q 能不能用，有没有东西挡着按键"
+about = "Q 能不能用，有没有东西挡着按键；影子模式和自卫都用"
 
 # --- gathering rules: agl_agent.policy.Rule ------------------------------------------------------
 
@@ -351,7 +358,7 @@ does = "立即交还，登录由你来做"
 group = "hand_back"
 uses = ["A"]
 when = "有目标框，或头像有战斗光圈"
-does = "交还；守卫通常更早一步收回租约，那时记的是 lost_input，不算这条规则"
+does = "交还（打开自卫时改走“采矿途中自卫”的规则）；守卫通常更早一步收回租约，那时记的是 lost_input，不算这条规则"
 
 [rules.gather.occluded]
 group = "hand_back"
@@ -490,6 +497,86 @@ when = "光圈和目标框都消失了一段时间"
 does = "这一场结束"
 params = ["fight.over_s"]
 
+# --- self-defence in a gathering run: agl_agent.policy.DefenceRule --------------------------------
+# Only drawn pictures and two recorded fights so far, never in the game (#142).
+
+[groups.defend_stop]
+family = "defence"
+name = "停手交还"
+about = "没打起来、按不了键、打太多次、画面不稳 → 交还给你。没有进游戏验证过"
+
+[groups.defend_effect]
+family = "defence"
+name = "记下攻击的效果"
+about = "按键发出去以后 → 看目标掉没掉血。没有进游戏验证过"
+
+[groups.defend_resume]
+family = "defence"
+name = "回去采矿"
+about = "这一场结束，画面稳定 → 重新检测，继续采。没有进游戏验证过"
+
+[rules.defence.selected_only]
+group = "defend_stop"
+uses = ["A"]
+when = "有目标框但一直没打起来；目标框闪一下不重新计时"
+does = "不攻击，交还"
+params = ["defence.hold_s"]
+
+[rules.defence.fight_blocked]
+group = "defend_stop"
+uses = ["A", "C"]
+when = "在战斗中，但累计太久按不了键：有面板、读条、骑着坐骑、画面认不出、聊天框不能确定是关着的，或者目标框里是不会打人的动物（能量上限是零，单独计时）"
+does = "这期间不按键，到时间就交还"
+params = ["defence.blocked_s", "defence.harmless_s"]
+
+[rules.defence.keys_refused]
+group = "defend_stop"
+uses = []
+when = "按键连续被输入层拒绝，例如游戏在后台"
+does = "交还"
+params = ["defence.max_refused_keys"]
+
+[rules.defence.too_many_fights]
+group = "defend_stop"
+uses = ["A", "C"]
+when = "这次运行里战斗太多次；同一场里多反击一只怪也多算一次"
+does = "交还"
+params = ["defence.max_fights"]
+
+[rules.defence.not_settled]
+group = "defend_stop"
+uses = ["A"]
+when = "战斗结束后，画面一直不稳定"
+does = "交还"
+params = ["defence.settle_timeout_s"]
+
+[rules.defence.attack_landed]
+group = "defend_effect"
+uses = ["C"]
+when = "攻击发出去以后，目标掉血了"
+does = "记下掉了多少、能量怎么变；燃烧的持续伤害也会算进来"
+
+[rules.defence.attack_unseen]
+group = "defend_effect"
+uses = ["C"]
+when = "攻击发出去以后，等够时间也没看到目标掉血"
+does = "只记下来；连续几次没效果时，由反击规则停手"
+params = ["defence.effect_s"]
+
+[rules.defence.resume_gathering]
+group = "defend_resume"
+uses = ["A"]
+when = "战斗结束，而且画面连续几帧没有平移"
+does = "重新检测矿，继续采；不等回血"
+params = ["defence.settle_looks", "defence.settle_px"]
+
+[rules.defence.click_unfinished_node]
+group = "defend_resume"
+uses = ["A", "B"]
+when = "战斗前在采的矿，那个位置附近还看得到可采的矿"
+does = "先点它，位置按现在检测到的算"
+params = ["gather.rematch_px"]
+
 # --- safety limits: agl_workbench.systems.Limit --------------------------------------------------
 
 [limits.stop]
@@ -519,12 +606,17 @@ params = ["input.rate_per_s", "input.burst", "input.hard_rate_per_s"]
 
 [limits.guard]
 name = "守卫"
-about = "有人持有租约时不停地看最新画面，看到目标框或战斗光圈、看不到画面、自己出错，都收回租约"
+about = "有人持有租约时不停地看最新画面，看到目标框或战斗光圈、看不到画面、自己出错，都收回租约。只有打开自卫的 agent，看到目标和战斗时改用下面“自卫时的守卫”"
 params = ["guard.interval_s", "guard.blind_s", "agent.tick_s"]
+
+[limits.fight_guard]
+name = "自卫时的守卫"
+about = "只管打开自卫的 agent 的租约：守卫自己读血量、自己计时，不用 agent 报的数。血量太低、整场太久（换了怪也不重新计）、血量读不出、地图不允许，都收回租约；没有进游戏验证过"
+params = ["fight_guard.min_health", "fight_guard.max_fight_s", "fight_guard.max_unreadable_s", "fight_guard.over_s"]
 
 [limits.self_defence]
 name = "自卫反击"
-about = "反击规则现在只在影子模式里跑：写下打算按什么，不申请租约，不按键"
+about = "默认关闭，而且锁着：启动、守卫、发按键三处各查一次，没有设置能绕过。放行以后也只能在允许的地图打开，每次启动单独打开。影子模式照常运行：写下打算按什么，不申请租约，不按键"
 
 # --- settings: [what it is, unit]; unit "%" shows a share as a percentage --------------------------
 
@@ -575,6 +667,23 @@ unreadable_s = ["血量读不出最多等", "秒"]
 over_s = ["光圈和目标框消失", "秒"]
 q_energy = ["按 Q 要的能量至少", ""]
 healed_share = ["目标血量跳高超过上限的这么多，算同种的另一只", "%"]
+
+[params.defence]
+hold_s = ["有目标框但没打起来，最多等", "秒"]
+blocked_s = ["按不了键累计最多", "秒"]
+harmless_s = ["目标不会打人时，累计最多等", "秒"]
+max_fights = ["一次运行最多", "次战斗"]
+max_refused_keys = ["连续被拒绝", "次"]
+effect_s = ["攻击后最多等多久看效果", "秒"]
+settle_looks = ["画面连续稳定", "帧"]
+settle_px = ["平移不超过这么多算稳定", "像素"]
+settle_timeout_s = ["最多等画面稳定", "秒"]
+
+[params.fight_guard]
+min_health = ["血量低于", "%"]
+max_fight_s = ["一场战斗合计最长", "秒"]
+max_unreadable_s = ["血量读不出最多", "秒"]
+over_s = ["连续看到没有战斗多久才算结束", "秒"]
 
 [params.input]
 rate_per_s = ["每秒最多", "次"]

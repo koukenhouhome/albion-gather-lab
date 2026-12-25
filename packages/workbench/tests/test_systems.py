@@ -72,6 +72,7 @@ def test_the_page_has_its_three_parts(rig: WorkbenchRig, client: TestClient) -> 
         "安全限制",
         "采矿：22 条",
         "反击：14 条",
+        "采矿途中自卫：9 条",
     ):
         assert text in html
     assert 'src="/static/systems.js"' in html
@@ -287,6 +288,17 @@ def test_a_fight_rule_is_found_in_the_shadow_records(tmp_path: Path) -> None:
     assert last["fight", "fight_low_hp"].frame_id == 42
 
 
+def test_a_rule_of_self_defence_is_found_in_the_decision_log(tmp_path: Path) -> None:
+    log = tmp_path / "d" / "decisions-20261225.jsonl"
+    write(log, decision("fight_blocked", 7, after_s=1), decision("occluded", 8, after_s=2))
+    last, problem = RuleHistory(tmp_path / "d", tmp_path / "f").update()
+    assert problem is None
+    assert {key: t.frame_id for key, t in last.items()} == {
+        ("defence", "fight_blocked"): 7,
+        ("gather", "occluded"): 8,
+    }
+
+
 @pytest.mark.parametrize(
     ("ago", "text"),
     [
@@ -309,6 +321,10 @@ def test_the_fight_rules_are_marked_as_shadow_mode(rig: WorkbenchRig, client: Te
     assert "反击：14 条，影子模式，只记录，不按键" in html
     limits = {limit.key: limit for limit in view(rig).limits}
     assert limits["self_defence"].now.text == "关闭，影子模式"
+    assert "锁着，要求打开也会被拒绝" in limits["self_defence"].now.detail
+    assert "采矿途中自卫：9 条，锁着，现在打不开" in html
+    assert limits["fight_guard"].now.text == "用不到"
+    assert [s.value for s in limits["fight_guard"].settings] == ["50%", "30 秒", "2 秒", "2 秒"]
     assert "没有启用数据库，认不出目标" in limits["self_defence"].now.detail
     assert "不在允许反击的地图" in limits["self_defence"].now.detail
 

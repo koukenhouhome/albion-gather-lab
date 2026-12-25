@@ -23,19 +23,28 @@ from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from agl_agent.policy import FightParams, FightRule, GatherParams, Rule
+from agl_agent.policy import (
+    DefenceParams,
+    DefenceRule,
+    FightParams,
+    FightRule,
+    GatherParams,
+    Rule,
+)
 from agl_agent.state import GAME_TREE, Layer, Scene
 from agl_contracts import ClientPoint
 from agl_io.input import HARD_RATE_LIMIT_PER_S, SafetyConfig
+from agl_workbench.self_defence import MAX_FIGHT_S, MAX_UNREADABLE_S, MIN_HEALTH, OVER_S
 
 CATALOG_PATH: Final = Path(__file__).with_name("catalog.toml")
 
 type SystemId = Literal["A", "B", "C"]
-type Family = Literal["gather", "fight"]
+type Family = Literal["gather", "fight", "defence"]
 
 RULES: Final[Mapping[Family, tuple[str, ...]]] = {
     "gather": tuple(Rule),
     "fight": tuple(FightRule),
+    "defence": tuple(DefenceRule),
 }
 
 
@@ -64,6 +73,7 @@ class Limit(StrEnum):
     FRESH = "fresh"
     RATE = "rate"
     GUARD = "guard"
+    FIGHT_GUARD = "fight_guard"
     SELF_DEFENCE = "self_defence"
 
 
@@ -165,6 +175,7 @@ class RunSettings:
 
     gather: GatherParams
     fight: FightParams
+    defence: DefenceParams
     input: SafetyConfig
     guard_interval_s: float
     guard_blind_s: float
@@ -174,10 +185,17 @@ class RunSettings:
         """`namespace.setting` -> its value, every setting there is."""
         gather = _fields("gather", self.gather)
         del gather["gather.node_done"]  # a set of settings of its own
+        defence = _fields("defence", self.defence)
+        del defence["defence.fight"]  # the same
         return {
             **gather,
             **_fields("node_done", self.gather.node_done),
             **_fields("fight", self.fight),
+            **defence,
+            "fight_guard.min_health": MIN_HEALTH,
+            "fight_guard.max_fight_s": MAX_FIGHT_S,
+            "fight_guard.max_unreadable_s": MAX_UNREADABLE_S,
+            "fight_guard.over_s": OVER_S,
             **_fields("input", self.input),
             "input.hard_rate_per_s": HARD_RATE_LIMIT_PER_S,
             "guard.interval_s": self.guard_interval_s,
@@ -302,4 +320,6 @@ def _unproven(reliability: Reliability) -> Iterator[str]:
 
 def default_settings() -> RunSettings:
     """Only for their names: the page shows the settings of the run."""
-    return RunSettings(GatherParams(), FightParams(), SafetyConfig(), 0.0, 0.0, 0.0)
+    return RunSettings(
+        GatherParams(), FightParams(), DefenceParams(), SafetyConfig(), 0.0, 0.0, 0.0
+    )

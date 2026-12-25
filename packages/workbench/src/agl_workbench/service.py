@@ -116,7 +116,7 @@ from typing import Final
 from pydantic import ValidationError
 
 from agl_agent.ocr import RecognizerFactory
-from agl_agent.policy import TICK_S, UNKNOWN_TARGET, GatherParams, TargetVerdict
+from agl_agent.policy import TICK_S, UNKNOWN_TARGET, DefenceParams, GatherParams, TargetVerdict
 from agl_agent.state import ENGAGED, FIGHTING, GAME_TREE, Classification, Scene, has_picture
 from agl_agent.state.combat import KeptBaseline, Watched
 from agl_contracts import (
@@ -547,6 +547,7 @@ class Workbench:
         return RunSettings(
             gather=self._agent_params or GatherParams(),
             fight=self._fight_shadow.params,
+            defence=DefenceParams(),  # a run with self-defence takes the defaults
             input=self._safety,
             guard_interval_s=GUARD_INTERVAL_S,
             guard_blind_s=GUARD_BLIND_S,

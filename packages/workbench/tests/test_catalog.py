@@ -27,10 +27,14 @@ ROOT = Path(__file__).parents[3]
 def test_the_catalog_and_the_code_agree() -> None:
     catalog = load_catalog()
     assert problems(catalog) == []
-    assert (len(catalog.rules["gather"]), len(catalog.rules["fight"])) == (22, 14)
+    assert {family: len(rules) for family, rules in catalog.rules.items()} == {
+        "gather": 22,
+        "fight": 14,
+        "defence": 9,
+    }
 
 
-@pytest.mark.parametrize("family", ["gather", "fight"])
+@pytest.mark.parametrize("family", ["gather", "fight", "defence"])
 def test_a_rule_added_removed_or_renamed_is_named(family: Family) -> None:
     catalog = load_catalog()
     names = RULES[family]
@@ -94,6 +98,7 @@ def test_what_nobody_tested_does_not_claim_a_goal() -> None:
         assert levels[key] is Level.PENDING
     assert levels["tin_after"] is Level.WEAK
     assert levels["other_nodes"] is Level.UNSUPPORTED
+    assert levels["chat_line"] is Level.UNSUPPORTED  # until #142 records an open line
 
 
 def edited(tmp_path: Path, old: str, new: str) -> Path:
