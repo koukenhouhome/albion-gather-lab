@@ -1,0 +1,52 @@
+<form id="recording" hx-post="/recording/start" hx-target="#recording-result">
+  <label
+    >目标
+    <select name="target" required>
+      <optgroup label="状态">
+        {% for target in targets.states %}
+        <option>{{ target }}</option>
+        {% endfor %}
+      </optgroup>
+      <optgroup label="检测要素">
+        {% for target in targets.elements %}
+        <option>{{ target }}</option>
+        {% endfor %}
+      </optgroup>
+      <optgroup label="状态树里没有的画面">
+        <option value="{{ no_target }}">{{ no_target }}（备注必填）</option>
+      </optgroup>
+    </select>
+  </label>
+  <label>备注 <input name="note" maxlength="200" placeholder="例如：召唤坐骑" /></label>
+  <label
+    >会话
+    <input
+      name="session"
+      required
+      pattern="[a-z0-9][a-z0-9_\-]{0,31}"
+      value="{{ session }}"
+      placeholder="例如 s15"
+  /></label>
+  <label
+    >来源 <input name="source" pattern="[a-z0-9][a-z0-9_\-]{0,31}" value="{{ source }}"
+  /></label>
+  <label
+    >帧率 <input type="number" name="fps" min="1" max="{{ max_fps }}" value="{{ fps }}"
+  /></label>
+  <label
+    >最长（分钟）
+    <input
+      type="number"
+      name="max_minutes"
+      min="1"
+      max="{{ max_max_minutes }}"
+      value="{{ max_minutes }}"
+  /></label>
+  <button type="submit">开始录制</button>
+  <button type="button" hx-post="/recording/start-current" hx-target="#recording-result">
+    录当前状态
+  </button>
+  <p class="note">
+    “录当前状态”不看上面选的目标，用状态树点击时的判断（安全条上的“状态”），其余项照表单。
+  </p>
+</form>

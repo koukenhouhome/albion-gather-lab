@@ -21,7 +21,8 @@ must be ours: `LocalOnly` lets requests without one through, for programs that a
 and those use the MCP tools instead. The stop button and the agent's stop button keep needing
 neither: stopping is always safe, and must work from a page whose token went stale.
 
-The recordings pages (`/recordings`, Issue #81) only read; `recordings` finds what they show.
+The recordings pages (`/recordings`, Issue #81) change no recording; `recordings` finds what they
+show. The list's page has the full form that starts one (Issue #154), the overview a short one.
 `POST /recording/start-current` starts a recording of what the state tree concludes at that moment
 and is a write like the others.
 
@@ -59,13 +60,24 @@ from agl_contracts import Actor, DecisionKind, Issuer
 from agl_workbench.agent_host import AgentBusyError
 from agl_workbench.browse import Thumbnails, clip_link, frame_view, select
 from agl_workbench.config import HOST, WorkbenchConfig
-from agl_workbench.evidence import frame_path
+from agl_workbench.evidence import KEEP_MARKER, frame_path
 from agl_workbench.flags import FlagError, FlagStore, judged_path
 from agl_workbench.frames import SavedFrame, check_id, scan_run
 from agl_workbench.knowledge import TABS, add_knowledge_routes
-from agl_workbench.ledger import Filters, LedgerReader
+from agl_workbench.ledger import Filters, LedgerReader, decided_at
 from agl_workbench.live import HOLD_S, LiveMonitor, Look, path_text
 from agl_workbench.mcp_tools import build_mcp
+from agl_workbench.overview import (
+    Row,
+    agent_faults,
+    capture_failed,
+    combat_row,
+    detector_row,
+    split,
+    state_row,
+    text_row,
+    zone_now,
+)
 from agl_workbench.recorder import (
     DEFAULT_FPS,
     DEFAULT_MAX_MINUTES,
@@ -179,7 +191,8 @@ def _capture_lamp(capture: CaptureStatus, game: GameStatus) -> Lamp:
         return Lamp("截屏", "on", "刚开始截屏")
     if capture.fps is not None:
         # A capture that delivers nothing is a fault, not just "off".
-        return Lamp("截屏", "on" if capture.fps > 0 else "alert", f"{capture.fps:.1f} FPS")
+        failed = capture_failed(capture, minimized=game.minimized)
+        return Lamp("截屏", "alert" if failed else "on", f"{capture.fps:.1f} FPS")
     if capture.last_error is not None:
         return Lamp("截屏", "alert", "启动失败")
     return Lamp("截屏", "off", "没有在截屏")
@@ -300,17 +313,6 @@ def _focus_text(last: FocusStatus | None) -> tuple[str, bool]:
     return f"{ago}没有切（{last.reason}）", False
 
 
-@dataclass(frozen=True, slots=True)
-class Row:
-    """One line of the diagnosis on the status page (Issue #77)."""
-
-    name: str
-    text: str
-    alert: bool = False
-    href: str | None = None
-    """Where the row links to, e.g. the frame page of its frame (Issue #78)."""
-
-
 _REASONS: Final = {
     "engaged": "正在战斗，或者选中了目标（出现目标名牌或头像光圈）",
     "guard_blind": "守卫看不到画面",
@@ -330,13 +332,16 @@ def diagnosis(
 ) -> list[Row]:
     """Why Claude may have stopped: human input, the last lease taken away, disk, audit log.
 
-    With `run_id`, the last lease taken away links to the frame page of its frame (#78)."""
+    With `run_id`, the last lease taken away links to the frame page of its frame (#78). The
+    overview shows the rows with a fault at the top and folds the others (`overview.split`)."""
     control = status.input
     end = control.last_lease_end
     human = control.since_human_input_s
     storage = status.storage
     frames = storage.frames_bytes
     free = storage.disk_free_bytes
+    unread = storage.frames_measured_ago_s is not None and frames is None
+    check_disk = "看数据目录所在的磁盘有没有接好、能不能打开"
     return [
         Row("人类输入", "这次运行还没有" if human is None else f"{human:.0f} 秒前"),
         Row(
@@ -350,6 +355,7 @@ def diagnosis(
             "急停解除",
             _consent_clear_text(control) or "没有由 Claude 解除过",
             alert=_consent_clear_text(control) is not None,
+            fix="你同意过就不用管，没有同意过，马上点“紧急停止”，再看审计日志",
         ),
         Row(
             "画面存档",
@@ -361,13 +367,18 @@ def diagnosis(
                 else f"{frames / _GB:.1f} GB"
             )
             + f" / 上限 {storage.frames_limit_bytes / _GB:.0f} GB（{storage.frames_dir}）",
-            alert=(storage.frames_measured_ago_s is not None and frames is None)
-            or (frames is not None and frames > storage.frames_limit_bytes),
+            alert=unread or (frames is not None and frames > storage.frames_limit_bytes),
+            fix=check_disk
+            if unread
+            else f"重启工作台会删掉最旧的运行，还超出时，自己移走或删掉带 {KEEP_MARKER} 标记的运行",
         ),
         Row(
             "剩余磁盘",
             "读不出来" if free is None else f"{free / _GB:.1f} GB",
             alert=free is None or free < min_free_gb * _GB,
+            fix=check_disk
+            if free is None
+            else f"腾出空间：不到 {min_free_gb:.0f} GB 时不能开始录像，正在录的会停下",
         ),
         Row(
             "审计日志",
@@ -375,30 +386,38 @@ def diagnosis(
             if control.audit_problem is None
             else f"写不了，不能给租约，也不能发送输入：{control.audit_problem}",
             alert=control.audit_problem is not None,
+            fix="磁盘满就腾出空间，目录只读就改回可写，最后一行写坏了就删掉那半行，"
+            "修好后重启工作台",
         ),
         _database_row(status.database),
         _archive_row(status.archive),
-        _zone_row(status.zone),
+        text_row(status),
+        detector_row(status),
     ]
 
 
 def _archive_row(archive: ArchiveStatus | None) -> Row:
-    """The archive of creatures: what it holds, and whatever keeps it from growing."""
+    """The archive of creatures: what it holds, and whatever keeps it from growing. That names
+    cannot be read is the fault of `overview.text_row`; here it only says what that costs."""
     if archive is None:
         return Row("怪物档案", "没有启用")
     parts = [
         f"已确认 {archive.confirmed} 种，候选 {archive.candidates} 种",
         f"这次运行遇到 {archive.encounters} 次",
     ]
+    fixes: list[str] = []
     if archive.names_problem is not None:
         parts.append(f"读不了名称，新的怪停在候选：{archive.names_problem}")
     if archive.pictures_full:
         parts.append("图片数量到了上限，不再存新图片")
+        fixes.append("已有的档案照常能用，要继续存图片，让 Claude 调高上限")
     if archive.dropped:
         parts.append(f"来不及处理，丢了 {archive.dropped} 次读数")
+        fixes.append("只是少几条记录，一直增加时，关掉别的占用大的程序")
     if archive.problem is not None:
         parts.append(f"出过错：{archive.problem}")
-    return Row("怪物档案", "，".join(parts), alert=len(parts) > 2)
+        fixes.append("不影响其他功能，反复出现时把这一行发给 Claude")
+    return Row("怪物档案", "，".join(parts), alert=bool(fixes), fix="。".join(fixes))
 
 
 _UNKNOWN_ZONE: Final = {
@@ -415,7 +434,12 @@ _UNKNOWN_ZONE: Final = {
 def _zone_row(zone: ZoneStatus) -> Row:
     """Which zone the player is in, or why nobody knows (Issue #92)."""
     if zone.problem is not None:
-        return Row("当前地图", f"未知：读取出错（{zone.problem}）", alert=True)
+        return Row(
+            "当前地图",
+            f"未知：读取出错（{zone.problem}）",
+            alert=True,
+            fix="反复出现时重启工作台，并把这一行发给 Claude",
+        )
     if zone.name is None:
         why = _UNKNOWN_ZONE.get(zone.unknown_because or "", zone.unknown_because)
         read = f"，这次读到 {zone.text}" if zone.text else ""
@@ -431,20 +455,32 @@ def _database_row(database: DatabaseStatus | None) -> Row:
     if database is None:
         return Row("数据库", "没有启用")
     if database.state == "unavailable":
-        return Row("数据库", f"用不了，其他功能照常：{database.problem}", alert=True)
+        return Row(
+            "数据库",
+            f"用不了，其他功能照常：{database.problem}",
+            alert=True,
+            fix="按写出的原因处理，再重启工作台，办法见 docs/modules/database.md",
+        )
     if database.state != "ready":
         return Row("数据库", "正在打开" if database.state == "opening" else "已关闭")
     parts = [f"能写，结构版本 {database.schema_version}"]
+    fixes: list[str] = []
     if database.failed or database.dropped:
         lost = f"丢了 {database.failed + database.dropped} 次写入"
         parts.append(lost if database.problem is None else f"{lost}（{database.problem}）")
+        fixes.append("看磁盘有没有满，修好后重启工作台，丢的记录补不回来")
     if database.backup_problem == NO_BACKUP_ROOT:
         parts.append("没有备份位置（没有设置 AGL_BACKUP_ROOT）")
+        fixes.append(
+            "把用户环境变量 AGL_BACKUP_ROOT 设成另一块盘上的文件夹，"
+            "再重启终端和 Claude 桌面应用（docs/modules/database.md）"
+        )
     elif database.backup_problem is not None:
         parts.append(f"没有备份成功：{database.backup_problem}")
+        fixes.append("看备份盘有没有接好、有没有满，再重启工作台")
     else:
         parts.append(f"最近的备份 {database.last_backup}")
-    return Row("数据库", "，".join(parts), alert=len(parts) > 2 or bool(database.backup_problem))
+    return Row("数据库", "，".join(parts), alert=bool(fixes), fix="。".join(fixes))
 
 
 def _lease_end_text(end: LeaseEndStatus | None, wall: datetime.datetime) -> str:
@@ -485,6 +521,14 @@ def recording_text(status: WorkbenchStatus) -> str:
             f"帧，丢 {last.frames_dropped} 帧，停止原因 {last.stop_reason}"
         )
     return "没有在录"
+
+
+def recording_mark(status: WorkbenchStatus) -> str:
+    """Names the recording that runs or ended last; another one means the list has changed."""
+    recording = status.recording
+    if (active := recording.active) is not None:
+        return f"{active.source}/{active.segment} running"
+    return "" if (last := recording.last) is None else f"{last.source}/{last.segment}"
 
 
 AGENT_OUTCOMES: Final = {
@@ -581,13 +625,57 @@ def create_routes(
             return f"状态树出错：{type(error).__name__}"
 
     def status_context(status: WorkbenchStatus) -> dict[str, Any]:
-        """What `status.html` shows: the lamps, details, diagnosis and the recording's state."""
+        """What the overview's polled parts show: the problems, the lamps, how things stand, the
+        agent, the recording and the folded details."""
+        now = [
+            state_row(workbench, status),
+            zone_now(_zone_row(status.zone), status),
+            combat_row(workbench.combat.view(), status, workbench.now_ns()),
+        ]
+        rows = diagnosis(status, wall(), DEFAULT_MIN_FREE_GB, workbench.run_id)
+        decision = last_decision_context()
+        faults = agent_faults(status, decision["last_decision_error"])
+        problems, quiet = split(status, [*now, *faults], rows)
+        return {
+            **recording_context(status),
+            "lamps": lamps(status),
+            "now": now,
+            "problems": problems,
+            "diagnosis": quiet,
+            "agent": agent_text(status),
+            **decision,
+        }
+
+    def recording_context(status: WorkbenchStatus) -> dict[str, Any]:
+        """What `recording_state.html` and `recording_now.html` show."""
         return {
             "status": status,
-            "lamps": lamps(status),
-            "diagnosis": diagnosis(status, wall(), DEFAULT_MIN_FREE_GB, workbench.run_id),
             "recording": recording_text(status),
-            "agent": agent_text(status),
+            "recording_mark": recording_mark(status),
+        }
+
+    def last_decision_context() -> dict[str, Any]:
+        """The agent's last decision of today, for `agent_state.html`."""
+        try:
+            last = ledger_reader.last_decision(wall().date(), Issuer.AGENT)
+        except (ValueError, OSError) as failure:
+            return {"last_decision": None, "last_decision_error": str(failure)}
+        at = None if last is None else decided_at(last)
+        return {"last_decision": last, "last_decision_at": at, "last_decision_error": None}
+
+    def form_context() -> dict[str, Any]:
+        """What the recording forms offer: the values of the last recording of this run."""
+        last = workbench.recorder.last_params()
+        return {
+            "targets": workbench.recorder.targets,
+            "no_target": NO_TARGET,
+            "source": DEFAULT_SOURCE if last is None else last.source,
+            "session": "" if last is None else last.session,
+            "fps": DEFAULT_FPS if last is None else last.fps,
+            "max_fps": MAX_FPS,
+            # The form takes whole minutes; other entry points may have asked for less than one.
+            "max_minutes": DEFAULT_MAX_MINUTES if last is None else max(1, round(last.max_minutes)),
+            "max_max_minutes": MAX_MINUTES,
         }
 
     def shell(request: Request, status: WorkbenchStatus) -> dict[str, Any]:
@@ -609,19 +697,10 @@ def create_routes(
     # Plain `def`: Win32 calls and locks block, so FastAPI runs these in its thread pool.
     def page(request: Request) -> Response:
         status = workbench.status()
-        last = workbench.recorder.last_params()
         context = {
             **shell(request, status),
             **status_context(status),
-            "targets": workbench.recorder.targets,
-            "no_target": NO_TARGET,
-            "source": DEFAULT_SOURCE if last is None else last.source,
-            "session": "" if last is None else last.session,
-            "fps": DEFAULT_FPS if last is None else last.fps,
-            "max_fps": MAX_FPS,
-            # The form takes whole minutes; other entry points may have asked for less than one.
-            "max_minutes": DEFAULT_MAX_MINUTES if last is None else max(1, round(last.max_minutes)),
-            "max_max_minutes": MAX_MINUTES,
+            **form_context(),
         }
         return templates.TemplateResponse(request, "index.html", context)
 
@@ -726,8 +805,17 @@ def create_routes(
         return answer(request, f"已停止：{AGENT_OUTCOMES.get(status.outcome or '', '没有在运行')}")
 
     def fragment(request: Request) -> Response:
-        # The recording's state goes along out of band: it sits in the other column.
+        # The problems, the agent, the recording and the folded details go along out of band: they
+        # sit around things that no refresh may replace (forms, buttons, what is folded).
         return render(request, "status_fragment.html")
+
+    def recording_fragment(request: Request, shown: str = "") -> Response:
+        """The recording's state on the list's page. `shown` is the mark of the state the page
+        has; once it is another, the header tells the page to fetch its list again."""
+        context = recording_context(workbench.status())
+        changed = shown != context["recording_mark"]
+        headers = {"hx-trigger": "recording-changed"} if changed else None
+        return templates.TemplateResponse(request, "recording_now.html", context, headers=headers)
 
     def strip_fragment(request: Request) -> Response:
         return render_strip(request)
@@ -964,8 +1052,10 @@ def create_routes(
     def recordings_page(request: Request) -> Response:
         filters = RecordingFilters.parse(request.query_params)
         # The status first: a recording that ends after it is still treated as running, so its
-        # `recording.json` is left alone while the recorder writes it.
-        active = workbench.recording_status().active
+        # `recording.json` is left alone while the recorder writes it. The page carries the mark
+        # of this same status, so an end while the list is read is noticed by the next poll.
+        status = workbench.status()
+        active = status.recording.active
         try:
             found, error = list_recordings(config.recordings_dir, active), None
         except OSError as failure:
@@ -975,8 +1065,12 @@ def create_routes(
             values = {getattr(r, name) for r in found} | {chosen}
             return select(name, sorted(v for v in values if v), chosen, texts=texts)
 
+        query = request.url.query
         context = {
-            **shell(request, workbench.status()),
+            **shell(request, status),
+            **recording_context(status),
+            **form_context(),
+            "here": request.url.path + (f"?{query}" if query else ""),
             "recordings": [r for r in found if filters.accepts(r)],
             "total": len(found),
             "read_error": error,
@@ -1035,6 +1129,7 @@ def create_routes(
     app.add_api_route("/status", fragment, methods=["GET"], response_model=None)
     app.add_api_route("/status/strip", strip_fragment, methods=["GET"], response_model=None)
     app.add_api_route("/emergency-stop", stop, methods=["POST"], response_model=None)
+    app.add_api_route("/recording/state", recording_fragment, methods=["GET"], response_model=None)
     app.add_api_route("/recording/start", start_recording, methods=["POST"], response_model=None)
     app.add_api_route(
         "/recording/start-current", start_recording_current, methods=["POST"], response_model=None

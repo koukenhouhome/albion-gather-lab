@@ -1,0 +1,16 @@
+<!-- prettier-ignore -->
+<section id="problems" class="problems{% if not problems %} none{% endif %}"{% if problems %} aria-labelledby="problems-title"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if problems %}
+  <h2 id="problems-title">要处理的问题（{{ problems | length }}）</h2>
+  <ul>
+    {% for row in problems %}
+    <li>
+      <span class="{{ 'alert-text' if row.alert else 'hint-text' }}">{{ row.name }}：{{ row.text }}</span>
+      <span class="fix">怎么处理：{{ row.fix }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>没有需要处理的问题</p>
+  {% endif %}
+</section>

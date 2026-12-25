@@ -58,6 +58,7 @@ ROUTES = {
     ("/frames/{run_id}/{frame_id}/image", "GET"),
     ("/frames/{run_id}/{frame_id}/thumb.jpg", "GET"),
     ("/emergency-stop", "POST"),
+    ("/recording/state", "GET"),  # Issue #154: read only
     ("/recording/start", "POST"),  # Issue #68: needs the page token and our Origin
     ("/recording/start-current", "POST"),
     ("/recording/stop", "POST"),

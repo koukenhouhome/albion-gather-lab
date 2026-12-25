@@ -1,0 +1,9 @@
+<!-- prettier-ignore -->
+<dl id="diagnosis" class="details"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% for row in diagnosis %}
+  <dt>{{ row.name }}</dt>
+  <dd>
+    {{ row.text }}{% if row.href %} <a href="{{ row.href }}">看这一帧</a>{% endif %}
+  </dd>
+  {% endfor %}
+</dl>
