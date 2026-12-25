@@ -196,8 +196,8 @@ ESC_MENU: Final = Feature(
 """The drop-down of the Esc menu (top right), told by the arrow that ties it to the gear button.
 
 Up to tree version 10 this was the share of dark grey in the menu's box, which anything dark has:
-on 2026-12-25 a shaded purple rock read 0.61-0.67 (`recordings/i142/s27-06` files 432-510, workbench run
-`20261225-233301-bb46` frame 76640), and a dimmed scene 0.96, more than the menu itself (#169).
+on 2026-12-25 a shaded purple rock read 0.61-0.67 (`recordings/i142/s27-06` files 432-510, workbench
+run `20261225-233301-bb46` frame 76640), and a dimmed scene 0.96, more than the menu itself (#169).
 
 The menu is opaque, and the pointer changes only the line it is on. While it opens, the menu grows
 out of the gear for a moment: its lines of text are elsewhere then, the arrow is not. A missed menu

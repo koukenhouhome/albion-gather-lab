@@ -107,7 +107,7 @@ zone map by its compass letters; 5 (Issue #60) the character banner's threshold 
 read only while the player's name plate is up; 8 (Issue #69) `channeling`, told from `gathering`
 by the cast bar's icon; 9 (Issue #126) the target plate is read only where its lower edge is; 10
 (Issue #134) the glow round the portrait also means `engaged`, and the combat layer below it tells
-`selected` from `fighting`."""
+`selected` from `fighting`; 11 (Issue #169) the Esc menu by its arrow instead of its dark grey."""
 
 
 def has_picture(path_states: tuple[str, ...]) -> bool:
