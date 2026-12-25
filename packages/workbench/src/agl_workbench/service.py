@@ -72,6 +72,10 @@ newest frame about 20 times a second for the live page and, later, the counterat
 guard does not use it: the guard judges its own frame with the state tree, whose `engaged` includes
 the glow, so nothing that goes wrong in the fast look can weaken it.
 
+The counterattack rules in shadow mode (Issue #139): `FightShadow` gets every look of the fast look
+and writes down what the rules would do. All it is given is a file to write to and a way to keep a
+frame: no controller, no lease, no port, so it has no way to input.
+
 Watching (Issue #67): `peek_state` runs the same tree for the live page and changes nothing that
 input depends on: it pins no frame, keeps no snapshot and does not count its frame as seen, so the
 page can poll as often as it likes without pushing out the snapshots Claude's input names.
@@ -100,14 +104,16 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Final
 
 from pydantic import ValidationError
 
 from agl_agent.ocr import RecognizerFactory
-from agl_agent.policy import GatherParams
+from agl_agent.policy import UNKNOWN_TARGET, GatherParams, TargetVerdict
 from agl_agent.state import ENGAGED, FIGHTING, GAME_TREE, Classification, Scene, has_picture
+from agl_agent.state.combat import KeptBaseline, Watched
 from agl_contracts import (
     Action,
     ActionIntent,
@@ -116,9 +122,11 @@ from agl_contracts import (
     DecisionKind,
     DecisionRecord,
     FrameRef,
+    HudReading,
     Issuer,
     SessionClock,
     StateSnapshot,
+    TargetStanding,
 )
 from agl_io.capture import Frame
 from agl_io.input import (
@@ -151,6 +159,7 @@ from agl_workbench.evidence import (
     tree_size,
 )
 from agl_workbench.eyes import BACKEND, PINNED_FRAMES, Eyes
+from agl_workbench.fight_shadow import FightLog, FightShadow
 from agl_workbench.hands import (
     ActResult,
     DecisionReceipt,
@@ -239,6 +248,7 @@ class Workbench:
         recordings_dir: Path,
         avatars_dir: Path,
         zones_dir: Path,
+        fights_dir: Path | None = None,
         run_id: str | None = None,
         commit: str = "unknown",
         now_ns: Callable[[], int] = time.monotonic_ns,
@@ -258,14 +268,15 @@ class Workbench:
         `frames_dir` keeps the frames decisions cite, one directory per run (Issue #55);
         `recordings_dir` the recordings (Issue #68); `avatars_dir` the pictures of the player's
         portrait the fast look compares hits with (Issue #134); `zones_dir` the pictures of learned
-        zones (Issue #92); `disk_free` replaces the free-space
-        probe of the recorder and the status in tests; `alert` the beep when the game cannot be
-        brought to the foreground (Issue #39); `detector` loads the agent's node detector, and
-        `no_detector` says why there is none (Issue #89); `agent_params` and `agent_tick_s` replace
-        the agent's rules' settings and pace in tests; `database` is the local database, started
-        and closed with the workbench (Issue #137); `recognizer` loads the model that reads the
-        names of creatures for the archive, which exists only with a database (Issue #127), and of
-        zones without a picture (Issue #92)."""
+        zones (Issue #92); `fights_dir` what the counterattack rules would have done, kept nowhere
+        without it (Issue #139); `disk_free` replaces the free-space probe of the recorder and the
+        status in tests; `alert` the beep when the game cannot be brought to the foreground (Issue
+        #39); `detector` loads the agent's node detector, and `no_detector` says why there is none
+        (Issue #89); `agent_params` and `agent_tick_s` replace the agent's rules' settings and pace
+        in tests; `database` is the local database, started and closed with the workbench (Issue
+        #137); `recognizer` loads the model that reads the names of creatures for the archive,
+        which exists only with a database (Issue #127), and of zones without a picture (Issue
+        #92)."""
         self._eyes = eyes
         self._alert = alert or beep
         self._last_focus: tuple[FocusResult, bool, int] | None = None
@@ -330,6 +341,13 @@ class Workbench:
             background=background,
             disk_free=disk_free,
         )
+        self._fight_shadow = FightShadow(
+            self._run_id,
+            None if fights_dir is None else FightLog(fights_dir, background=background),
+            save_frame=self._save_fight_frame,
+            target=self._target_verdict,
+            map_allowed=self._map_allowed,
+        )
         self._archive = (
             None
             if database is None
@@ -346,7 +364,7 @@ class Workbench:
             AvatarFiles(avatars_dir),
             run_id=self._run_id,
             save_frame=self._save_unknown_level,
-            watch=None if self._archive is None else self._archive.see,
+            watch=(() if self._archive is None else (self._archive.see,)) + (self._see_fight,),
             now_ns=now_ns,
             background=background,
         )
@@ -409,6 +427,42 @@ class Workbench:
     def combat(self) -> CombatMonitor:
         """The fast look at the health bars and the hits it saw (Issue #134)."""
         return self._combat
+
+    @property
+    def fight_shadow(self) -> FightShadow:
+        """What the counterattack rules would do; they send nothing (Issue #139)."""
+        return self._fight_shadow
+
+    def _save_fight_frame(self, frame: Frame) -> None:
+        """Keep the frame a fight of the shadow mode starts or stops on, off the fast look's
+        thread."""
+
+        def save() -> None:
+            saved, note = self._save_quietly([frame])
+            if not saved:
+                print(f"warning: a frame of a fight was not saved: {note}", file=sys.stderr)
+
+        saver = threading.Thread(target=save, name="agl-fight-evidence", daemon=True)
+        self._evidence.append(saver)
+        saver.start()
+
+    def _see_fight(
+        self, frame: Frame, seen: Watched, wall: datetime, _: KeptBaseline | None
+    ) -> None:
+        self._fight_shadow.look(frame, seen.reading, wall)
+
+    def _target_verdict(self, frame: Frame | None, reading: HudReading) -> TargetVerdict:
+        """The archive's answer to the counterattack rules (Issues #127 and #139), from memory."""
+        if self._archive is None or frame is None:
+            return UNKNOWN_TARGET
+        known = self._archive.identify(frame, reading.target)
+        if known is None:
+            return UNKNOWN_TARGET
+        standing = TargetStanding.CONFIRMED if known.confirmed else TargetStanding.CANDIDATE
+        return TargetVerdict(standing, known.name)
+
+    def _map_allowed(self) -> bool:
+        return self._zones.in_allowed_zone()
 
     @property
     def archive(self) -> ArchiveMonitor | None:
@@ -565,6 +619,8 @@ class Workbench:
             # After the controller: letting go of held keys never waits for the fast look.
             with contextlib.suppress(Exception):
                 self._combat.close()
+            with contextlib.suppress(Exception):
+                self._fight_shadow.close()
             with contextlib.suppress(Exception):
                 if self._archive is not None:
                     self._archive.close()

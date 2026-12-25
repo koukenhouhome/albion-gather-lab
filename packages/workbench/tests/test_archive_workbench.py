@@ -9,8 +9,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agl_agent.ocr import TextRecognizer
+from agl_agent.policy import FightRule
 from agl_agent.state.combat import KeptBaseline, Watched
-from agl_agent.state.combat.testing import draw_hud
+from agl_agent.state.combat.testing import Skills, draw_hud
 from agl_agent.zone.testing import draw_zone
 from agl_contracts import AuditOutcome, HudReading, KeyTap
 from agl_io.capture import Frame, Pixels
@@ -66,6 +67,13 @@ def start(db: DatabaseRig, tmp_path: Path) -> Iterator[Start]:
     yield make
     for rig in rigs:
         rig.workbench.close()
+
+
+def draw_fight() -> Pixels:
+    """Attacked by the creature of `draw_target`."""
+    image = draw_hud(glow=True, target_hp="171/171", skills=Skills.READY)
+    image[18:80, 257:457] = draw_target()[18:80, 257:457]
+    return image
 
 
 def look(rig: WorkbenchRig, pixels: Pixels, count: int = 1) -> HudReading:
@@ -129,6 +137,52 @@ def test_an_encounter_is_filed_under_the_current_map(start: Start, db: DatabaseR
     look(rig, draw_target(), 30)
     settled(rig)
     assert db.query("SELECT m.name FROM encounters e JOIN maps m USING (map_id)") == [(HOPE,)]
+
+
+ATTACKS = {FightRule.ATTACK_Q, FightRule.ATTACK_BASIC}
+
+
+def fight(rig: WorkbenchRig, zone: str) -> list[FightRule]:
+    """What the counterattack rules say in a fight on `zone`, in order."""
+    look(rig, draw_hud(skills=Skills.READY), 60)
+    for _ in range(3):
+        rig.clock.advance(0.5)
+        rig.push(pixels=draw_zone(zone))
+        rig.workbench.zones.look_once()
+    said: list[FightRule] = []
+    for _ in range(12):
+        look(rig, draw_fight())
+        settled(rig)
+        view = rig.workbench.fight_shadow.view()
+        if view.last is not None and view.last.fight == view.fights:
+            said.append(FightRule(view.last.rule))
+    return list(dict.fromkeys(said))
+
+
+def test_the_shadow_rules_wait_until_the_archive_has_confirmed_the_target(start: Start) -> None:
+    """The archive (#127) and the map (#92) answer the counterattack rules (#139). They still press
+    nothing: what they would do is only written down."""
+    rig = start()
+    first = fight(rig, HOPE)
+    assert first[0] is FightRule.WAIT_TARGET, "a creature never seen before"
+    assert ATTACKS & set(first), "confirmed after a few looks"
+    assert fight(rig, HOPE)[0] is not FightRule.WAIT_TARGET, "known from the last time"
+
+
+def test_the_shadow_rules_never_attack_a_target_whose_name_cannot_be_read(start: Start) -> None:
+    rig = start(no_model)
+    said = fight(rig, HOPE)
+    assert said
+    assert not ATTACKS & set(said)
+
+
+def test_the_shadow_rules_stop_at_once_where_self_defence_is_not_allowed(start: Start) -> None:
+    rig = start()
+    look(rig, draw_target(), 30)
+    settled(rig)
+    said = fight(rig, "Fractured Ground")
+    assert FightRule.FIGHT_MAP_NOT_ALLOWED in said
+    assert not ATTACKS & set(said)
 
 
 def test_the_rules_can_ask_whether_the_target_is_confirmed(start: Start) -> None:
@@ -247,7 +301,7 @@ def test_a_full_queue_drops_looks_and_never_waits(db: DatabaseRig, start: Start)
         rig.eyes.latest,
         AvatarFiles(rig.config.avatars_dir),
         run_id="r9",
-        watch=keep,
+        watch=(keep,),
         background=False,
     )
     for _ in range(5):

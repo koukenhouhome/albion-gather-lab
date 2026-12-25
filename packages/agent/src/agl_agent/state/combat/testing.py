@@ -1,10 +1,11 @@
-"""Drawing the player's and the target's frames for tests: no recording needed.
+"""Drawing the player's and the target's frames, and the skill bar, for tests: no recording needed.
 
 The drawn frame is read by the same code as a real one, so tests of whatever uses the combat look
 can show it a fight, a hit or another avatar. The numbers come from the reference lines, so only
 their texts can be drawn (`agl_agent.state.combat.figures`).
 """
 
+from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
@@ -12,6 +13,7 @@ import cv2
 import numpy as np
 
 from agl_agent.state.combat.figures import LINE_SIZE, reference_lines
+from agl_agent.state.combat.skill_bar import SKILL_RECTS
 from agl_agent.state.screen import CALIBRATED_SIZE, PORTRAIT_CENTRE
 from agl_io.capture import Pixels
 
@@ -40,10 +42,11 @@ def draw_hud(
     target_mp: str = "71/71",
     level: int | None = 3,
     ground: tuple[int, int, int] = GROUND,
+    skills: Skills | None = None,
 ) -> Pixels:
     """A BGRA client area with the player's frame, and the target's when `target_hp` is given. `red`
     is a hit on the player; `level=None` draws a numeral nobody knows; `portrait=False` leaves the
-    portrait out, as in the moment after a loading screen."""
+    portrait out, as in the moment after a loading screen; `skills` draws the skill bar as well."""
     width, height = CALIBRATED_SIZE
     image = np.zeros((height, width, 4), dtype=np.uint8)
     image[..., :3] = ground
@@ -71,7 +74,43 @@ def draw_hud(
         else:
             image[64:77, 326:328, :3] = 230
             image[70:72, 322:336, :3] = 230
+    if skills is not None:
+        _skills(image, skills)
     return image
+
+
+class Skills(StrEnum):
+    """How the icons on Q, W and E look."""
+
+    READY = "ready"
+    COOLING = "cooling"
+    """Q was just used: dark, with a number on it."""
+    CAST = "cast"
+    """Everything is grey."""
+    FLASH = "flash"
+    """Lit up for a moment, as when a skill becomes ready."""
+    MOUNTED = "mounted"
+    """The same grey sword everywhere."""
+
+
+def _skills(image: Pixels, state: Skills) -> None:
+    height, width = SKILL_RECTS[0].height, SKILL_RECTS[0].width
+    y, x = np.mgrid[:height, :width].astype(np.float32)
+    for number, rect in enumerate(SKILL_RECTS):
+        shape = [x / width, y / height, ((x + y) % 14) / 14][number]
+        if state is Skills.MOUNTED:
+            shape = np.abs(x - y) / width
+        light = 100 + 130 * shape
+        icon = np.stack([0.1 * light, (0.4 + 0.2 * number) * light, light], axis=2)
+        if state in (Skills.CAST, Skills.MOUNTED):
+            icon = np.repeat(icon.mean(axis=2, keepdims=True), 3, axis=2)
+        elif state is Skills.FLASH:
+            icon = 255 - (255 - icon) * 0.2
+        elif state is Skills.COOLING and number == 0:
+            icon = icon * 0.6
+            icon[14:26, 16:24] = 255
+        rect_y, rect_x = slice(rect.y, rect.y + height), slice(rect.x, rect.x + width)
+        image[rect_y, rect_x, :3] = icon.astype(np.uint8)
 
 
 def _bar(image: Pixels, x: int, y: int, text: str, *, energy: bool) -> None:

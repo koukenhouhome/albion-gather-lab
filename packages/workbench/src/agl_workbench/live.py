@@ -37,10 +37,12 @@ import cv2
 import numpy as np
 from pydantic import JsonValue
 
+from agl_agent.policy import FightMode
 from agl_agent.state import CALIBRATED_SIZE, GAME_TREE, ClientRect, Element, Feature, Layer, Scene
 from agl_contracts import ElementResult, Gauge, HitEvent, LayerResult, Situation
 from agl_io.capture import Frame, Pixels
 from agl_workbench.combat import LOOK_PERIOD_S, CombatView
+from agl_workbench.fight_shadow import ShadowView
 from agl_workbench.screenshot import JPEG_QUALITY
 from agl_workbench.service import Peek, Workbench
 
@@ -68,6 +70,12 @@ SITUATIONS: Final = {
     Situation.NO_TARGET: "没有目标",
     Situation.SELECTED: "只选中",
     Situation.FIGHTING: "战斗中",
+}
+SHADOW_MODES: Final = {
+    FightMode.IDLE: "现在没有战斗",
+    FightMode.IDENTIFY: "战斗中，正在认目标",
+    FightMode.ATTACK: "战斗中，会还手",
+    FightMode.STOPPED: "战斗中，已经停手",
 }
 PAUSED: Final = "（没有页面打开，停止记录）"
 """The timeline's entry for the moment the watcher stopped."""
@@ -290,8 +298,13 @@ class LiveMonitor:
             run_id=self._workbench.run_id,
             changes=changes,
             boxes=self._boxes(peek),
-            combat=combat_lines(
-                combat, now_ns, None if frame is None else (frame.meta.width, frame.meta.height)
+            combat=(
+                *combat_lines(
+                    combat,
+                    now_ns,
+                    None if frame is None else (frame.meta.width, frame.meta.height),
+                ),
+                *shadow_lines(self._workbench.fight_shadow.view()),
             ),
             hits=tuple(
                 HitLine(
@@ -539,6 +552,18 @@ def combat_lines(
     if view.avatar is not None:
         taken = view.avatar.record.taken_at.strftime("%Y-%m-%d %H:%M")
         lines.append(CombatLine("基准头像", f"{taken} 拍（{view.avatar.record.baseline_id}）"))
+    return tuple(lines)
+
+
+def shadow_lines(view: ShadowView) -> tuple[CombatLine, ...]:
+    """What the counterattack rules would do. They only write it down (Issue #139)."""
+    lines = [
+        CombatLine("反击影子", f"只记录，不按键。{SHADOW_MODES[view.mode]}，已记 {view.fights} 场")
+    ]
+    if view.last is not None:
+        lines.append(CombatLine("最近的打算", f"第 {view.last.fight} 场，{view.last.reason}"))
+    if view.problem is not None:
+        lines.append(CombatLine("反击影子出错", view.problem, alert=True))
     return tuple(lines)
 
 

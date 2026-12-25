@@ -62,6 +62,7 @@ def open_workbench(config: WorkbenchConfig) -> Workbench:
         frames_dir=config.frames_dir,
         recordings_dir=config.recordings_dir,
         avatars_dir=config.avatars_dir,
+        fights_dir=config.fights_dir,
         zones_dir=config.zones_dir,
         commit=commit,
         detector=detector,
