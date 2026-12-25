@@ -5,5 +5,15 @@
   <p class="note">{{ status.agent.detail }}</p>
   {% endif %} {% if status.agent.evidence_problem %}
   <p class="alert-text">证据没存下：{{ status.agent.evidence_problem }}</p>
+  {% endif %} {% if last_decision_error %}
+  <p class="alert-text">读不了决策记录：{{ last_decision_error }}</p>
+  {% elif last_decision %}
+  <p class="note">
+    最近一条决策{% if last_decision_at %}（约 {{ last_decision_at.strftime("%H:%M:%S") }}）{% endif
+    %}：{{ last_decision.decision }}，{{ last_decision.reason }}
+    <a href="/decisions?decider=agent">看全部</a>
+  </p>
+  {% else %}
+  <p class="note">最近一条决策：今天还没有</p>
   {% endif %}
 </div>

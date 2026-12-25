@@ -348,12 +348,16 @@ def test_the_page_offers_one_recording_button_at_a_time(
 ) -> None:
     """Issue #77: start only while nothing records, stop and the progress only while it does;
     neither looks like the red stop button."""
-    page = client.get("/").text
-    form = page[page.index('<section class="column recording"') :]
-    assert "stop-button" not in form
-    assert "recording-active" not in form
-    assert re.search(r'class="start-only"\s*>\s*开始录制', form)
-    assert re.search(r'class="stop-only"[^>]*>\s*停止录制', form)
+    for path, section, start in (
+        ("/", '<section class="column recording"', r'<form\s[^>]*class="start-only"'),
+        ("/recordings", '<section class="recording"', r'<details class="start-only[^"]*">'),
+    ):
+        page = client.get(path).text
+        form = page[page.index(section) :]
+        assert "stop-button" not in form
+        assert "recording-active" not in form
+        assert re.search(start, form)
+        assert re.search(r'class="stop-only"[^>]*>\s*停止录制', form)
     css = (Path(web.__file__).parent / "static" / "workbench.css").read_text("utf-8")
     assert ".recording:has(.recording-active) .start-only" in css
     assert ".recording:not(:has(.recording-active)) .stop-only" in css

@@ -1,2 +1,3 @@
-{% include "status.html" %} {% with oob = true %}{% include "recording_state.html" %}{% endwith %}
-{% with oob = true %}{% include "agent_state.html" %}{% endwith %}
+{% include "status.html" %} {% with oob = true %}{% include "problems.html" %} {% include
+"agent_state.html" %} {% include "recording_state.html" %} {% include "diagnosis_rows.html" %} {%
+include "service_rows.html" %}{% endwith %}

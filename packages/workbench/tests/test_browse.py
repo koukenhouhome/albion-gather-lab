@@ -312,6 +312,13 @@ def agent_records(rig: WorkbenchRig) -> None:
     )
 
 
+def test_the_overview_shows_the_agents_last_decision(rig: WorkbenchRig, client: TestClient) -> None:
+    agent_records(rig)
+    html = client.get("/status").text
+    assert re.search(r"最近一条决策（约 [\d:]+）：agent waits，rule bar_filling", html)
+    assert "agent clicks" not in html
+
+
 def test_the_decider_is_shown_and_can_be_filtered(rig: WorkbenchRig, client: TestClient) -> None:
     agent_records(rig)
     both = client.get("/decisions").text

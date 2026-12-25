@@ -1,87 +1,14 @@
 {% extends "base.html" %} {% block main_class %}overview{% endblock %} {% block content %}
+<h1 id="overview-title">总览</h1>
+{% with oob = false %}{% include "problems.html" %}{% endwith %}
 <div class="columns">
-  <section class="column" aria-labelledby="overview-title">
-    <h1 id="overview-title">总览</h1>
+  <section class="column situation" aria-labelledby="overview-title">
     <div id="status" class="poll" hx-get="/status" hx-trigger="every 1s" hx-sync="this:drop">
       {% include "status.html" %}
     </div>
     <p class="note">急停只能由你按键盘上的 Pause 键解除，网页和 Claude 都解除不了。</p>
   </section>
-  <section class="column recording" aria-labelledby="recording-title">
-    <h2 id="recording-title">录像</h2>
-    <p class="note">
-      无损 PNG，存到数据目录的
-      recordings/来源/会话-序号/。每段只录一个目标；同一时间只有一段。录像只截屏，不发送任何输入。
-    </p>
-    {% with oob = false %}{% include "recording_state.html" %}{% endwith %}
-    <form id="recording" hx-post="/recording/start" hx-target="#recording-result">
-      <fieldset class="start-only">
-        <label
-          >目标
-          <select name="target" required>
-            <optgroup label="状态">
-              {% for target in targets.states %}
-              <option>{{ target }}</option>
-              {% endfor %}
-            </optgroup>
-            <optgroup label="检测要素">
-              {% for target in targets.elements %}
-              <option>{{ target }}</option>
-              {% endfor %}
-            </optgroup>
-            <optgroup label="状态树里没有的画面">
-              <option value="{{ no_target }}">{{ no_target }}（备注必填）</option>
-            </optgroup>
-          </select>
-        </label>
-        <label>备注 <input name="note" maxlength="200" placeholder="例如：召唤坐骑" /></label>
-        <label
-          >会话
-          <input
-            name="session"
-            required
-            pattern="[a-z0-9][a-z0-9_\-]{0,31}"
-            value="{{ session }}"
-            placeholder="例如 s15"
-        /></label>
-        <label
-          >来源 <input name="source" pattern="[a-z0-9][a-z0-9_\-]{0,31}" value="{{ source }}"
-        /></label>
-        <label
-          >帧率 <input type="number" name="fps" min="1" max="{{ max_fps }}" value="{{ fps }}"
-        /></label>
-        <label
-          >最长（分钟）
-          <input
-            type="number"
-            name="max_minutes"
-            min="1"
-            max="{{ max_max_minutes }}"
-            value="{{ max_minutes }}"
-        /></label>
-      </fieldset>
-      <button type="submit" class="start-only">开始录制</button>
-      <button
-        type="button"
-        class="start-only"
-        hx-post="/recording/start-current"
-        hx-target="#recording-result"
-      >
-        录当前状态
-      </button>
-      <p class="note start-only">
-        “录当前状态”不看上面选的目标，用状态树点击时的判断（安全条上的“状态”），其余项照表单。
-      </p>
-      <button
-        type="button"
-        class="stop-only"
-        hx-post="/recording/stop"
-        hx-target="#recording-result"
-      >
-        停止录制
-      </button>
-    </form>
-    <p id="recording-result" role="status"></p>
+  <section class="column" aria-labelledby="agent-title">
     <h2 id="agent-title">规则 agent</h2>
     <p class="note">
       agent
@@ -94,5 +21,50 @@
     </div>
     <p id="agent-result" role="status"></p>
   </section>
+  <section class="column recording" aria-labelledby="recording-title">
+    <h2 id="recording-title">录像</h2>
+    {% with oob = false %}{% include "recording_state.html" %}{% endwith %}
+    <form
+      id="record-current"
+      class="start-only"
+      hx-post="/recording/start-current"
+      hx-target="#recording-result"
+    >
+      <label
+        >备注 <input name="note" maxlength="200" placeholder="可以不填，例如：召唤坐骑"
+      /></label>
+      <label
+        >会话
+        <input
+          name="session"
+          required
+          pattern="[a-z0-9][a-z0-9_\-]{0,31}"
+          value="{{ session }}"
+          placeholder="例如 s15"
+      /></label>
+      <input type="hidden" name="source" value="{{ source }}" />
+      <input type="hidden" name="fps" value="{{ fps }}" />
+      <input type="hidden" name="max_minutes" value="{{ max_minutes }}" />
+      <button type="submit">录当前状态</button>
+      <p class="note">
+        目标用点击时状态树的判断。来源 {{ source }}，每秒 {{ fps }} 帧，最长 {{ max_minutes }}
+        分钟；要改这些或自己选目标，到<a href="/recordings">录像页（更多选项）</a>。
+      </p>
+    </form>
+    <button type="button" class="stop-only" hx-post="/recording/stop" hx-target="#recording-result">
+      停止录制
+    </button>
+    <p id="recording-result" role="status"></p>
+  </section>
 </div>
+<!-- The folds sit outside the polled parts; only the rows in them are replaced, so they stay open. -->
+<details class="fold-away">
+  <summary>诊断</summary>
+  <p class="note">这里只有正常的项目；出问题的在最上面“要处理的问题”里。</p>
+  {% with oob = false %}{% include "diagnosis_rows.html" %}{% endwith %}
+</details>
+<details class="fold-away">
+  <summary>游戏和服务</summary>
+  {% with oob = false %}{% include "service_rows.html" %}{% endwith %}
+</details>
 {% endblock %}
