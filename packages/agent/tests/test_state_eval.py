@@ -77,7 +77,9 @@ def frame(
 def test_leaf_paths_cover_every_screen_state() -> None:
     assert ("login",) in ALLOWED
     assert ("in_game", "operable") in ALLOWED
-    assert ("in_game", "engaged") in ALLOWED
+    assert ("in_game", "engaged", "selected") in ALLOWED
+    assert ("in_game", "engaged", "fighting") in ALLOWED
+    assert ("in_game", "engaged") not in ALLOWED  # but see OLDER_LABELS
     assert ("in_game",) not in ALLOWED  # in game always has a game-layer state below
 
 
@@ -86,7 +88,8 @@ def test_targets_list_client_states_before_game_states() -> None:
     assert names[:4] == [("login",), ("character_select",), ("loading",), ("in_game",)]
     assert ("in_game", "engaged") in names
     assert ("in_game", "channeling") in names
-    assert len(names) == 9
+    assert names[-2:] == [("in_game", "engaged", "selected"), ("in_game", "engaged", "fighting")]
+    assert len(names) == 11
 
 
 # --- scoring --------------------------------------------------------------------------------
@@ -150,6 +153,17 @@ def test_misjudged_lists_frames_with_no_state_that_the_tree_put_in_one() -> None
     assert "black" not in text
 
 
+def test_an_engaged_label_from_before_the_combat_layer_counts_for_engaged_only() -> None:
+    engaged = ("in_game", "engaged")
+    old = Outcome(frame(engaged, name="old"), Prediction(states=(*engaged, "fighting")))
+    wrong = Outcome(frame(engaged, name="wrong"), Prediction(states=("in_game", "operable")))
+    assert old.exact
+    assert not wrong.exact
+    assert format_misjudged([old]) == "  none"
+    assert score(Target("game", engaged), [old, wrong], Criteria()).correct == 1
+    assert score(Target("combat", (*engaged, "fighting")), [old, wrong], Criteria()).samples == 0
+
+
 # --- labels ---------------------------------------------------------------------------------
 
 
@@ -189,6 +203,12 @@ def test_labels_join_the_index(tmp_path: Path) -> None:
     assert frames[0].session == "s1"
     assert frames[0].frame_id == 7
     assert not frames[1].counted
+
+
+def test_labels_older_than_the_combat_layer_still_load(tmp_path: Path) -> None:
+    write_dataset(tmp_path, [label("a.png", "in_game/engaged")], ["2026-12-19T01:00:00"])
+    (loaded,) = load_labels("d", tmp_path, ALLOWED)
+    assert loaded.expected == ("in_game", "engaged")
 
 
 def test_bad_labels_are_all_reported(tmp_path: Path) -> None:

@@ -597,6 +597,11 @@ main:has(#show-regions:not(:checked)) .regions {
   color: var(--muted);
 }
 
+.timeline h3 {
+  margin: 0.75rem 0 0.25rem;
+  font-size: 0.875rem;
+}
+
 .timeline ol {
   margin: 0;
   padding: 0;

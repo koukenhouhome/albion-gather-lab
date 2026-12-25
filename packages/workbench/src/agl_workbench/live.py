@@ -12,8 +12,11 @@ changes (the last `TIMELINE_S` seconds) goes on while the page is closed or relo
 
 The regions drawn over the thumbnail are the tree's own `Feature.rects`: what is drawn is what is
 measured. A region counts as `seen` when its feature is there, whatever the elements that use it
-ask for: `target_name_plate` wants the plate, `no_target_frame` wants none, and both read the same
-rectangle (decision of 2026-12-24 in #80).
+ask for: `target_frame_or_glow` wants the target plate, `not_engaged` wants none, and both read the
+same rectangle (decision of 2026-12-24 in #80).
+
+Next to the tree's verdict the page shows what the fast look at the health bars read last
+(`agl_workbench.combat`, Issue #134): it runs whether or not a page is open.
 
 The last `LOOKS_KEPT` looks keep their raw frame, so that the frame on the page, or one the timeline
 has just listed, can still be marked as misjudged (Issue #79). Marking holds the frame (`hold`)
@@ -35,8 +38,9 @@ import numpy as np
 from pydantic import JsonValue
 
 from agl_agent.state import CALIBRATED_SIZE, GAME_TREE, ClientRect, Element, Feature, Layer, Scene
-from agl_contracts import ElementResult, LayerResult
+from agl_contracts import ElementResult, Gauge, HitEvent, LayerResult, Situation
 from agl_io.capture import Frame, Pixels
+from agl_workbench.combat import LOOK_PERIOD_S, CombatView
 from agl_workbench.screenshot import JPEG_QUALITY
 from agl_workbench.service import Peek, Workbench
 
@@ -57,6 +61,14 @@ WATCH_IDLE_S: Final = 600
 NEAR: Final = 0.25
 """A value closer to its threshold than this share of the way to `absent` or `present` is near."""
 UNKNOWN: Final = "unknown"
+HITS_SHOWN: Final = 10
+STALE_READING_S: Final = 1.0
+"""A reading older than this is marked as old: no new frames, or the fast look has stopped."""
+SITUATIONS: Final = {
+    Situation.NO_TARGET: "没有目标",
+    Situation.SELECTED: "只选中",
+    Situation.FIGHTING: "战斗中",
+}
 PAUSED: Final = "（没有页面打开，停止记录）"
 """The timeline's entry for the moment the watcher stopped."""
 
@@ -146,6 +158,24 @@ class Change:
 
 
 @dataclass(frozen=True, slots=True)
+class CombatLine:
+    """One line of the fast look's part of the page."""
+
+    name: str
+    text: str
+    alert: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class HitLine:
+    """One hit on the player, as the page lists it."""
+
+    clock: str
+    frame_id: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class LiveView:
     """Everything the live fragment shows."""
 
@@ -165,6 +195,9 @@ class LiveView:
     """Large regions first, so that small ones inside them stay in reach of the mouse."""
     frame_size: tuple[int, int] = CALIBRATED_SIZE
     """The coordinate system of `boxes` (`client_px`)."""
+    combat: tuple[CombatLine, ...] = ()
+    hits: tuple[HitLine, ...] = ()
+    """Newest first."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,6 +277,7 @@ class LiveMonitor:
             )
             look = None if frame is None else self._looks.get(frame.meta.frame_id)
         age_ms = None if frame is None else max(0, (now_ns - frame.meta.ts.monotonic_ns) // 10**6)
+        combat = self._workbench.combat.view()
         return LiveView(
             path=path_text(peek.result.path),
             layers=self._rows(peek),
@@ -256,6 +290,17 @@ class LiveMonitor:
             run_id=self._workbench.run_id,
             changes=changes,
             boxes=self._boxes(peek),
+            combat=combat_lines(
+                combat, now_ns, None if frame is None else (frame.meta.width, frame.meta.height)
+            ),
+            hits=tuple(
+                HitLine(
+                    clock=self._clock((now_ns - hit.ts.monotonic_ns) // 10**6),
+                    frame_id=hit.frame.frame_id,
+                    text=hit_text(hit),
+                )
+                for hit in combat.hits[:HITS_SHOWN]
+            ),
         )
 
     def thumbnail(self, frame_id: int | None = None) -> tuple[int, bytes] | None:
@@ -442,6 +487,77 @@ class LiveMonitor:
                     value = values[f.name]
                     boxes[f.name] = RegionBox(f.name, f.holds(value), value, f.rects)
         return tuple(sorted(boxes.values(), key=_area, reverse=True))
+
+
+def combat_lines(
+    view: CombatView, now_ns: int, size: tuple[int, int] | None
+) -> tuple[CombatLine, ...]:
+    """The fast look's last reading in words. A picture of another `size` than the rectangles were
+    measured on is said to be that, and not to lack the name plate."""
+    lines: list[CombatLine] = []
+    if view.problem is not None:
+        lines.append(CombatLine("读取出错", view.problem, alert=True))
+    reading = view.reading
+    if reading is None:
+        lines.append(CombatLine("情况", "还没有读到画面"))
+        return tuple(lines)
+    age_s = max(0.0, (now_ns - reading.ts.monotonic_ns) / 1e9)
+    old = age_s > STALE_READING_S
+    wrong_size = None if size == CALIBRATED_SIZE else size
+    if wrong_size is not None:
+        wanted = "x".join(map(str, CALIBRATED_SIZE))
+        situation = f"读不了：画面是 {wrong_size[0]}x{wrong_size[1]}，只校准过 {wanted}"
+    elif reading.situation is None:
+        situation = "左上角没有玩家名牌"
+    else:
+        situation = SITUATIONS[reading.situation]
+    fighting = reading.situation is Situation.FIGHTING and not old
+    lines.append(CombatLine("情况", situation, alert=wrong_size is not None or fighting))
+    if reading.hp is not None and reading.mp is not None:
+        lines.append(
+            CombatLine("玩家", f"HP {gauge_text(reading.hp)}，MP {gauge_text(reading.mp)}")
+        )
+        flash = "没有基准头像，不判断变红" if reading.flash is None else ""
+        flash = flash or ("变红" if reading.flash else "没有变红")
+        lines.append(CombatLine("头像", f"光圈 {reading.glow:.2f}，{flash}"))
+    if reading.target is not None:
+        target = reading.target
+        level = "等级未知" if target.level is None else f"等级 {target.level}"
+        lines.append(
+            CombatLine("目标", f"{level}，HP {gauge_text(target.hp)}，MP {gauge_text(target.mp)}")
+        )
+    pace = "" if view.looks_per_s is None else f"，每秒 {view.looks_per_s:g} 次"
+    late = "，已经停了" if old else ""
+    lines.append(
+        CombatLine(
+            "读取",
+            f"第 {reading.frame.frame_id} 帧（{age_s:.2f} 秒前{late}），"
+            f"耗时 {reading.read_ms:.1f} 毫秒{pace}（计划每 {LOOK_PERIOD_S * 1000:g} 毫秒一次）",
+            alert=old,
+        )
+    )
+    if view.avatar is not None:
+        taken = view.avatar.record.taken_at.strftime("%Y-%m-%d %H:%M")
+        lines.append(CombatLine("基准头像", f"{taken} 拍（{view.avatar.record.baseline_id}）"))
+    return tuple(lines)
+
+
+def gauge_text(gauge: Gauge) -> str:
+    if gauge.problem is not None:
+        read = f"，读到 {gauge.text}" if gauge.text else ""
+        return f"未知（{gauge.problem.value}{read}）"
+    return f"{gauge.current}/{gauge.maximum}"
+
+
+def hit_text(hit: HitEvent) -> str:
+    """One hit in words, e.g. "掉 29（2307 → 2278），变红，置信度 0.97"."""
+    if hit.damage is None:
+        loss = "掉血量未知"
+    else:
+        loss = f"掉 {hit.damage}（{hit.hp_before} → {hit.hp_after}）"
+    red = "不知道有没有变红" if hit.flash is None else "变红" if hit.flash else "没有看到变红"
+    target = "" if hit.target_shown else "，没有目标框"
+    return f"{loss}，{red}{target}，置信度 {hit.confidence:.2f}"
 
 
 def feature_values(features: Sequence[Feature], value: JsonValue) -> dict[str, float]:

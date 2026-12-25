@@ -27,7 +27,10 @@ unchanged and still read version 3; 5 (Issue #87) the node observations record
 (`agl_contracts.nodes`); 6 (Issue #39) the audit kind `focus` and the outcome `failed` (bringing
 the game window to the foreground); 7 (Issue #29) the input audit record names the process that
 wrote it (`pid`, optional so older audit logs still read). No record type changed shape
-incompatibly in 5 to 7, so each still reads every version since it was added."""
+incompatibly in 5 to 7, so each still reads every version since it was added.
+
+The HUD reading, the hit event and the avatar baseline (`agl_contracts.combat`, Issues #134 and
+#135) came later without a new version: they are new record types, and no older one changed."""
 
 type CompatibleVersion = Literal[3, 4, 5, 6, 7]
 """The versions a record type unchanged since version 3 reads."""
@@ -37,6 +40,9 @@ type CompatibleVersionSince4 = Literal[4, 5, 6, 7]
 
 type CompatibleVersionSince5 = Literal[5, 6, 7]
 """The versions a record type unchanged since version 5 reads."""
+
+type CompatibleVersionSince7 = Literal[7]
+"""The versions a record type unchanged since version 7 reads."""
 
 
 class FrameRef(ContractModel):

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Final
 
 from agl_agent.state import Layer, Scene
-from agl_agent.state_eval.labels import LabeledFrame
+from agl_agent.state_eval.labels import OLDER_LABELS, LabeledFrame
 
 Z_95: Final = 1.959963984540054
 
@@ -85,10 +85,15 @@ class Outcome:
 
     @property
     def exact(self) -> bool:
-        """The tree reached exactly the labelled path (or, for `none`, stopped at the top)."""
+        """The tree reached exactly the labelled path (or, for `none`, stopped at the top). A label
+        older than the layer below its last state (`OLDER_LABELS`) says nothing about that layer."""
         if not self.frame.expected:
             return not self.prediction.states and self.prediction.unknown_at is not None
-        return self.prediction.states == self.frame.expected and self.prediction.unknown_at is None
+        expected = self.frame.expected
+        reached = self.prediction.states
+        if expected in OLDER_LABELS:
+            reached = reached[: len(expected)]
+        return reached == expected and self.prediction.unknown_at is None
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,7 +166,7 @@ def _percent(value: float | None) -> str:
 
 def format_scores(scores: Sequence[StateScore]) -> str:
     header = (
-        f"{'layer':<7} {'state':<17} {'n':>3} {'sess':>4} {'visits':>6} {'right':>5} "
+        f"{'layer':<7} {'state':<24} {'n':>3} {'sess':>4} {'visits':>6} {'right':>5} "
         f"{'unknown':>7} {'wrong':>5} {'accuracy':>8}  {'wilson 95%':<15} verdict"
     )
     lines = [header]
@@ -170,7 +175,7 @@ def format_scores(scores: Sequence[StateScore]) -> str:
         bounds = "-" if interval is None else f"{interval[0]:.1%}-{interval[1]:.1%}"
         verdict = "OK" if s.ok else "FAIL " + "; ".join(s.shortfalls)
         lines.append(
-            f"{s.target.layer:<7} {'/'.join(s.target.path):<17} {s.samples:>3} {s.sessions:>4} "
+            f"{s.target.layer:<7} {'/'.join(s.target.path):<24} {s.samples:>3} {s.sessions:>4} "
             f"{s.visits:>6} {s.correct:>5} {s.unknown:>7} {s.wrong:>5} "
             f"{_percent(s.accuracy):>8}  {bounds:<15} {verdict}"
         )

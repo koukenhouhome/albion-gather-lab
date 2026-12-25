@@ -21,9 +21,17 @@ RUN = "20261223-082120-3d84"
 
 
 def _seen(cases: list[Case]) -> list[object]:
-    """What the agent is shown, without the times and scores that vary from run to run."""
+    """What the agent is shown, without the times and scores that vary from run to run.
+
+    The tree's version is left out too: it goes up with every change of the tree, and what the
+    sample must keep is what the tree concludes, which is compared (the snapshot's path)."""
     return [
-        (case.record, case.request, look.snapshot, [n.box.center for n in look.nodes.nodes])
+        (
+            case.record,
+            case.request,
+            look.snapshot.model_dump(exclude={"tree_version"}),
+            [n.box.center for n in look.nodes.nodes],
+        )
         for case in cases
         for look in case.looks
     ]

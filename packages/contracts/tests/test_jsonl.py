@@ -1,6 +1,7 @@
 """JSON Lines round trip (acceptance criterion 3)."""
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from agl_contracts import (
     Actor,
     AuditKind,
     AuditOutcome,
+    AvatarBaseline,
     ClientBox,
     ClientGeometry,
     ClientPoint,
@@ -22,6 +24,10 @@ from agl_contracts import (
     Event,
     FrameMeta,
     FrameRef,
+    Gauge,
+    GaugeProblem,
+    HitEvent,
+    HudReading,
     InputAudit,
     Issuer,
     Key,
@@ -43,8 +49,10 @@ from agl_contracts import (
     Observation,
     Record,
     ScreenPoint,
+    Situation,
     Source,
     StateSnapshot,
+    TargetReading,
     TimedStep,
     Timestamp,
     dump_record,
@@ -198,6 +206,49 @@ RECORDS: list[Record] = [
             ),
         ),
     ),
+    HudReading(
+        ts=TS,
+        frame=FrameRef(frame_id=9),
+        detector="combat_hud",
+        version="1",
+        situation=Situation.FIGHTING,
+        glow=0.52,
+        glow_at=TS,
+        redness=30.5,
+        flash=False,
+        hp=Gauge(current=2278, maximum=2307, confidence=0.96, text="2278/2307"),
+        mp=Gauge(confidence=0.0, problem=GaugeProblem.BAD_FORMAT, text="352352"),
+        target=TargetReading(
+            hp=Gauge(current=62, maximum=543, confidence=0.4, text="62543"),
+            mp=Gauge(current=0, maximum=0, confidence=0.7, text="0/0"),
+            level=2,
+            level_confidence=1.0,
+        ),
+        read_ms=2.5,
+    ),
+    HitEvent(
+        hit_id="run/hit-1",
+        ts=TS,
+        frame=FrameRef(frame_id=9),
+        before_frame=FrameRef(frame_id=8),
+        hp_before=2307,
+        hp_after=2278,
+        maximum=2307,
+        damage=29,
+        flash=True,
+        target_shown=False,
+        target_hp=None,
+        confidence=0.96,
+    ),
+    AvatarBaseline(
+        baseline_id="run-f7",
+        run_id="run",
+        ts=TS,
+        frame=FrameRef(frame_id=7),
+        taken_at=datetime(2026, 12, 25, 1, 2, 3, tzinfo=timezone(timedelta(hours=9))),
+        last_seen_at=datetime(2026, 12, 25, 1, 2, 3, tzinfo=timezone(timedelta(hours=9))),
+        redness=27.98,
+    ),
 ]
 
 # Record types per version that introduced them (records.py, SCHEMA_VERSION history).
@@ -206,6 +257,7 @@ SINCE_3 = [
 ]
 SINCE_4 = [r for r in RECORDS if r.record_type in {"state_snapshot", "decision"}]
 SINCE_5 = [r for r in RECORDS if r.record_type == "node_observations"]
+SINCE_7 = [r for r in RECORDS if r.record_type in {"hud_reading", "hit", "avatar_baseline"}]
 
 
 @pytest.mark.parametrize("record", RECORDS, ids=lambda r: f"{r.record_type}")
@@ -238,6 +290,9 @@ def test_mixed_file_round_trip(tmp_path: Path) -> None:
             "state_snapshot",
             "decision",
             "node_observations",
+            "hud_reading",
+            "hit",
+            "avatar_baseline",
         }
 
 
@@ -315,8 +370,15 @@ def test_node_observations_read_only_version_5_on(record: Record, version: int) 
         load_record(with_version(record, version))
 
 
+@pytest.mark.parametrize("record", SINCE_7, ids=lambda r: f"{r.record_type}")
+def test_combat_records_read_only_version_7_on(record: Record) -> None:
+    assert load_record(with_version(record, 7)).schema_version == 7
+    with pytest.raises(ValueError, match="schema_version"):
+        load_record(with_version(record, 6))
+
+
 def test_every_record_type_is_in_one_version_group() -> None:
-    assert len(SINCE_3) + len(SINCE_4) + len(SINCE_5) == len(RECORDS)
+    assert len(SINCE_3) + len(SINCE_4) + len(SINCE_5) + len(SINCE_7) == len(RECORDS)
 
 
 def test_audit_records_without_a_pid_still_read() -> None:
