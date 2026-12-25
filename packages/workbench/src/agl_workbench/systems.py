@@ -133,6 +133,8 @@ class SystemView:
     asks: str
     how: str
     summary: str
+    notice: str
+    """What keeps the whole of it from working."""
     items: tuple[ItemView, ...]
 
 
@@ -249,6 +251,7 @@ class SystemsMonitor:
                 asks=system.asks,
                 how=system.how,
                 summary=summaries[letter],
+                notice=_agent_notice(status) if letter == "B" else "",
                 items=tuple(
                     _item_view(key, item, now[key], shown(item.params), held)
                     for key, item in catalog.items.items()
@@ -390,7 +393,7 @@ class SystemsMonitor:
         shadow = self._workbench.fight_shadow.view()
         if shadow.problem is not None:
             why.append(f"影子记录出错：{shadow.problem}")
-        return Now("关闭，影子模式", "off" if shadow.problem is None else "alert", "，".join(why))
+        return Now("关闭，影子模式", "off" if shadow.problem is None else "alert", "。".join(why))
 
     # --- rules ----------------------------------------------------------------------------------
 
@@ -496,6 +499,11 @@ def _path_summary(catalog: Catalog, path: tuple[LayerResult, ...]) -> str:
     return " > ".join(names[1:] or names)  # "visible" goes without saying
 
 
+def _agent_notice(status: WorkbenchStatus) -> str:
+    agent = status.agent
+    return "" if agent.available else f"现在启动不了 agent：{agent.unavailable_reason}"
+
+
 def _nodes_now(
     catalog: Catalog,
     status: WorkbenchStatus,
@@ -508,8 +516,7 @@ def _nodes_now(
     keys = ("tin_available", "tin_after")
     unsupported = {"other_nodes": Now("认不出")}
     if not agent.running:
-        cannot = "" if agent.available else f"现在启动不了 agent：{agent.unavailable_reason}"
-        idle = Now("没有在检测", "off", "，".join(filter(None, ["只在 agent 运行时检测", cannot])))
+        idle = Now("没有在检测", "off", "只在 agent 运行时检测")
         return {**dict.fromkeys((*keys, "node_done"), idle), **unsupported}
     done = Now(
         "正在采，还没采完" if agent.mode == Mode.GATHER else "没在采",
@@ -572,6 +579,13 @@ def _tag(reliability: Reliability) -> Tag:
     return Tag(text, tone)
 
 
+def _planned(reliability: Reliability) -> Tag:
+    """The tag of a state, with the Issue that will test it."""
+    tag = _tag(reliability)
+    plan = reliability.plan or ""
+    return Tag(f"{tag.text} {plan}", tag.tone) if plan.startswith("#") else tag
+
+
 def _proof(reliability: Reliability) -> Proof:
     tag = _tag(reliability)
     lines: list[str] = []
@@ -597,6 +611,7 @@ def _item_view(
         more = item.reliability.score or item.reliability.plan
         tags = (Tag(f"{plain.text} {more}" if more else plain.text, plain.tone),)
     else:
+        order = tree_layers()[key].states
         states = tuple(
             StateView(
                 key=state.name,
@@ -606,10 +621,10 @@ def _item_view(
                 proof=_proof(item.states[state.name].reliability),
                 elements=tuple((e.name, e.threshold or "-") for e in state.elements),
             )
-            for state in tree_layers()[key].states
+            for state in order
         )
         # One tag per kind: one weak state must not hide behind four good ones.
-        kinds = Counter(state.proof.tag for state in states)
+        kinds = Counter(_planned(item.states[state.name].reliability) for state in order)
         tags = tuple(
             tag if len(kinds) == 1 else Tag(f"{tag.text} {count}/{len(states)}", tag.tone)
             for tag, count in kinds.items()

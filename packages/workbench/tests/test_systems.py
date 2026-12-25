@@ -88,6 +88,7 @@ def test_every_item_says_how_reliable_it_is_and_links_the_evidence(rig: Workbenc
     assert [t.text for t in shown["other_nodes"].tags] == ["不支持"]
     assert [t.text for t in shown["tin_after"].tags] == ["弱 8/14"]
     assert [t.text for t in shown["tin_available"].tags] == ["独立测试达标 57/60"]
+    assert [t.text for t in shown["combat"].tags] == ["待实测 #142"]
     # Decision 1: measured with an older tree. And the untested state does not hide behind it.
     assert [t.text for t in shown["game"].tags] == ["独立测试达标（旧版本） 4/5", "待实测 1/5"]
 

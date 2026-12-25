@@ -29,7 +29,9 @@ not none and f.trigger.frame_id is not none %}<a
     <h2 id="system-{{ system.letter }}">{{ system.letter }} {{ system.name }}</h2>
     <p class="note">{{ system.asks }}方法：{{ system.how }}</p>
     <p class="summary-now">{{ system.summary }}</p>
-    {% for item in system.items %}
+    {% if system.notice %}
+    <p class="note">{{ system.notice }}</p>
+    {% endif %} {% for item in system.items %}
     <details class="item" data-key="item-{{ item.key }}">
       <summary id="item-{{ item.key }}">
         <span class="line">

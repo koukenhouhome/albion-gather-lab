@@ -887,6 +887,10 @@ main.systems {
   font-size: 0.875rem;
 }
 
+.card a {
+  color: inherit;
+}
+
 .system-A,
 .letter-A {
   --accent: light-dark(#2f6db5, #7fb2ee);
