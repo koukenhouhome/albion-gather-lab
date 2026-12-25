@@ -6,7 +6,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from agl_agent.nodes.testing import FakeNodeDetector
-from agl_agent.zone import RecognizerFactory
+from agl_agent.ocr import RecognizerFactory
 from agl_contracts import SessionClock
 from agl_io.capture import Pixels
 from agl_io.input import InputController, MemoryAudit
@@ -25,7 +25,6 @@ from agl_io.testing import (
     gradient,
 )
 from agl_io.window import ALBION_EXE
-from agl_workbench.archive.names import RecognizerFactory
 from agl_workbench.config import WorkbenchConfig
 from agl_workbench.db.database import Database
 from agl_workbench.decisions import MemoryDecisions

@@ -23,10 +23,11 @@ import cv2
 import numpy as np
 
 from agl_agent.nodes.detector import BgrImage
+from agl_agent.ocr import RecognizerFactory
 from agl_agent.state import CALIBRATED_SIZE
 from agl_agent.zone.known import KnownZone, KnownZones, built_in_zones
 from agl_agent.zone.line import ZONE_LINE_RECT, read_line
-from agl_agent.zone.reader import CONFIRM_LOOKS, RecognizerFactory, ZoneReader
+from agl_agent.zone.reader import CONFIRM_LOOKS, ZoneReader
 from agl_contracts import ClientGeometry, FrameMeta, ScreenPoint
 from agl_io.capture import Frame
 

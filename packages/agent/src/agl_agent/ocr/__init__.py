@@ -17,12 +17,17 @@ from agl_agent.ocr.check import (
     TARGET_NAME_PICTURE,
     CheckedName,
     check_name,
-    edit_distance,
 )
 from agl_agent.ocr.name_plate import TARGET_NAME_RECT, prepare_name, target_name_image
 from agl_agent.ocr.ppocr import MODEL_ID, OcrGroupMissingError, OcrModelError, load_recognizer
 from agl_agent.ocr.reader import TextReader
-from agl_agent.ocr.recognizer import RecognizedChar, RecognizedText, TextRecognizer
+from agl_agent.ocr.recognizer import (
+    RecognizedChar,
+    RecognizedText,
+    RecognizerFactory,
+    TextRecognizer,
+)
+from agl_agent.ocr.spelling import edit_distance
 
 __all__ = [
     "MODEL_ID",
@@ -34,6 +39,7 @@ __all__ = [
     "OcrModelError",
     "RecognizedChar",
     "RecognizedText",
+    "RecognizerFactory",
     "TextReader",
     "TextRecognizer",
     "check_name",

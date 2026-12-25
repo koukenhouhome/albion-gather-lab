@@ -22,7 +22,6 @@ import cv2
 import numpy as np
 
 from agl_agent.nodes.detector import BgrImage
-from agl_agent.ocr.check import edit_distance
 from agl_agent.ocr.name_plate import TARGET_NAME_RECT, prepare_name
 from agl_agent.ocr.recognizer import RecognizedText, TextRecognizer
 from agl_agent.ocr.spelling import edit_distance

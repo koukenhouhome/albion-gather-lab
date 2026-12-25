@@ -19,14 +19,13 @@ from agl_agent.zone.line import (
     load_line_picture,
     read_line,
 )
-from agl_agent.zone.reader import RecognizerFactory, ZoneLook, ZoneReader
+from agl_agent.zone.reader import ZoneLook, ZoneReader
 
 __all__ = [
     "SELF_DEFENCE_ZONES",
     "ZONE_LINE_RECT",
     "KnownZone",
     "KnownZones",
-    "RecognizerFactory",
     "ZoneLine",
     "ZoneLook",
     "ZoneMatch",

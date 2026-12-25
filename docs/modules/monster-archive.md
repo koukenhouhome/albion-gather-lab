@@ -104,8 +104,8 @@ uv run --group ocr python -m agl_workbench.archive import --all                 
 **这个目标是不是已确认的怪**（给 #139 的反击规则）：
 
 ```python
-archive = workbench.archive                       # None without a database
-known = archive.identify(frame, reading.target)   # KnownMonster | None
+archive = workbench.archive  # None without a database
+known = archive.identify(frame, reading.target)  # KnownMonster | None
 if known is not None and known.confirmed:
     ...  # known.monster_id, known.name, known.tier
 ```
@@ -115,7 +115,7 @@ if known is not None and known.confirmed:
 - 名称图片、等级、HP 上限、MP 上限有一项不同或没读出来，就返回 `None`。所以目标一换，答案马上跟着变，不会沿用上一个目标的结果。
 - 只有 `confirmed` 为真才能当作已确认；`None` 和候选都不行。
 
-**当前在哪张地图**（由 #92 提供）：`ArchiveMonitor(current_map=...)` 接受一个不带参数、返回地图名或 `None` 的函数。每次遭遇开始时问一次，必须马上返回。建档按名字在 `maps` 表里查编号，查不到就留空；`maps` 表由 #92 写。
+**当前在哪张地图**：工作台把 #92 的结果（`Workbench.zones`）接给建档。`ArchiveMonitor(current_map=...)` 接受一个不带参数、返回地图名或 `None` 的函数。每次遭遇开始时问一次，必须马上返回。建档按名字在 `maps` 表里查编号，查不到就留空；`maps` 表由 #92 写。
 
 ## 限制和上限
 

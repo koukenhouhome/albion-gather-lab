@@ -12,12 +12,13 @@ import threading
 from datetime import datetime
 from typing import Final
 
+from agl_agent.ocr import RecognizerFactory
 from agl_agent.state.combat import KeptBaseline, Watched
 from agl_contracts import TargetReading
 from agl_io.capture import Frame
 from agl_workbench.archive.evidence import Look
 from agl_workbench.archive.known import KnownMonster
-from agl_workbench.archive.names import NameReader, RecognizerFactory
+from agl_workbench.archive.names import NameReader
 from agl_workbench.archive.store import ArchiveStore
 from agl_workbench.archive.tracker import Archivist, CurrentMap, no_map
 from agl_workbench.db.database import Database

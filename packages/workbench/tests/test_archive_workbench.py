@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from agl_agent.ocr import TextRecognizer
 from agl_agent.state.combat import KeptBaseline, Watched
 from agl_agent.state.combat.testing import draw_hud
+from agl_agent.zone.testing import draw_zone
 from agl_contracts import AuditOutcome, HudReading, KeyTap
 from agl_io.capture import Frame, Pixels
 from agl_io.input import Reason
@@ -24,6 +25,7 @@ from agl_workbench.testing import BASE_URL, RUN_ID, WorkbenchRig, ready_to_act
 from agl_workbench.web import create_app
 
 TIMEOUT_S = 10
+HOPE = "Prospector's Hope"
 READS = read_drawn({SCAVENGER: SCAVENGER})
 
 
@@ -115,6 +117,18 @@ def test_a_target_is_archived_while_nobody_holds_the_lease(start: Start, db: Dat
     look(rig, draw_target(), 100)
     settled(rig)
     assert len(db.pictures()) == 2
+
+
+def test_an_encounter_is_filed_under_the_current_map(start: Start, db: DatabaseRig) -> None:
+    """The zone monitor (#92) writes the map's row and tells the archive its name."""
+    rig = start()
+    for _ in range(3):
+        rig.clock.advance(0.5)
+        rig.push(pixels=draw_zone(HOPE))
+        rig.workbench.zones.look_once()
+    look(rig, draw_target(), 30)
+    settled(rig)
+    assert db.query("SELECT m.name FROM encounters e JOIN maps m USING (map_id)") == [(HOPE,)]
 
 
 def test_the_rules_can_ask_whether_the_target_is_confirmed(start: Start) -> None:

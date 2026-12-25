@@ -106,13 +106,3 @@ def _fits(text: str, picture: Pixels) -> bool | None:
         return False  # no ink, or it runs out of the picture: the name is longer than that
     width = int(columns[-1] - columns[0]) + 1
     return abs(width - (CHAR_PITCH * len(text) - CHAR_GAP)) <= WIDTH_SLACK
-
-
-def edit_distance(a: str, b: str) -> int:
-    """The fewest characters to insert, remove or replace to turn `a` into `b`."""
-    row = list(range(len(b) + 1))
-    for i, left in enumerate(a, 1):
-        previous, row = row, [i]
-        for j, right in enumerate(b, 1):
-            row.append(min(previous[j] + 1, row[-1] + 1, previous[j - 1] + (left != right)))
-    return row[-1]

@@ -5,16 +5,13 @@ second. The name plate is opaque, so a known picture is answered from memory.
 """
 
 import sys
-from collections.abc import Callable
 from typing import Final
 
-from agl_agent.ocr import CheckedName, TextRecognizer, check_name
+from agl_agent.ocr import CheckedName, RecognizerFactory, TextRecognizer, check_name
 from agl_workbench.archive.evidence import Picture
 
 MAX_KNOWN: Final = 128
 """Pictures whose reading is kept; the one not asked for longest goes first."""
-
-type RecognizerFactory = Callable[[], TextRecognizer]
 
 
 class NameReader:
