@@ -261,6 +261,19 @@ size = 4870440495
 sha256 = "180c530effcb845b765f2a021d5bdd6d4d07293a6fb776abfee46f2e67685b0f"
 file_list = "assets/datasets/node_done_holdout_v3.files.tsv"
 
+# Recorded and labelled by eye after the scoring rules were fixed; labels committed before the one
+# evaluation. Daylight only: the night gets a set of its own (#172). See docs/datasets/combat_holdout.md.
+[[assets]]
+id = "combat_holdout_v1"
+kind = "dataset"
+description = "7 clips (4279 frames, 4 a second) of 2 game logins (s27, s28), daylight: no target, only selected (also riding), fighting, 134 hits, one clip after a change of the avatar; never used to tune the health bar reading (#142)."
+purpose = "holdout_test"
+path = "datasets/combat_holdout_v1"
+files = 4290
+size = 14316609123
+sha256 = "74ae7877236dff0043cf0ed8467fbfbbcb00e16b53edeb50c88376ee4a5d463e"
+file_list = "assets/datasets/combat_holdout_v1.files.tsv"
+
 # Issue #136 (ADR 0015): the official ONNX export of PaddleOCR's text line recogniser, Apache-2.0,
 # from https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx at revision
 # ed152b8b495f84de93cda5709d768548a9127622 (files unchanged; the hash of inference.onnx is the one
