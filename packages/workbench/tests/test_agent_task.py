@@ -234,11 +234,14 @@ def test_no_nodes_in_view_hands_back_and_finishes(ready: WorkbenchRig) -> None:
     # The fake clock only moves when the test moves it: 3 s and 3 new frames confirm "none", twice:
     # before and after the step aside (#113).
     until(lambda: bool(agent_decisions(ready)), "no wait recorded")
-    for _ in range(8):
-        ready.clock.advance(1)
+    # Its thread runs on its own, and on a busy machine it misses some of the frames: go on until it
+    # ends. A step has to stay below `latest_frame_max_age_s`: the task may act between the two
+    # calls, when the latest frame is already one step old.
+    deadline = time.monotonic() + WAIT_S
+    while (run := ready.workbench.agent.join(0.05)) and run.outcome is AgentOutcome.RUNNING:
+        assert time.monotonic() < deadline, "the task did not end"
+        ready.clock.advance(0.4)
         ready.push(pixels=in_game())
-        time.sleep(0.05)
-    run = ready.workbench.agent.join(WAIT_S)
     assert run is not None
     assert run.outcome is AgentOutcome.FINISHED
     kinds = [(r.kind, r.reason.split(":")[0]) for r in agent_decisions(ready)]
