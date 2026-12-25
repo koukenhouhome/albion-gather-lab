@@ -6,7 +6,10 @@
     <div id="status" class="poll" hx-get="/status" hx-trigger="every 1s" hx-sync="this:drop">
       {% include "status.html" %}
     </div>
-    <p class="note">急停只能由你按键盘上的 Pause 键解除，网页和 Claude 都解除不了。</p>
+    <p class="note">
+      急停随时可以按键盘上的 Pause 键解除。工作台启动时的急停，和 Claude
+      自己触发的急停，也可以经你同意由 Claude 解除；你自己触发的急停只能按 Pause 键。网页不能解除。
+    </p>
   </section>
   <section class="column" aria-labelledby="agent-title">
     <h2 id="agent-title">规则 agent</h2>

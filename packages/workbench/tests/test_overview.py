@@ -290,7 +290,8 @@ def test_nothing_of_the_old_overview_is_lost(rig: WorkbenchRig, client: TestClie
         *("游戏画面", "显示缩放", "最新一帧", "代码版本", "已运行"),
     ):
         assert re.search(rf">\s*{name}\s*<|>{name}：", html), name
-    assert "急停只能由你按键盘上的 Pause 键解除" in html
+    assert "急停随时可以按键盘上的 Pause 键解除" in html
+    assert "经你同意由 Claude 解除" in html  # Issue #101
     recordings = client.get("/recordings").text
     for name in ("target", "note", "session", "source", "fps", "max_minutes"):
         assert re.search(rf'<(input|select)[^>]*name="{name}"', recordings), name
