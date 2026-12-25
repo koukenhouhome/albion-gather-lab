@@ -163,9 +163,11 @@ def test_a_panel_occludes(panel: tuple[int, int, int, int, tuple[int, int, int]]
     assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
 
 
-_ARROW_PICTURE = cv2.imread(str(Path(screen.__file__).with_name("esc_menu_arrow.png")))
-assert _ARROW_PICTURE is not None
-ARROW = np.asarray(_ARROW_PICTURE, dtype=np.uint8)  # the reference, read as BGR
+def esc_reference(name: str) -> Pixels:
+    """One of the Esc menu's reference pictures, read as BGR."""
+    picture = cv2.imread(str(Path(screen.__file__).with_name(f"esc_menu_{name}.png")))
+    assert picture is not None
+    return np.asarray(picture, dtype=np.uint8)
 
 
 @pytest.mark.parametrize(
@@ -175,8 +177,22 @@ def test_the_esc_menu_occludes_from_the_moment_it_opens(width: int, height: int)
     # It grows out of the gear button (#169): the box changes its size, the arrow stays.
     image = in_game()
     paint(image, 1910 - width, 45, width, height, MENU_GREY)
-    image[43:59, 1880:1908, :3] = ARROW
+    image[43:59, 1880:1908, :3] = esc_reference("arrow")
     assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
+
+
+@pytest.mark.parametrize(
+    ("quit_line", "state"), [(True, OCCLUDED), (False, OPERABLE)], ids=["both-lines", "one-line"]
+)
+def test_the_esc_menu_with_its_arrow_covered_is_told_by_two_lines(
+    quit_line: bool, state: str
+) -> None:
+    image = in_game()
+    paint(image, 1722, 45, 188, 137, MENU_GREY)
+    image[106:120, 1737:1792, :3] = esc_reference("support")
+    if quit_line:
+        image[156:171, 1737:1792, :3] = esc_reference("quit")
+    assert classify(image) == (VISIBLE, IN_GAME, state)
 
 
 @pytest.mark.parametrize("colour", [SHADED_ROCK, MENU_GREY], ids=["shaded-rock", "menu-grey"])

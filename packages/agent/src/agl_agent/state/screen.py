@@ -156,6 +156,12 @@ _ESC_ARROW_RECT: Final = ClientRect(1880, 43, 28, 16)
 _ESC_ARROW: Final = _load_reference("esc_menu_arrow.png", _ESC_ARROW_RECT)
 """The arrow under the gear button and the Esc menu's top edge behind it, in grey, cut at
 `_ESC_ARROW_RECT` from the lossless frame `recordings/i60/v4-01` 2247 (2026-12-22; #169)."""
+_ESC_SUPPORT_RECT: Final = ClientRect(1737, 106, 55, 14)
+_ESC_SUPPORT: Final = _load_reference("esc_menu_support.png", _ESC_SUPPORT_RECT)
+"""The menu's third line, "contact support", in grey, from the same frame."""
+_ESC_QUIT_RECT: Final = ClientRect(1737, 156, 55, 15)
+_ESC_QUIT: Final = _load_reference("esc_menu_quit.png", _ESC_QUIT_RECT)
+"""The menu's last line, "quit the game", in grey, from the same frame."""
 
 
 NAME_PLATE: Final = Feature(
@@ -190,10 +196,25 @@ INVENTORY: Final = Feature(
 )
 """The parchment margin right of the inventory panel's equipment slots (right side): items never
 cover it, so a full bag is still seen (the empty-slot area fills up as ore is gathered)."""
+
+
+def _esc_menu(parts: tuple[Pixels, ...]) -> float:
+    """How alike the arrow is, or the less alike of the two lines of text if that is more."""
+    arrow, support, last = parts
+    lines = min(_likeness(_ESC_SUPPORT)((support,)), _likeness(_ESC_QUIT)((last,)))
+    return max(_likeness(_ESC_ARROW)((arrow,)), lines)
+
+
 ESC_MENU: Final = Feature(
-    "esc_menu_box", (_ESC_ARROW_RECT,), _likeness(_ESC_ARROW), 0.7, 0.28, 1.0
+    "esc_menu_box",
+    (_ESC_ARROW_RECT, _ESC_SUPPORT_RECT, _ESC_QUIT_RECT),
+    _esc_menu,
+    0.7,
+    0.28,
+    1.0,
 )
-"""The drop-down of the Esc menu (top right), told by the arrow that ties it to the gear button.
+"""The drop-down of the Esc menu (top right), told by the arrow that ties it to the gear button or
+by two of its lines of text.
 
 Up to tree version 10 this was the share of dark grey in the menu's box, which anything dark has:
 on 2026-12-25 a shaded purple rock read 0.61-0.67 (`recordings/i142/s27-06` files 432-510, workbench
@@ -201,10 +222,11 @@ run `20261225-233301-bb46` frame 76640), and a dimmed scene 0.96, more than the 
 
 The menu is opaque, and the pointer changes only the line it is on. While it opens, the menu grows
 out of the gear for a moment: its lines of text are elsewhere then, the arrow is not. A missed menu
-is worse than a false one, because "log out" and "quit" lie under a click, so the lines are not
-asked for as well. The 31 menu frames of `state_obs_tune_v6` and three frames of the menu opening
-read at least 0.99; its other frames, `s27-06` and samples of `recordings/i46` and `i60` at most
-0.29. Slid over the scenery near the corner the picture reached 0.69."""
+is worse than a false one, because "log out" and "quit" lie under a click, so either evidence is
+enough: the lines still tell the menu if something covers the arrow (not seen so far). The 31 menu
+frames of `state_obs_tune_v6` and three frames of the menu opening read at least 0.99; its other
+frames, `s27-06` and samples of `recordings/i46` and `i60` at most 0.29. Slid over the scenery near
+the corner the arrow reached 0.69."""
 _TARGET_RECT: Final = ClientRect(340, 22, 100, 16)
 _TARGET_EDGE_RECT: Final = ClientRect(334, 38, 120, 8)
 _TARGET_EDGE: Final = _load_reference("target_plate_edge.png", _TARGET_EDGE_RECT)
