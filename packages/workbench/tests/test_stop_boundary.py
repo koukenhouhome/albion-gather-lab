@@ -46,6 +46,8 @@ ROUTES = {
     ("/status/strip", "GET"),  # the safety strip on every page (Issue #77): read only
     ("/live", "GET"),  # the live page (Issue #67): read only
     ("/live/state", "GET"),
+    ("/systems", "GET"),
+    ("/systems/state", "GET"),
     ("/live/thumb.jpg", "GET"),
     ("/live/flag/open", "POST"),
     ("/live/flag/cancel", "POST"),
