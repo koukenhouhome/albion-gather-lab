@@ -1,6 +1,6 @@
 ---
 name: start
-description: 开始处理一个 albion-gather-lab Issue：指派，从最新的 main 新建分支和同级工作树，再交接给以工作树为工作目录的专属会话。可以让几个 Issue 共用一个工作树和一个 PR。用法：/start <主编号> [<编号>…]
+description: 开始处理一个 albion-gather-lab Issue：指派，从最新的 main 新建分支和工作树，再交接给以工作树为工作目录的专属会话。可以让几个 Issue 共用一个工作树和一个 PR。用法：/start <主编号> [<编号>…]
 argument-hint: <主编号> [<编号>…]
 ---
 
@@ -8,7 +8,7 @@ argument-hint: <主编号> [<编号>…]
 
 流程和约定以 `docs/WORKFLOW.md` 为准，本技能只说明操作步骤。用户说“开始处理 #编号”时也按这里执行。
 
-主目录（放 `.git` 文件夹的那个目录）永远停在 `main`：不在里面编辑、提交、切换分支。每个 Issue 在自己的同级工作树（worktree）里处理（Wakarito ADR 0016）。
+主目录（放 `.git` 文件夹的那个目录）永远停在 `main`：不在里面编辑、提交、切换分支。每个 Issue 在自己的工作树（worktree，`.claude/worktrees/<编号>`）里处理（Wakarito ADR 0016）。
 
 **给了多个编号时**（#115）：第一个是主编号，其余并入它的工作树和 PR。先按 `docs/WORKFLOW.md` 第 2 节“多个 Issue 共用一个工作树和一个 PR”的四个条件逐条核对，有一条不满足就告诉用户，请用户决定合并还是分开；合并时用 `/issue` 的“更新”把合并的决定和理由写进每个 Issue。下文的“Issue”指其中每一个，`<编号>` 指主编号。
 
@@ -34,7 +34,7 @@ node scripts/workspace.mjs start <主编号> <类型> <英文名> --with <编号
 2. **检查 Issue**：已关闭、带 `status:needs-decision` 或 `status:blocked` 时拒绝。
 3. **“待决定”**：“决定”字段里还有“待决定”、却没有 `status:needs-decision` 标签时拒绝。这时提醒用户，并提议当场用选项决定（推荐项排第一，写出业界常规做法），决定后按 `/issue` 的“更新”写进 Issue 再重新运行；用户坚持先开工时，加 `--allow-pending` 重新运行（#82 决定 2）。
 4. **里程碑**：Issue 的里程碑不是当前最早的未完成里程碑时拒绝，说明它属于哪个、最早的是哪个。请用户确认是否先做，确认后加 `--allow-milestone` 重新运行。没有里程碑时只提示（流程类正常；产品类 Issue 没有里程碑时提醒用户补上）。
-5. `git fetch`，从最新的 `origin/main` 新建分支 `<类型>/<编号>-<英文名>` 和目录 `<主目录>-<编号>`，建好 `.work/evidence/before/`、`.work/evidence/after/`、`.work/drafts/`。目录或分支已存在、Issue 已经并入别的工作树时拒绝，不改动任何东西；不要绕过，由用户决定继续用已有的工作树还是先清理。
+5. `git fetch`，从最新的 `origin/main` 新建分支 `<类型>/<编号>-<英文名>` 和目录 `<主目录>\.claude\worktrees\<编号>` 并上锁（#156，`docs/WORKFLOW.md` 第 2 节“工作树的位置和锁”），建好 `.work/evidence/before/`、`.work/evidence/after/`、`.work/drafts/`。目录（新旧两个位置）或分支已存在、Issue 已经并入别的工作树、主目录的 `.gitignore` 还没有忽略 `.claude/worktrees/` 时拒绝，不改动任何东西；不要绕过，由用户决定继续用已有的工作树还是先清理。
 6. **同时运行** `npm ci` 和 `uv sync`（有 `pyproject.toml` 时）。只在失败时打印失败那一个的输出，并写明在哪个目录重跑。
 7. 全部指派给自己（`gh issue edit --add-assignee @me`）。
 8. 打印每一步的耗时和合计。把耗时写进交接后的汇报：#82 要用它对比改动前（`workspace.mjs start` 83 秒）。
