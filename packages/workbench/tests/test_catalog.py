@@ -28,7 +28,7 @@ def test_the_catalog_and_the_code_agree() -> None:
     catalog = load_catalog()
     assert problems(catalog) == []
     assert {family: len(rules) for family, rules in catalog.rules.items()} == {
-        "gather": 22,
+        "gather": 23,
         "fight": 14,
         "defence": 10,
     }

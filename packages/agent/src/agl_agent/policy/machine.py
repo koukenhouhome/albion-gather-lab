@@ -114,6 +114,7 @@ class Rule(StrEnum):
     DROPPED_TO_LOGIN = "dropped_to_login"
     ENGAGED = "engaged"
     OCCLUDED = "occluded"
+    MOUNTED_BY_MISTAKE = "mounted_by_mistake"
     TRANSITION_WATCHDOG = "transition_watchdog"
     INPUT_REFUSED = "input_refused"
 
@@ -164,6 +165,12 @@ class GatherParams:
     detour_offset_px: float = 150.0
     """How far the detour point lies off the line from the character to the target (criterion
     7): at the line's middle, perpendicular to it."""
+    detour_ahead_px: float = 200.0
+    """The detour point lies at most this far along the way: the middle of a long way is so far off
+    that the walk to it runs into the same obstacle (#171)."""
+    detour_max_s: float = 6.0
+    """The walk to a detour point takes at most this long, then the target is clicked again: with
+    every try counted, that bounds the time spent on one target (#171)."""
     side_margin: float = 0.05
     """The two detour points' likenesses to the ground must differ by more than this to decide
     which side comes first; otherwise the left does (#113)."""
@@ -209,6 +216,8 @@ class GatherParams:
             self.reach_px,
             self.reach_grace_s,
             self.detour_offset_px,
+            self.detour_ahead_px,
+            self.detour_max_s,
             self.detour_settle_s,
             self.came_from_px,
             self.way_round_px,
@@ -278,6 +287,8 @@ class Sight:
     ground: Mapping[ClientPoint, float] = field(default_factory=dict[ClientPoint, float])
     """How much the places `GatherMachine.ground_query` asked for look like ground (0 to 1); a
     place that could not be judged is not in it."""
+    mounted: bool = False
+    """Whether the skill bar shows the character on a mount."""
 
 
 class Side(StrEnum):
@@ -355,6 +366,11 @@ class GatherMachine:
         """In this run, the oldest first."""
         self._stepped_aside = False
         """Whether the step aside was taken since the last node was clicked."""
+        self._click_refused = False
+        """The last click of a detour was refused: go on with the next try, not from the start."""
+        self._detoured_on_foot = False
+        """A detour was clicked on foot since the last gathering: being on a mount now means the
+        click hit one."""
 
     @property
     def mode(self) -> Mode:
@@ -376,8 +392,14 @@ class GatherMachine:
         return self._blacklist
 
     def click_failed(self) -> None:
-        """The last click was refused: forget it and look again (`max_refused_clicks` times)."""
+        """The last click was refused: look again (`max_refused_clicks` times in a row). A first
+        click is forgotten. Once a detour was tried the target stays, with the sides tried: starting
+        afresh would try the same side again and again (#171)."""
         self._refused += 1
+        target = self._target
+        if target is not None and target.detours > 0 and self._mode in (Mode.DETOUR, Mode.APPROACH):
+            self._click_refused = True
+            return
         if self._target is None:  # it was the step aside: not taken after all
             self._stepped_aside = False
         if self._mode is not Mode.FINISHED:
@@ -456,6 +478,12 @@ class GatherMachine:
         if game == OCCLUDED:
             return self._hand_back(
                 Rule.OCCLUDED, "a panel covers the game and the agent did not open it", snapshot
+            )
+        if self._detoured_on_foot and sight.mounted:
+            return self._hand_back(
+                Rule.MOUNTED_BY_MISTAKE,
+                "on a mount after a detour that began on foot: the click hit a mount",
+                snapshot,
             )
         if game == CHANNELING:
             waiting = self._waiting
@@ -594,6 +622,11 @@ class GatherMachine:
         assert target is not None
         assert leg is not None
         assert tracker is not None
+        if self._click_refused:
+            self._click_refused = False
+            return self._click_again(
+                sight, now, f"{Rule.CLICK_AFTER_DETOUR}: the last click was refused"
+            )
         self._feed(sight)
         if tracker.phase in (Phase.GATHERING, Phase.SETTLING):
             return self._start_gathering(target, now)
@@ -620,9 +653,12 @@ class GatherMachine:
         target, leg = self._target, self._leg
         assert target is not None
         assert leg is not None
+        if self._click_refused:  # that side is used up: the other one, or give up
+            self._click_refused = False
+            return self._detour_or_give_up(sight, now, "the click on the detour point was refused")
         idle_s = (now - leg.last_move_ns) / 1e9
         settled = idle_s >= (self.params.detour_settle_s if leg.moved else self.params.stuck_s)
-        if not settled:
+        if not settled and now - leg.clicked_ns < self.params.detour_max_s * 1e9:
             return Step()
         return self._click_again(
             sight,
@@ -703,6 +739,7 @@ class GatherMachine:
 
     def _start_gathering(self, target: _Target, now: int) -> Step:
         self._mode = Mode.GATHER
+        self._detoured_on_foot = False
         self._gather_ns = now
         self._round_ended_ns = None
         self._bar_gone_ns = None
@@ -735,6 +772,7 @@ class GatherMachine:
                 continue
             rule = Rule.DETOUR_LEFT if side is Side.LEFT else Rule.DETOUR_RIGHT
             self._mode = Mode.DETOUR
+            self._detoured_on_foot = not sight.mounted
             target.waypoint = self._odometer.to_world(point)
             self._leg = _Leg(clicked_ns=now, last_move_ns=now)
             return Step(
@@ -815,8 +853,9 @@ class GatherMachine:
             return None
         # Client y points down: the left of the way (facing the target) is (vy, -vx).
         nx, ny = (vy / length, -vx / length) if left else (-vy / length, vx / length)
-        x = player.x + vx / 2 + nx * self.params.detour_offset_px
-        y = player.y + vy / 2 + ny * self.params.detour_offset_px
+        ahead = min(0.5, self.params.detour_ahead_px / length)
+        x = player.x + vx * ahead + nx * self.params.detour_offset_px
+        y = player.y + vy * ahead + ny * self.params.detour_offset_px
         x1, y1, x2, y2 = CLICK_AREA
         x, y = min(max(x, x1), x2), min(max(y, y1), y2)
         return ClientPoint(x=round(x), y=round(y)) if clickable(x, y) else None
@@ -921,6 +960,7 @@ class GatherMachine:
 
     def _reset(self, mode: Mode) -> None:
         self._mode = mode
+        self._click_refused = False
         self._target = None
         self._leg = None
         self._tracker = None
