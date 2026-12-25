@@ -37,6 +37,7 @@ from agl_io.window import ALBION_EXE, Rect, probe_game
 BEIGE = (170, 205, 230)  # name plates, inventory parchment, map search box
 DEEP_RED = (20, 20, 110)  # login and character banners
 MENU_GREY = (45, 45, 45)  # Esc menu
+SHADED_ROCK = (73, 52, 59)  # purple rock in the shade, as dark and grey as the Esc menu
 RAIL = (225, 225, 225)  # top edge of the gathering bar's rail
 GROUND = (60, 110, 170)  # sandy ground in daylight
 NAME_INK = (75, 100, 125)  # the letters on a name plate
@@ -153,13 +154,53 @@ def test_the_tin_icon_without_the_bar_is_operable() -> None:
 
 @pytest.mark.parametrize(
     "panel",
-    [(1712, 18, 140, 20, BEIGE), (1540, 70, 370, 915, BEIGE), (1722, 45, 188, 137, MENU_GREY)],
-    ids=["map", "inventory", "esc-menu"],
+    [(1712, 18, 140, 20, BEIGE), (1540, 70, 370, 915, BEIGE)],
+    ids=["map", "inventory"],
 )
-def test_a_panel_or_menu_occludes(panel: tuple[int, int, int, int, tuple[int, int, int]]) -> None:
+def test_a_panel_occludes(panel: tuple[int, int, int, int, tuple[int, int, int]]) -> None:
     image = in_game()
     paint(image, *panel)
     assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
+
+
+def esc_reference(name: str) -> Pixels:
+    """One of the Esc menu's reference pictures, read as BGR."""
+    picture = cv2.imread(str(Path(screen.__file__).with_name(f"esc_menu_{name}.png")))
+    assert picture is not None
+    return np.asarray(picture, dtype=np.uint8)
+
+
+@pytest.mark.parametrize(
+    ("width", "height"), [(188, 137), (153, 112), (197, 145)], ids=["open", "growing", "overshoot"]
+)
+def test_the_esc_menu_occludes_from_the_moment_it_opens(width: int, height: int) -> None:
+    # It grows out of the gear button (#169): the box changes its size, the arrow stays.
+    image = in_game()
+    paint(image, 1910 - width, 45, width, height, MENU_GREY)
+    image[43:59, 1880:1908, :3] = esc_reference("arrow")
+    assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
+
+
+@pytest.mark.parametrize(
+    ("quit_line", "state"), [(True, OCCLUDED), (False, OPERABLE)], ids=["both-lines", "one-line"]
+)
+def test_the_esc_menu_with_its_arrow_covered_is_told_by_two_lines(
+    quit_line: bool, state: str
+) -> None:
+    image = in_game()
+    paint(image, 1722, 45, 188, 137, MENU_GREY)
+    image[106:120, 1737:1792, :3] = esc_reference("support")
+    if quit_line:
+        image[156:171, 1737:1792, :3] = esc_reference("quit")
+    assert classify(image) == (VISIBLE, IN_GAME, state)
+
+
+@pytest.mark.parametrize("colour", [SHADED_ROCK, MENU_GREY], ids=["shaded-rock", "menu-grey"])
+def test_a_dark_scene_is_not_the_esc_menu(colour: tuple[int, int, int]) -> None:
+    # A shaded rock wall in recordings/i142/s27-06 (#169).
+    image = in_game()
+    paint(image, 1500, 0, 420, 400, colour)
+    assert classify(image) == (VISIBLE, IN_GAME, OPERABLE)
 
 
 def test_the_map_hides_the_hud_but_is_still_in_game() -> None:
