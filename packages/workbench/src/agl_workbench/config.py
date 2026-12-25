@@ -77,6 +77,11 @@ class WorkbenchConfig:
         return self.data_root / "db"
 
     @property
+    def avatars_dir(self) -> Path:
+        """The avatar baselines, one picture and one record each (Issue #134)."""
+        return self.data_root / "avatars"
+
+    @property
     def hosts(self) -> tuple[str, ...]:
         """The `Host` values a local client sends; anything else is DNS rebinding."""
         return (f"{HOST}:{self.port}", f"localhost:{self.port}")

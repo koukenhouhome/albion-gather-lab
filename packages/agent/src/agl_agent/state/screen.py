@@ -9,9 +9,9 @@ from the field observations of 2026-12-19 and were tuned on the `state_obs_tune_
 (`docs/trials/2026-12-19-field-observation-1.md` and `-2.md`); the holdout set is for #46. The
 character banner's threshold and the zone map's button column (#60) were tuned on
 `state_obs_tune_v3` and `state_obs_tune_v4`, which add the #46 and #60 frames, and the cast bar's
-icon (#69) and the target plate's edge (#126) on `state_obs_tune_v5`. The button column, the cast
-bar's icon and the target plate's edge compare a fixed rectangle with a reference picture (ADR
-0012, decision 1, revised 2026-12-22).
+icon (#69), the target plate's edge (#126) and the combat glow (#134) on `state_obs_tune_v5`. The
+button column, the cast bar's icon and the target plate's edge compare a fixed rectangle with a
+reference picture (ADR 0012, decision 1, revised 2026-12-22).
 
 Confidence says how sure an element is of its own verdict: 0.5 at the threshold, rising to 1.0 at
 the value seen when the thing is clearly there (or clearly not there).
@@ -46,9 +46,15 @@ would break the bar off."""
 OCCLUDED: Final = "occluded"
 """A panel or menu covers part of the picture: a map (M or N), the inventory or the Esc menu."""
 ENGAGED: Final = "engaged"
-"""A target frame is shown next to the portrait: a creature is selected or attacking. The tree
-cannot tell the two apart in one frame (the health bar falling needs several); either way the
-decision layer must not carry on gathering (Issue #45, observation 2)."""
+"""A target frame is shown next to the portrait, or the portrait glows because the player is in a
+fight (#134). Either way the decision layer must not carry on gathering (Issue #45, observation
+2); the combat layer below says which of the two it is."""
+
+COMBAT_LAYER: Final = "combat"
+SELECTED: Final = "selected"
+"""A creature is selected and nobody has struck: a target frame without the glow (#134)."""
+FIGHTING: Final = "fighting"
+"""The portrait glows: the player is in a fight, with a target frame or without one (#134)."""
 
 CALIBRATED_SIZE: Final = (1920, 1080)
 """The client size the rectangles were measured on; other sizes are not judged."""
@@ -225,6 +231,62 @@ lease. The inventory and the Esc menu leave the name plate up, so a target is st
 Only read where the plate's lower edge is, too (tree version 9, #126): on 2026-12-24 sunlit sand
 in Prospector's Hope read 0.41-0.51 with no target (`recordings/i106/s22-01`, workbench run
 `20261224-205927-54f7` frame 285408), and the guard took the lease."""
+PORTRAIT_CENTRE: Final = (45, 44)
+"""The middle of the player's portrait, in client pixels."""
+_GLOW_RECT: Final = ClientRect(10, 9, 71, 71)
+_GLOW_RADII: Final = (25, 31)
+"""The ring between the picture and the portrait's metal rim, where the glow is brightest."""
+_RIM_RADII: Final = (32, 35)
+"""The metal rim, which no glow or hit colours."""
+_RIM_ORANGE: Final = 0.2
+"""With this much orange on the rim there is no portrait: the scene shows through."""
+
+
+def _ring(rect: ClientRect, centre: tuple[int, int], radii: tuple[int, int]) -> Mask:
+    """The rectangle's pixels at a distance from `centre` in [radii[0], radii[1])."""
+    y, x = np.ogrid[rect.y : rect.y + rect.height, rect.x : rect.x + rect.width]
+    distance = np.hypot(x - centre[0], y - centre[1])
+    return np.asarray((distance >= radii[0]) & (distance < radii[1]), dtype=np.bool_)
+
+
+_GLOW_RING: Final = _ring(_GLOW_RECT, PORTRAIT_CENTRE, _GLOW_RADII)
+_RIM: Final = _ring(_GLOW_RECT, PORTRAIT_CENTRE, _RIM_RADII)
+_GLOW_ORANGE: Final = Hsv(hue=(5, 22), saturation=(131, 255), value=(171, 255))
+
+
+def _glow_share(parts: tuple[Pixels, ...]) -> float:
+    """The orange share of the ring round the player's portrait; 0 when its metal rim is orange too,
+    because then the portrait is not drawn yet and the ring shows sand."""
+    (part,) = parts
+    orange = _mask(part, _GLOW_ORANGE)
+    if float(orange[_RIM].mean()) >= _RIM_ORANGE:
+        return 0.0
+    return float(orange[_GLOW_RING].mean())
+
+
+COMBAT_GLOW: Final = Feature(
+    "combat_glow",
+    (_GLOW_RECT,),
+    _glow_share,
+    0.3,
+    0.0,
+    0.45,
+    gate=Gate(NAME_PLATE, holds=True),
+)
+"""The orange glow round the player's portrait while the player is in a fight (#134).
+
+It pulses about every 2.2 s, spreading inwards as it brightens, and never reads below 0.45 while it
+is up: on `state_obs_tune_v5` the 38 frames of a fight read 0.45-0.61 and every other frame with
+the name plate up 0.00, and so did every fourth frame of all recordings so far (4907 with the name
+plate up, 214 of them in a fight): nothing in between. A hit, which turns the whole portrait red,
+leaves it at 0.45 or more (`recordings/i106/s24-22` frames 136-195). Seen with one avatar and one
+rim only: orange at the edge of the picture could read as a glow, a golden rim could hide one
+(#142).
+
+Only read while the player's name plate is up: without the HUD the rectangle shows the scene, and
+sand is orange too. After a loading screen the name plate and the bars come a moment before the
+portrait (`recordings/i60/s14-04` frames 433 and 493), and sand read 0.85 and 0.48 there. The rim
+tells: it reads 0.00 on all 2911 other frames looked at, 0.74 and 0.47 on those two."""
 GATHER_RAIL: Final = Feature(
     "gather_bar_rail",
     (ClientRect(885, 829, 190, 4),),
@@ -387,6 +449,20 @@ def _thresholds(features: tuple[Feature, ...]) -> str:
 
 
 OVERLAYS: Final = (MAP_SEARCH, REGION_MAP, INVENTORY, ESC_MENU)
+ENGAGEMENT: Final = (TARGET_PLATE, COMBAT_GLOW)
+"""Either one means `engaged`: on 2026-12-20 a target frame was missing for a moment in the middle
+of a fight (`recordings/i60/s11-01` frame 2510), and the guard saw nothing (#134)."""
+
+
+def combat_layer() -> Layer[Scene]:
+    """Whether it has come to a fight; reached from the game layer's `engaged`."""
+    return Layer[Scene](
+        name=COMBAT_LAYER,
+        states=(
+            State(name=SELECTED, elements=(none_present("no_combat_glow", (COMBAT_GLOW,)),)),
+            State(name=FIGHTING, elements=(present(COMBAT_GLOW),)),
+        ),
+    )
 
 
 def game_layer() -> Layer[Scene]:
@@ -400,17 +476,18 @@ def game_layer() -> Layer[Scene]:
                     present(NAME_PLATE),
                     none_present("no_overlay", OVERLAYS),
                     none_present("no_gather_bar", (GATHER_RAIL,)),
-                    none_present("no_target_frame", (TARGET_PLATE,)),
+                    none_present("not_engaged", ENGAGEMENT),
                 ),
             ),
-            # A target frame wins over the bar and the panels: being attacked while gathering
-            # or with a panel open must read as `engaged`, not as two states (unknown).
+            # A target frame or the combat glow wins over the bar and the panels: being attacked
+            # while gathering or with a panel open must read as `engaged`, not as two states
+            # (unknown).
             State(
                 name=GATHERING,
                 elements=(
                     present(GATHER_RAIL),
                     present(GATHER_ICON),
-                    none_present("no_target_frame", (TARGET_PLATE,)),
+                    none_present("not_engaged", ENGAGEMENT),
                 ),
             ),
             State(
@@ -418,17 +495,21 @@ def game_layer() -> Layer[Scene]:
                 elements=(
                     present(GATHER_RAIL),
                     none_present("no_gather_icon", (GATHER_ICON,)),
-                    none_present("no_target_frame", (TARGET_PLATE,)),
+                    none_present("not_engaged", ENGAGEMENT),
                 ),
             ),
             State(
                 name=OCCLUDED,
                 elements=(
                     any_present("overlay", OVERLAYS),
-                    none_present("no_target_frame", (TARGET_PLATE,)),
+                    none_present("not_engaged", ENGAGEMENT),
                 ),
             ),
-            State(name=ENGAGED, elements=(present(TARGET_PLATE),)),
+            State(
+                name=ENGAGED,
+                elements=(any_present("target_frame_or_glow", ENGAGEMENT),),
+                below=combat_layer(),
+            ),
         ),
     )
 

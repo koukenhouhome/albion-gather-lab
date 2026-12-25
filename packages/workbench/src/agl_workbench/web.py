@@ -304,7 +304,7 @@ class Row:
 
 
 _REASONS: Final = {
-    "engaged": "目标名牌出现（被攻击或选中了目标）",
+    "engaged": "正在战斗，或者选中了目标（出现目标名牌或头像光圈）",
     "guard_blind": "守卫看不到画面",
     "guard_error": "守卫出错",
     "human_input": "你动了键盘或鼠标",

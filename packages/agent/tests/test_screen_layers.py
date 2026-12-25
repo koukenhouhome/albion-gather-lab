@@ -15,6 +15,7 @@ from agl_agent.state import (
     CHANNELING,
     CHARACTER_SELECT,
     ENGAGED,
+    FIGHTING,
     GAME_TREE,
     GATHERING,
     IN_GAME,
@@ -22,6 +23,7 @@ from agl_agent.state import (
     LOGIN,
     OCCLUDED,
     OPERABLE,
+    SELECTED,
     VISIBLE,
     Scene,
     screen,
@@ -217,14 +219,14 @@ def test_a_zoomed_zone_map_over_the_target_plate_is_not_engaged() -> None:
 def test_a_target_frame_means_engaged(name_width: int) -> None:
     image = in_game()
     target_plate(image, name_width=name_width)
-    assert classify(image) == (VISIBLE, IN_GAME, ENGAGED)
+    assert classify(image) == (VISIBLE, IN_GAME, ENGAGED, SELECTED)
 
 
 def test_an_empty_health_bar_is_still_a_target_frame() -> None:
     image = in_game()
     target_plate(image)
     paint(image, 335, 46, 122, 11, (150, 150, 150))
-    assert classify(image) == (VISIBLE, IN_GAME, ENGAGED)
+    assert classify(image) == (VISIBLE, IN_GAME, ENGAGED, SELECTED)
 
 
 def test_ground_of_the_plates_colour_is_not_a_target_frame() -> None:
@@ -253,7 +255,66 @@ def test_a_target_frame_wins(extra: tuple[int, int, int, int, tuple[int, int, in
     image = in_game()
     paint(image, *extra)
     target_plate(image)
-    assert classify(image) == (VISIBLE, IN_GAME, ENGAGED)
+    assert classify(image) == (VISIBLE, IN_GAME, ENGAGED, SELECTED)
+
+
+# --- the combat glow (#134) --------------------------------------------------------------------
+
+RIM = (120, 115, 110)  # the metal rim of the portrait
+AVATAR = (140, 120, 110)
+GLOW = (40, 120, 240)  # the orange glow at its rim
+
+
+def portrait(image: Pixels, *, glow: bool) -> None:
+    """The player's portrait: the picture, the ring where the glow is, and the metal rim."""
+    y, x = np.ogrid[: image.shape[0], : image.shape[1]]
+    distance = np.hypot(x - 45, y - 44)
+    image[distance < 36, :3] = RIM
+    image[distance < 31, :3] = GLOW if glow else AVATAR
+    image[distance < 25, :3] = AVATAR
+
+
+def test_a_target_frame_without_the_glow_is_only_selected() -> None:
+    image = in_game()
+    portrait(image, glow=False)
+    target_plate(image)
+    assert classify(image) == (VISIBLE, IN_GAME, ENGAGED, SELECTED)
+
+
+def test_the_glow_with_a_target_frame_is_a_fight() -> None:
+    image = in_game()
+    portrait(image, glow=True)
+    target_plate(image)
+    assert classify(image) == (VISIBLE, IN_GAME, ENGAGED, FIGHTING)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [(0, 0, 0, 0, RAIL), (880, 829, 200, 3, RAIL), (1540, 70, 370, 915, BEIGE)],
+    ids=["nothing-else", "while-casting", "with-a-panel-open"],
+)
+def test_the_glow_without_a_target_frame_is_a_fight(
+    extra: tuple[int, int, int, int, tuple[int, int, int]],
+) -> None:
+    # recordings/i60/s11-01 frame 2510: a spell's cast bar, the glow, and no target frame.
+    image = in_game()
+    portrait(image, glow=True)
+    paint(image, *extra)
+    assert classify(image) == (VISIBLE, IN_GAME, ENGAGED, FIGHTING)
+
+
+def test_sand_where_the_portrait_is_not_drawn_yet_is_no_glow() -> None:
+    # Just after a loading screen the name plate is up before the portrait
+    # (recordings/i60/s14-04 frames 433 and 493): the ring shows sand as orange as the glow.
+    image = blank(GLOW)
+    hud(image)
+    assert classify(image) == (VISIBLE, IN_GAME, OPERABLE)
+
+
+def test_the_glow_does_not_count_without_the_name_plate() -> None:
+    image = zone_map()
+    portrait(image, glow=True)
+    assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
 
 
 def test_a_full_bag_is_still_occluded() -> None:

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from agl_agent.state import CALIBRATED_SIZE, GAME_TREE, Element, Feature, Layer, Scene
-from agl_agent.state.screen import NAME_PLATE, REGION_MAP, TARGET_PLATE
+from agl_agent.state.screen import COMBAT_GLOW, NAME_PLATE, REGION_MAP, TARGET_PLATE
 from agl_io.capture import Pixels
 from agl_io.testing import GEOMETRY, make_frame
 
@@ -29,7 +29,7 @@ def noise(seed: int) -> Pixels:
 
 
 def test_every_element_that_looks_at_the_picture_names_its_features() -> None:
-    assert len(FEATURES) == 12
+    assert len(FEATURES) == 13
     for state, element in elements():
         assert bool(element.features) == element.uses_frame, (state, element.name)
 
@@ -63,5 +63,5 @@ def test_only_the_regions_are_read(feature: Feature, plate: bool) -> None:
 
 
 def test_a_gated_feature_lists_the_gate_region_too() -> None:
-    for feature in (REGION_MAP, TARGET_PLATE):
+    for feature in (REGION_MAP, TARGET_PLATE, COMBAT_GLOW):
         assert feature.regions == (*feature.rects, *NAME_PLATE.regions)

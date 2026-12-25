@@ -340,10 +340,10 @@ def test_the_boxes_are_the_trees_own_regions(rig: WorkbenchRig, client: TestClie
     boxes = {box.feature: box for box in view.boxes}
     assert boxes["hud_name_plate"].rects == NAME_PLATE.rects
     assert boxes["hud_name_plate"].seen
-    # `no_target_frame` passes here, but the plate itself is not there: grey.
+    # `not_engaged` passes here, but the plate itself is not there: grey.
     assert boxes["target_name_plate"].rects == TARGET_PLATE.rects
     assert not boxes["target_name_plate"].seen
-    assert len(boxes) == 12
+    assert len(boxes) == 13
     areas = [sum(r.width * r.height for r in box.rects) for box in view.boxes]
     assert areas == sorted(areas, reverse=True)
     html = client.get("/live/state").text
@@ -366,7 +366,7 @@ def test_a_row_names_the_regions_it_reads_gates_included(rig: WorkbenchRig) -> N
     engaged = next(
         s for s in LiveMonitor(rig.workbench).view().layers[2].states if s.name == "engaged"
     )
-    assert engaged.elements[0].regions == ("target_name_plate", "hud_name_plate")
+    assert engaged.elements[0].regions == ("target_name_plate", "hud_name_plate", "combat_glow")
 
 
 def test_only_the_state_gone_into_is_unfolded(rig: WorkbenchRig, client: TestClient) -> None:

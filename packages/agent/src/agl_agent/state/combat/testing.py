@@ -1,0 +1,85 @@
+"""Drawing the player's and the target's frames for tests: no recording needed.
+
+The drawn frame is read by the same code as a real one, so tests of whatever uses the combat look
+can show it a fight, a hit or another avatar. The numbers come from the reference lines, so only
+their texts can be drawn (`agl_agent.state.combat.figures`).
+"""
+
+from pathlib import Path
+from typing import Final
+
+import cv2
+import numpy as np
+
+from agl_agent.state.combat.figures import LINE_SIZE, reference_lines
+from agl_agent.state.screen import CALIBRATED_SIZE, PORTRAIT_CENTRE
+from agl_io.capture import Pixels
+
+BEIGE: Final = (170, 205, 230)
+GROUND: Final = (60, 110, 170)
+SAND: Final = (40, 120, 240)
+"""Ground as orange as the combat glow."""
+AVATAR: Final = (110, 100, 130)
+HIT: Final = (10, 10, 150)
+_GLOW: Final = (40, 120, 240)
+_RIM: Final = (120, 115, 110)
+_EDGE: Final = (45, 45, 45)
+
+_LINES: Final = dict(reference_lines())
+
+
+def draw_hud(
+    *,
+    hp: str = "2307/2307",
+    mp: str = "352/352",
+    glow: bool = False,
+    red: bool = False,
+    avatar: tuple[int, int, int] = AVATAR,
+    portrait: bool = True,
+    target_hp: str | None = None,
+    target_mp: str = "71/71",
+    level: int | None = 3,
+    ground: tuple[int, int, int] = GROUND,
+) -> Pixels:
+    """A BGRA client area with the player's frame, and the target's when `target_hp` is given. `red`
+    is a hit on the player; `level=None` draws a numeral nobody knows; `portrait=False` leaves the
+    portrait out, as in the moment after a loading screen."""
+    width, height = CALIBRATED_SIZE
+    image = np.zeros((height, width, 4), dtype=np.uint8)
+    image[..., :3] = ground
+    image[..., 3] = 255
+    image[20:40, 90:190, :3] = BEIGE
+    if portrait:
+        y, x = np.ogrid[:height, :width]
+        distance = np.hypot(x - PORTRAIT_CENTRE[0], y - PORTRAIT_CENTRE[1])
+        image[distance < 36, :3] = _RIM
+        image[distance < 31, :3] = _GLOW if glow else avatar
+        image[distance < 25, :3] = HIT if red else avatar
+    _bar(image, 88, 45, hp, energy=False)
+    _bar(image, 88, 59, mp, energy=True)
+    if target_hp is not None:
+        image[18:44, 335:457, :3] = BEIGE
+        image[44, 335:457, :3] = _EDGE
+        _bar(image, 342, 45, target_hp, energy=False)
+        _bar(image, 342, 59, target_mp, energy=True)
+        image[60:81, 318:339, :3] = 0
+        if level is not None:
+            badge = cv2.imread(str(Path(__file__).with_name(f"level_{level}.png")))
+            if badge is None:
+                raise ValueError(f"there is no picture of level {level}")
+            image[64:77, 322:336, :3] = badge
+        else:
+            image[64:77, 326:328, :3] = 230
+            image[70:72, 322:336, :3] = 230
+    return image
+
+
+def _bar(image: Pixels, x: int, y: int, text: str, *, energy: bool) -> None:
+    line = _LINES[text]
+    width, height = LINE_SIZE
+    current, maximum = (int(number) for number in text.split("/"))
+    end = x - 2 + round(112.5 * current / maximum)
+    colour = (140, 110, 40) if energy else (40, 40, 220)
+    image[y : y + height, x - 2 : end, :3] = colour
+    part = image[y : y + height, x : x + width, :3]
+    part[:] = np.maximum(part, np.where(line > 90, line, 0)[..., None])

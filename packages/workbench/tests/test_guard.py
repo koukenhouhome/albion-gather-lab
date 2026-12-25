@@ -1,4 +1,5 @@
-"""The guard takes Claude's lease back when the game shows a target plate (Issue #56)."""
+"""The guard takes Claude's lease back when the game shows a target plate (Issue #56) or the glow of
+a fight round the player's portrait (Issue #134)."""
 
 import datetime
 from pathlib import Path
@@ -6,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from agl_agent.state.combat.testing import SAND, draw_hud
 from agl_contracts import (
     ActionSequence,
     AuditKind,
@@ -117,6 +119,82 @@ def test_a_target_plate_mid_sequence_aborts_it_and_releases_the_held_key(
     assert rig.input.sent_ns[-1] == revoked_at[0]
     assert rig.input.events[-1] == RawKey(W, False, False)
     assert rig.controller.status().held_keys == 0
+
+
+# --- a fight without a target plate (Issue #134, criterion 6) ----------------------------------
+
+
+def test_the_glow_without_a_target_plate_revokes_the_lease(rig: WorkbenchRig, held: str) -> None:
+    rig.push(pixels=draw_hud(glow=True))
+    frame = rig.eyes.latest()
+    assert frame is not None
+
+    assert rig.workbench.guard_once() is Reason.ENGAGED
+
+    assert rig.controller.status().lease_holder is None
+    revoked = lease_records(rig)[-1]
+    assert (revoked.outcome, revoked.reason) == (AuditOutcome.REVOKED, "engaged")
+    assert f"fight in frame {frame.meta.frame_id} (run {RUN_ID})" in revoked.detail
+    rig.workbench.wait_for_evidence()
+    assert frame_path(rig.config.frames_dir, RUN_ID, frame.meta.frame_id).is_file()
+
+
+def test_the_glow_mid_sequence_aborts_it_and_releases_the_held_key(
+    rig: WorkbenchRig, held: str
+) -> None:
+    sequence = ActionSequence(
+        steps=(
+            TimedStep(at_ms=0, action=KeyDown(scan_code=W)),
+            TimedStep(at_ms=2_000, action=KeyUp(scan_code=W)),
+        )
+    )
+
+    def attacked() -> None:
+        rig.push(pixels=draw_hud(glow=True))
+        rig.workbench.guard_once()
+
+    rig.clock.call_at(0.5, attacked)
+    result = rig.workbench.act(sequence, held, "walk", "walk to the node", 0)
+
+    assert (result.outcome.value, result.reason) == ("aborted", "engaged")
+    assert rig.input.events[-1] == RawKey(W, False, False)
+    assert rig.controller.status().held_keys == 0
+
+
+def test_a_new_lease_is_refused_while_the_glow_is_up(rig: WorkbenchRig, held: str) -> None:
+    rig.push(pixels=draw_hud(glow=True))
+    rig.workbench.guard_once()
+
+    with pytest.raises(LeaseDeniedError) as denied:
+        rig.workbench.acquire_input()
+
+    assert denied.value.reason is Reason.ENGAGED
+    assert rig.controller.status().lease_holder is None
+
+
+@pytest.mark.parametrize(
+    "image",
+    [draw_hud(), draw_hud(red=True), draw_hud(portrait=False, ground=SAND)],
+    ids=["quiet", "red-portrait-alone", "sand-before-the-portrait-is-drawn"],
+)
+def test_no_glow_leaves_the_lease_alone(rig: WorkbenchRig, held: str, image: Pixels) -> None:
+    rig.push(pixels=image)
+    assert rig.workbench.guard_once() is None
+    assert rig.controller.status().lease_holder is not None
+
+
+def test_the_guard_does_not_need_the_fast_look(
+    rig: WorkbenchRig, held: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It judges its own frame: a fast look that fails or never ran takes nothing from it."""
+
+    def broken() -> object:
+        raise RuntimeError("the fast look is broken")
+
+    for name in ("look_once", "reading", "view"):
+        monkeypatch.setattr(rig.workbench.combat, name, broken)
+    rig.push(pixels=draw_hud(glow=True))
+    assert rig.workbench.guard_once() is Reason.ENGAGED
 
 
 def test_without_a_lease_the_guard_does_nothing(rig: WorkbenchRig) -> None:

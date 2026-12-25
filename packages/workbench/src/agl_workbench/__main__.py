@@ -59,6 +59,7 @@ def open_workbench(config: WorkbenchConfig) -> Workbench:
         DecisionLog(config.decisions_dir),
         frames_dir=config.frames_dir,
         recordings_dir=config.recordings_dir,
+        avatars_dir=config.avatars_dir,
         commit=commit,
         detector=detector,
         no_detector=no_detector,

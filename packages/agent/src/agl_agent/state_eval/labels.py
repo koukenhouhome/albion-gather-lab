@@ -7,6 +7,8 @@ A dataset directory holds `index.csv` (written at capture: file, session, time, 
 
 - `expected`: the states from the client layer down, joined by `/`, e.g. `in_game/operable`;
   `none` for a screen the tree has no state for (it should be judged unknown at the client layer).
+  Labels reviewed before tree version 10 (#134) say `in_game/engaged` and stop there: they count
+  for `engaged`, not for `selected` or `fighting` below it.
 - `counted`: `yes` or `no`; a frame not counted needs a `note` saying why.
 - `visit`: one stay on one screen within a session; frames of a visit are close to copies of
   each other, so a visit gives at most `MAX_PER_VISIT` counted frames, `MIN_GAP` apart.
@@ -24,7 +26,7 @@ from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from typing import Final
 
-from agl_agent.state import Layer, Scene
+from agl_agent.state import ENGAGED, IN_GAME, Layer, Scene
 
 INDEX_FILE: Final = "index.csv"
 LABELS_FILE: Final = "labels.csv"
@@ -55,6 +57,10 @@ class LabeledFrame:
     @property
     def visit_key(self) -> tuple[str, str]:
         return (self.session, self.visit)
+
+
+OLDER_LABELS: Final = frozenset({(IN_GAME, ENGAGED)})
+"""Labels that were leaves of the tree when they were reviewed and have a layer below them now."""
 
 
 def leaf_paths(layer: Layer[Scene]) -> frozenset[tuple[str, ...]]:
@@ -144,7 +150,7 @@ def load_labels(
             problems.append(f"{where}: {file} is not in {INDEX_FILE}")
             continue
         expected = () if row["expected"] == NO_STATE else tuple(row["expected"].split("/"))
-        if expected and expected not in allowed:
+        if expected and expected not in allowed | OLDER_LABELS:
             problems.append(f"{where}: {row['expected']!r} is not a path of the tree")
         if row["counted"] not in ("yes", "no"):
             problems.append(f"{where}: counted must be yes or no, not {row['counted']!r}")
