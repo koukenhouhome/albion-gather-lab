@@ -876,3 +876,45 @@ def test_the_real_threads_let_a_defended_lease_through(tmp_path: Path) -> None:
         assert rig.workbench.guard_has_seen(port.lease)
     finally:
         rig.workbench.close()
+
+
+@pytest.mark.usefixtures("released")
+@pytest.mark.parametrize("release_fails", [True, False])
+def test_a_press_that_breaks_off_ends_the_run_whatever_the_reason(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch, release_fails: bool
+) -> None:
+    """The game loses the foreground while the key is down. If the release fails too, the next try
+    works while the audit record is written, so no key is stuck when the agent looks."""
+    port, lease = agent_lease(ready, defended=True)
+    io = WorkbenchIO(ready.workbench, port, self_defence=True)
+    ready.push(pixels=fighting())
+    ready.workbench.guard_round()
+    look = io.look()
+    in_front = ready.windows.foreground
+
+    def covered() -> None:
+        ready.windows.foreground = None
+        ready.input.fail = release_fails
+
+    ready.clock.call_at(0.02, covered)
+    append = ready.audit.append
+
+    def slow(record: InputAudit) -> None:
+        append(record)
+        if record.kind is AuditKind.ACTION:
+            ready.input.fail = False
+            ready.windows.foreground = in_front
+            ready.clock.advance(0.3)
+            ready.controller.poll()
+
+    monkeypatch.setattr(ready.audit, "append", slow)
+    with pytest.raises(AgentLostInput) as lost:
+        io.press(look, FightKey.SKILL_Q, "strike", "attack_q: test", "it hurts", yes)
+
+    if not release_fails:  # nothing was stuck, so that is not what is said
+        assert lost.value.reason == Reason.GAME_NOT_FOREGROUND.value
+    assert not ready.controller.holds_lease(lease)
+    assert ready.controller.status().pending_release is None
+    assert downs(ready) == 1
+    assert isinstance(ready.input.events[-1], RawKey)
+    assert not ready.input.events[-1].down

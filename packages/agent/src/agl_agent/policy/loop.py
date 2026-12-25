@@ -128,6 +128,8 @@ class View:
         self._pan = PanEstimator()
         self._last: FrameRef | None = None
         self._nodes: NodeObservations | None = None
+        self._detected: FrameRef | None = None
+        """The frame the detector last ran on."""
 
     def move(self, look: Look) -> tuple[bool, Shift | None]:
         """Whether the look's frame is a new one, and the picture's shift since the last (None if
@@ -142,11 +144,13 @@ class View:
         return True, None
 
     def nodes(self, io: AgentIO, look: Look) -> NodeObservations | None:
-        """The nodes in the look's frame; the detector runs once per frame."""
+        """The nodes in the look's frame; the detector runs once per frame. When the picture was
+        gone in between, the same old frame gives None: nothing is clicked before a new one."""
         frame = look.frame
         if frame is None:
             self._nodes = None
-        elif self._nodes is None or self._nodes.frame != frame.meta.ref:
+        elif self._detected != frame.meta.ref:
+            self._detected = frame.meta.ref
             self._nodes = observe_frame(self._detector, frame, io.clock)
         return self._nodes
 

@@ -53,7 +53,7 @@ from agl_contracts import (
     SessionClock,
 )
 from agl_io.capture import Frame
-from agl_io.input import ExecutionResult, Reason
+from agl_io.input import ExecutionResult
 from agl_workbench.agent_host import AgentLostInput, AgentPort, AgentStopping
 from agl_workbench.keys import key_named
 from agl_workbench.self_defence import KEY_FRAME_AGE_S, SelfDefenceRefusedError, locked
@@ -259,18 +259,18 @@ class WorkbenchIO(DefenceIO):
             max_frame_age_s=KEY_FRAME_AGE_S,
             last_look=lambda: self._guard_at_work() or still(self.look()),
         )
-        # The down went out and the up did not. The input layer may have managed it since: writing
-        # the audit record can take longer than its next try.
-        stuck = result.reason is Reason.SEND_FAILED and result.steps_done > 0
-        self._nothing_stuck(result.detail if stuck else None)
+        # Pressed, but not brought to its end, for whatever reason: hand back. Looking for a stuck
+        # key is not enough. The input layer may have released it since, because writing the audit
+        # record can take longer than its next try.
+        self._nothing_stuck(result if result.steps_done > 0 and not result.ok else None)
         return result.ok
 
-    def _nothing_stuck(self, failed: str | None = None) -> None:
-        """Raises `AgentLostInput` when a key is stuck, or was (`failed` says how), or the lease is
-        gone for another reason."""
+    def _nothing_stuck(self, broken: ExecutionResult | None = None) -> None:
+        """Raises `AgentLostInput` when a key is stuck, when a press broke off (`broken`), or when
+        the lease is gone for another reason."""
         lease = self._port.lease
         if lease is not None:
-            self._workbench.require_released(lease, failed)
+            self._workbench.require_released(lease, broken)
         self._port.wait(0)
 
     def _guard_at_work(self) -> str | None:
