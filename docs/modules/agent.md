@@ -76,7 +76,7 @@
 
 `agl_agent.combat_eval` 用标注过的录像检验 `agl_agent.state.combat`：状态、每次挨打、血量和能量数字。命令 `uv run python -m agl_agent.combat_eval`，子命令按使用顺序是 `build`（切片段）、`sheets`（画标注用的拼图）、`pick`（选出要读数字的帧）、`check`（检查标注、列出还缺什么）、`rehearse`（在普通录像上试跑）、`run`（评测独立测试集，只一次）。前四个不运行被检验的代码。
 
-- 标注格式、计分规则、“只评测一次”怎么保证，见 `docs/datasets/combat_holdout.md`。独立测试集 `combat_holdout_v1` 还没有录，进游戏的步骤见 `docs/trials/v03-in-game-checklist.md`。
+- 标注格式、计分规则、“只评测一次”怎么保证，见 `docs/datasets/combat_holdout.md`。独立测试集 `combat_holdout_v1`（白天）2026-12-26 评测一次：状态 238/238，挨打 126/126，数字 739/740；夜晚还没有证据（#172）。
 - 代码：`labels`（格式、选帧、够不够）、`sheets`（切片段和拼图）、`replay`（把片段喂给 `CombatWatcher`）、`score`（对比和报告）、`ledger`（评测记录）。测试 `test_combat_eval.py` 用画出来的画面，CI 能跑。
 
 ## V2 锡矿检测模型
