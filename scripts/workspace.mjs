@@ -354,15 +354,16 @@ export function start({ cwd, issue, type, slug, others = [] }) {
     ms: timed(() => mustGit(primary, ['fetch', '--quiet', '--prune', 'origin'])),
   });
   const branches = localAndRemoteBranches(primary);
+  // Links first: where a link is no directory to Git, the ignore rule does not match it either.
+  if (leadsElsewhere(primary, join(primary, WORKTREES_DIR))) {
+    throw new WorkspaceError(
+      `${join(primary, WORKTREES_DIR)} 是链接，会通到别的目录，没有改动任何东西`,
+    );
+  }
   // Otherwise the primary checkout would show the worktree as an untracked change.
   if (!git(primary, ['check-ignore', '--quiet', `${WORKTREES_DIR}/${issue}`]).ok) {
     throw new WorkspaceError(
       `主目录的 .gitignore 还没有忽略 ${WORKTREES_DIR}/，没有改动任何东西。请先在主目录运行 git pull --ff-only`,
-    );
-  }
-  if (leadsElsewhere(primary, join(primary, WORKTREES_DIR))) {
-    throw new WorkspaceError(
-      `${join(primary, WORKTREES_DIR)} 是链接，会通到别的目录，没有改动任何东西`,
     );
   }
   for (const each of issues) {
