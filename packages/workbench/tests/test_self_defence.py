@@ -33,7 +33,7 @@ from agl_contracts import (
 from agl_io.capture import Frame, Pixels
 from agl_io.input import AuditLog, Lease, LeaseDeniedError, RawInput, RawKey, Reason
 from agl_io.testing import GEOMETRY, make_frame
-from agl_workbench import self_defence
+from agl_workbench import agent_task, self_defence
 from agl_workbench.agent_host import AgentLostInput, AgentOutcome, AgentPort
 from agl_workbench.agent_task import KEY_MS, RuleAgentTask, WorkbenchIO
 from agl_workbench.decisions import DecisionLog
@@ -101,7 +101,7 @@ def show(rig: WorkbenchRig, pixels: Pixels, seconds: float) -> Reason | None:
         lease = rig.workbench.agent.lease()
         if lease is not None and rig.controller.holds_lease(lease):
             rig.controller.renew_lease(lease)  # as the running agent does
-        if (reason := rig.workbench.guard_once()) is not None:
+        if (reason := rig.workbench.guard_round()) is not None:
             return reason
     return None
 
@@ -349,7 +349,7 @@ def test_a_blind_or_failing_guard_takes_the_lease_from_a_defender_too(
 ) -> None:
     port, _ = agent_lease(ready, defended=True)
     ready.clock.advance(1.5)
-    assert ready.workbench.guard_once() is Reason.GUARD_BLIND
+    assert ready.workbench.guard_round() is Reason.GUARD_BLIND
     port.give_back()
 
     ready.push(pixels=draw_hud())
@@ -388,7 +388,7 @@ def play_until(rig: WorkbenchRig, picture: Pixels, condition: Callable[[], bool]
         assert time.monotonic() < deadline, [r.reason for r in decided(rig)]
         rig.clock.advance(0.05)
         rig.push(pixels=picture)
-        rig.workbench.guard_once()  # as its thread does
+        rig.workbench.guard_round()  # as its thread does
         time.sleep(0.02)
 
 
@@ -522,7 +522,7 @@ def first_key_on_a_slow_disk(
         assert time.monotonic() < deadline, [r.reason for r in decided(rig)]
         rig.clock.advance(0.05 if showing is not then or seconds < 1 else STEP_S)
         rig.push(pixels=showing)
-        rig.workbench.guard_once()
+        rig.workbench.guard_round()
         time.sleep(0.01)
     rig.workbench.agent.close()
     return _keys(rig)[0]
@@ -553,7 +553,7 @@ def test_no_key_without_a_guard_at_work(ready: WorkbenchRig) -> None:
     port, _ = agent_lease(ready, defended=True)
     io = WorkbenchIO(ready.workbench, port, self_defence=True)
     ready.push(pixels=fighting())
-    ready.workbench.guard_once()
+    ready.workbench.guard_round()
     assert io.press(io.look(), FightKey.SPACE, "strike", "attack_basic: test", "it hurts", yes)
     sent = len(ready.input.events)
     ready.clock.advance(GUARD_FRESH_S + 0.1)  # the guard's thread hangs; frames keep coming
@@ -589,7 +589,7 @@ def test_the_guard_survives_a_failing_question_about_claudes_old_lease(
 
     ready.push(pixels=draw_hud())
     monkeypatch.setattr(ready.controller, "holds_lease", broken)
-    assert ready.workbench.guard_once() is None  # it does not raise
+    assert ready.workbench.guard_round() is None  # it does not raise
     agent_lease(ready, defended=False)
     assert show(ready, fighting(), STEP_S) is Reason.ENGAGED  # and still looks after the agent
     assert asked
@@ -606,7 +606,7 @@ def test_the_guards_thread_outlives_whatever_it_raises(
         calls.append(1)
         raise RuntimeError("broken")
 
-    monkeypatch.setattr(rig.workbench, "guard_once", broken)
+    monkeypatch.setattr(rig.workbench, "guard_round", broken)
     rig.workbench.start()
     try:
         deadline = time.monotonic() + WAIT_S
@@ -621,7 +621,7 @@ def test_the_status_and_the_pages_say_whether_the_guard_is_at_work(
     client: TestClient, ready: WorkbenchRig
 ) -> None:
     ready.workbench.acquire_input()
-    ready.workbench.guard_once()
+    ready.workbench.guard_round()
     assert ready.workbench.input_status().guard_looked_ago_s == 0
     assert "正在工作" in client.get("/status").text
     assert "没有在工作" not in client.get("/status").text
@@ -711,7 +711,7 @@ def test_the_pages_say_which_attack_key_is_stuck_and_that_the_guard_works(
     assert pending is not None
     (name,) = pending.keys
     assert name in ("q", "space")
-    ready.workbench.guard_once()
+    ready.workbench.guard_round()
     overview = client.get("/status").text
     assert f"{name.upper()} 还按着，松不开" in overview
     assert "有键松不开" in overview  # why the lease ended
@@ -726,7 +726,7 @@ def test_no_attack_goes_out_while_another_key_is_stuck(
     port, _ = agent_lease(ready, defended=True)
     io = WorkbenchIO(ready.workbench, port, self_defence=True)
     ready.push(pixels=fighting())
-    ready.workbench.guard_once()
+    ready.workbench.guard_round()
     look = io.look()
     stuck_after(ready, monkeypatch, 1)
     with pytest.raises(AgentLostInput) as first:
@@ -744,7 +744,7 @@ def test_a_no_of_the_last_look_leaves_no_key_behind(ready: WorkbenchRig) -> None
     port, lease = agent_lease(ready, defended=True)
     io = WorkbenchIO(ready.workbench, port, self_defence=True)
     ready.push(pixels=fighting())
-    ready.workbench.guard_once()
+    ready.workbench.guard_round()
     sent = io.press(
         io.look(), FightKey.SKILL_Q, "strike", "attack_q: test", "it hurts", lambda _: "it is over"
     )
@@ -763,7 +763,7 @@ def test_a_key_released_only_at_the_second_try_ends_the_run_too(
     port, _ = agent_lease(ready, defended=True)
     io = WorkbenchIO(ready.workbench, port, self_defence=True)
     ready.push(pixels=fighting())
-    ready.workbench.guard_once()
+    ready.workbench.guard_round()
     look = io.look()
     stuck_after(ready, monkeypatch, 1)
     append = ready.audit.append
@@ -783,3 +783,96 @@ def test_a_key_released_only_at_the_second_try_ends_the_run_too(
     assert lost.value.reason == Reason.RELEASE_PENDING.value
     assert ready.controller.status().pending_release is None
     assert downs(ready) == 1
+
+
+# --- the second look at the fixes: whose check counts ---------------------------------------------
+
+
+@pytest.mark.usefixtures("released")
+def test_only_the_guards_own_rounds_count(ready: WorkbenchRig) -> None:
+    """The check whoever takes a lease makes says nothing of the guard's thread."""
+    ready.workbench.acquire_input()
+    ready.workbench.guard_once()
+    assert ready.workbench.input_status().guard_looked_ago_s is None
+    ready.workbench.release_input()
+
+    port, lease = agent_lease(ready, defended=True)
+    ready.workbench.guard_once()
+    assert not ready.workbench.guard_has_seen(lease)
+    io = WorkbenchIO(ready.workbench, port, self_defence=True)
+    with pytest.raises(AgentLostInput, match="this lease yet"):
+        io.press(io.look(), FightKey.SPACE, "strike", "attack_basic: test", "it hurts", yes)
+    assert ready.input.events == []
+
+
+@pytest.mark.usefixtures("released")
+@pytest.mark.parametrize("before", ["another lease", "no lease"])
+def test_a_round_for_something_else_does_not_count_for_a_new_lease(
+    ready: WorkbenchRig, before: str
+) -> None:
+    if before == "another lease":
+        old, _ = agent_lease(ready, defended=True)
+        ready.workbench.guard_round()
+        old.give_back()
+    else:
+        ready.workbench.guard_round()
+    assert ready.workbench.input_status().guard_looked_ago_s == 0  # the guard is at work
+
+    port, lease = agent_lease(ready, defended=True)
+    io = WorkbenchIO(ready.workbench, port, self_defence=True)
+    with pytest.raises(AgentLostInput, match="this lease yet"):
+        io.press(io.look(), FightKey.SPACE, "strike", "attack_basic: test", "it hurts", yes)
+    assert ready.input.events == []
+    assert not ready.controller.holds_lease(lease)
+
+
+@pytest.mark.usefixtures("released")
+def test_a_run_waits_for_the_guards_first_look_and_then_starts(ready: WorkbenchRig) -> None:
+    defend(ready)
+    calm = draw_hud(skills=Skills.READY)
+    play_until(ready, calm, lambda: any(decided(ready)))  # it gathers
+    assert ready.workbench.agent_status().running
+    lease = ready.workbench.agent.lease()
+    assert lease is not None
+    assert ready.workbench.guard_has_seen(lease)
+
+
+@pytest.mark.usefixtures("released")
+def test_a_run_whose_guard_never_looks_ends_at_once(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agent_task, "GUARD_WAIT_S", 0.2)
+    ready.workbench.start_agent(self_defence=True)  # nobody plays the guard's thread
+    run = ready.workbench.agent.join(WAIT_S)
+    assert run is not None
+    assert (run.outcome, run.reason) == (AgentOutcome.LOST_INPUT, Reason.GUARD_ERROR.value)
+    assert ready.input.events == []
+
+
+def test_a_run_without_self_defence_does_not_wait_for_the_guard(ready: WorkbenchRig) -> None:
+    ready.workbench.start_agent()
+    deadline = time.monotonic() + WAIT_S
+    while not decided(ready):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert ready.workbench.agent_status().running
+
+
+@pytest.mark.usefixtures("released")
+def test_the_real_threads_let_a_defended_lease_through(tmp_path: Path) -> None:
+    """The workbench's own guard thread reaches a new lease well within the wait."""
+    rig = WorkbenchRig(tmp_path)
+    rig.workbench._background = True  # pyright: ignore[reportPrivateUsage]
+    rig.workbench.start()
+    try:
+        rig.see_game()
+        rig.monitor.press_hotkey()
+        rig.clock.advance(3)
+        rig.push(pixels=draw_hud(skills=Skills.READY))
+        port = AgentPort(rig.controller)
+        rig.workbench.agent.lease = lambda: port.lease
+        WorkbenchIO(rig.workbench, port, self_defence=True).take_input()
+        assert port.lease is not None
+        assert rig.workbench.guard_has_seen(port.lease)
+    finally:
+        rig.workbench.close()

@@ -298,6 +298,15 @@ class WorkbenchStatus(_Status):
     service: ServiceStatus
 
 
+def guard_silent(status: WorkbenchStatus) -> str | None:
+    """Why the guard is not at work, for the pages; None while it is, or has only just started."""
+    ago = status.input.guard_looked_ago_s
+    if ago is None:
+        up_s = status.service.uptime_s
+        return None if up_s <= GUARD_SILENT_S else f"启动 {up_s:.0f} 秒了还没有检查成功过"
+    return None if ago <= GUARD_SILENT_S else f"上次检查在 {ago:.0f} 秒前"
+
+
 _BUTTONS: Final = {
     "left button": "鼠标左键",
     "right button": "鼠标右键",

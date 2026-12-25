@@ -339,6 +339,9 @@ def test_the_fight_rules_are_marked_as_shadow_mode(rig: WorkbenchRig, client: Te
 def test_the_limits_follow_the_input_layer(rig: WorkbenchRig) -> None:
     ready_to_act(rig)
     limits = {limit.key: limit.now for limit in view(rig).limits}
+    assert limits["guard"].text == "没有在工作"  # its thread has not looked for 3 s
+    rig.workbench.guard_round()
+    limits = {limit.key: limit.now for limit in view(rig).limits}
     assert limits["stop"].text == "没有急停"
     assert limits["lease"].text.startswith("claude，还剩 ")
     assert limits["guard"].text == "正在看"

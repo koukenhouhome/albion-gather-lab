@@ -40,7 +40,7 @@ from agl_workbench.live import STALE_READING_S, gauge_text
 from agl_workbench.nodes_seen import NodesSeen
 from agl_workbench.self_defence import locked
 from agl_workbench.service import Workbench
-from agl_workbench.status import GUARD_SILENT_S, WorkbenchStatus, stuck_text
+from agl_workbench.status import WorkbenchStatus, guard_silent, stuck_text
 from agl_workbench.triggers import RuleHistory, Trigger
 
 PEEK_AGE_S: Final = 1.5
@@ -474,12 +474,11 @@ class SystemsMonitor:
 
 
 def _guard_now(status: WorkbenchStatus) -> Now:
-    ago = status.input.guard_looked_ago_s
-    if ago is not None and ago > GUARD_SILENT_S:
-        return Now("没有在工作", "alert", f"上次检查在 {ago:.0f} 秒前，请重启工作台")
+    if (why := guard_silent(status)) is not None:
+        return Now("没有在工作", "alert", f"{why}，请重启工作台")
     if status.input.lease_holder is None:
         return Now("有人持有租约时才看")
-    return Now("还没有检查过", "alert") if ago is None else Now("正在看", "on")
+    return Now("正在看", "on")
 
 
 def _fight_guard_now(status: WorkbenchStatus) -> Now:

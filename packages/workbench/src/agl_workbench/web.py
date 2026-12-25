@@ -106,7 +106,6 @@ from agl_workbench.security import BearerToken, LocalOnly
 from agl_workbench.self_defence import SelfDefenceRefusedError, locked
 from agl_workbench.service import AgentUnavailableError, Workbench
 from agl_workbench.status import (
-    GUARD_SILENT_S,
     NO_BACKUP_ROOT,
     PAUSE_OR_CONSENT,
     ArchiveStatus,
@@ -119,6 +118,7 @@ from agl_workbench.status import (
     PendingReleaseStatus,
     WorkbenchStatus,
     ZoneStatus,
+    guard_silent,
     stuck_names,
     stuck_text,
 )
@@ -387,7 +387,7 @@ def diagnosis(
             "松开之前不接受新的输入",
         ),
         Row("人类输入", "这次运行还没有" if human is None else f"{human:.0f} 秒前"),
-        _guard_row(control),
+        _guard_row(status),
         Row(
             "上次收回租约",
             _lease_end_text(end, wall),
@@ -440,18 +440,17 @@ def diagnosis(
     ]
 
 
-def _guard_row(control: InputStatus) -> Row:
+def _guard_row(status: WorkbenchStatus) -> Row:
     """Whether the guard is at work (Issue #140): without it no fight ends a lease."""
-    ago = control.guard_looked_ago_s
-    if ago is None:
-        return Row("守卫", "还没有检查过")
-    if ago > GUARD_SILENT_S:
+    if (why := guard_silent(status)) is not None:
         return Row(
             "守卫",
-            f"没有在工作，上次检查在 {ago:.0f} 秒前：被怪攻击时没有人收回租约",
+            f"没有在工作，{why}：被怪攻击时没有人收回租约",
             alert=True,
             fix="重启工作台。之前不要启动 agent，也不要让 Claude 操作游戏",
         )
+    if status.input.guard_looked_ago_s is None:
+        return Row("守卫", "刚启动，还没有检查过")
     return Row("守卫", "正在工作")
 
 

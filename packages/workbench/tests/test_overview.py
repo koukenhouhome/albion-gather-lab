@@ -111,6 +111,7 @@ FAULTS: dict[str, tuple[str, str, dict[str, Any], str]] = {
         "重启工作台",
     ),
     "guard": ("守卫", "input", {"guard_looked_ago_s": 5.0}, "重启工作台"),
+    "guard never": ("守卫", "service", {"uptime_s": 1.5}, "重启工作台"),
     "monitor": ("按键监视", "input", {"monitor_alive": False}, "重启工作台"),
     "no frames": ("截屏", "capture", {"fps": 0.0}, "重启工作台"),
     "capture": (

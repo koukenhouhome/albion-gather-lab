@@ -344,7 +344,8 @@ class Workbench:
         self._guarded: tuple[Lease, int] | None = None
         """The lease the guard last looked for and the frame it last judged for it."""
         self._guard_look: tuple[Lease | None, int] | None = None
-        """The lease the guard last finished a check for (None: nobody's), and when."""
+        """The lease the guard's own rounds last finished a check for (None: nobody's), and when.
+        Checks others make when they take a lease do not count: they say nothing of its thread."""
         self._evidence: list[threading.Thread] = []
         """Threads saving frames of revocations; one per revoked lease, joined on close."""
         self._snapshots: OrderedDict[str, tuple[StateSnapshot, Frame | None]] = OrderedDict()
@@ -742,17 +743,25 @@ class Workbench:
 
     # --- the guard (Issue #56) -------------------------------------------------------------------
 
+    def guard_round(self) -> Reason | None:
+        """One round of the guard's thread, every `GUARD_INTERVAL_S`; tests call it by hand. Like
+        `guard_once`, and it shows that the guard is at work (`require_guard`, the status)."""
+        return self._guard_once(counts=True)
+
     def guard_once(self) -> Reason | None:
         """Look once whether Claude may keep the lease; revoke it if not. Never raises.
 
-        Returns why the lease was revoked, or None. The guard thread calls this every
-        `GUARD_INTERVAL_S`; tests call it by hand."""
+        Returns why the lease was revoked, or None. For whoever has just taken a lease; the guard's
+        thread calls `guard_round`."""
+        return self._guard_once(counts=False)
+
+    def _guard_once(self, *, counts: bool) -> Reason | None:
         try:
             with self._lease_lock:
                 lease = self._lease
             if lease is None or not self._holds(lease):
                 lease = self._agent.lease()  # one lease at a time: Claude's or the agent's
-            return self._check_lease(lease, blind_check=True)
+            return self._check_lease(lease, blind_check=True, counts=counts)
         except Exception as error:  # the thread must live; `require_guard` sees that it is blind
             print(f"warning: the guard failed: {type(error).__name__}: {error}", file=sys.stderr)
             return None
@@ -764,6 +773,11 @@ class Workbench:
             return self._controller.holds_lease(lease)
         except Exception:
             return self._agent.lease() is None
+
+    def guard_has_seen(self, lease: Lease) -> bool:
+        """Whether the guard's own rounds have reached this lease."""
+        seen = self._guard_look
+        return seen is not None and seen[0] == lease
 
     def require_guard(self, lease: Lease) -> str | None:
         """Before an attack key: None when the guard has looked for this lease within
@@ -803,14 +817,18 @@ class Workbench:
             thread.join(timeout=timeout_s)
         self._evidence = [thread for thread in self._evidence if thread.is_alive()]
 
-    def _check_lease(self, lease: Lease | None, *, blind_check: bool) -> Reason | None:
+    def _check_lease(
+        self, lease: Lease | None, *, blind_check: bool, counts: bool = False
+    ) -> Reason | None:
         try:
             if lease is None or not self._controller.holds_lease(lease):
                 self._guarded = None
-                self._guard_look = (None, self._now_ns())
+                if counts:
+                    self._guard_look = (None, self._now_ns())
                 return None
             reason = self._guard_check(lease, blind_check=blind_check)
-            self._guard_look = (lease, self._now_ns())
+            if counts:
+                self._guard_look = (lease, self._now_ns())
             return reason
         except Exception as error:  # fail closed: a guard that cannot look must not let input on
             if lease is None:
@@ -888,7 +906,7 @@ class Workbench:
     def _guard_loop(self) -> None:
         while not self._stop_sampling.wait(GUARD_INTERVAL_S):
             with contextlib.suppress(Exception):  # it never raises; should it, the guard goes on
-                self.guard_once()
+                self.guard_round()
 
     def status(self) -> WorkbenchStatus:
         probe = self._eyes.probe()

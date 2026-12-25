@@ -66,6 +66,8 @@ FRAMES_KEPT: Final = 64
 """Frames of recent looks kept for citing: about 16 s at the agent's 4 looks a second, more than a
 node-done judgement spans (its last gathering frame comes about a second before it)."""
 
+GUARD_WAIT_S: Final = 2.0
+"""How long a run with self-defence waits for the guard's first look at its lease."""
 KEY_MS: Final = 50
 """How long an attack key stays down: always the same (ADR 0001, decision 6)."""
 FIGHT_KEYS: Final[Mapping[FightKey, Key]] = {
@@ -172,6 +174,15 @@ class WorkbenchIO(DefenceIO):
         # taken back before any input; the port's next call reports why.
         self._workbench.guard_once()
         self._port.wait(0)
+        if self._self_defence and lease is not None:
+            # Its first round for a new lease comes a tenth of a second later. Without it no attack
+            # key goes out, so wait for it now instead of losing the lease in the first fight.
+            waited_s = 0.0
+            while not self._workbench.guard_has_seen(lease) and waited_s < GUARD_WAIT_S:
+                self._port.wait(0.05)
+                waited_s += 0.05
+            self._workbench.require_guard(lease)
+            self._port.wait(0)
 
     def look(self) -> Look:
         view = self._workbench.get_state()
