@@ -6,11 +6,13 @@ few milliseconds a look, so the state tree, the guard and the agent keep their p
 queue: a look that comes late looks at the frame that is newest then, and frames in between are
 never made up for.
 
-Every look is also handed to whoever asked for it (`watch`): the archive of creatures (#127).
+Every look is also handed to whoever asked for it (`watch`): the archive of creatures (#127) and the
+counterattack rules (#139).
 
 Nothing here touches input. The guard does not rely on it either (`agl_workbench.service`): it runs
 the state tree on its own frame, so a thread that died or lags here can never let input through a
-fight. What reads this: `/live` now, the counterattack rules later (#139, #140).
+fight. What reads this: `/live`, and through `watch` the counterattack rules, in shadow mode only
+(`agl_workbench.fight_shadow`, #139).
 
 A target whose level cannot be read has its frame saved, a few per run, so that the missing Roman
 numeral can be cut from it (#135).
@@ -21,7 +23,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -70,18 +72,18 @@ class CombatMonitor:
         *,
         run_id: str,
         save_frame: Callable[[Frame], None] | None = None,
-        watch: Watch | None = None,
+        watch: Sequence[Watch] = (),
         now_ns: Callable[[], int] = time.monotonic_ns,
         wall: Callable[[], datetime.datetime] | None = None,
         background: bool = True,
     ) -> None:
-        """`save_frame` keeps a frame for later study. `watch` is called on the looking thread, so
-        it must neither wait nor raise. Without `background` there are no threads:
+        """`save_frame` keeps a frame for later study. Each of `watch` is called on the looking
+        thread, so it must neither wait nor raise. Without `background` there are no threads:
         tests call `look_once`, and files are written before it returns."""
         self._latest = latest
         self._store = store
         self._save_frame = save_frame
-        self._watch = watch
+        self._watch = tuple(watch)
         self._now_ns = now_ns
         self._wall = wall or _local_now
         self._background = background
@@ -171,8 +173,8 @@ class CombatMonitor:
             if seen.baseline is not None:
                 self._save(seen.baseline)
             self._mind_the_level(frame, seen.reading)
-            if self._watch is not None:
-                self._watch(frame, seen, wall, watcher.avatar)
+            for watch in self._watch:
+                watch(frame, seen, wall, watcher.avatar)
             return seen.reading
 
     def _kept(self) -> list[KeptBaseline]:
