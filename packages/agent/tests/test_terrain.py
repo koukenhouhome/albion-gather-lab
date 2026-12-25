@@ -1,0 +1,391 @@
+"""The terrain map on made-up scenes (Issue #166): flat ground with boxes on it, drawn as the
+game's fixed camera would show them from two places."""
+
+import math
+from itertools import pairwise
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+from numpy.typing import NDArray
+
+from agl_agent.policy import Shift, WorldPoint
+from agl_agent.policy.machine import clickable
+from agl_agent.terrain import (
+    CELL_PX,
+    Blocked,
+    Chart,
+    Ground,
+    NoRoute,
+    Reason,
+    Relief,
+    Route,
+    Source,
+    TerrainMapper,
+    Unusable,
+    plan_route,
+)
+from agl_agent.terrain.camera import CHARACTER, nearness, to_client, to_ground
+from agl_agent.terrain.chart import KEEP_S, KEY_FRAMES, SIZE
+from agl_agent.terrain.evaluate import frames_for, load_labels, patch
+from agl_agent.terrain.relief import View, measure, shrink
+
+type Pixels = NDArray[np.uint8]
+type Box = tuple[float, float, float, float, float]
+"""(x1, y1, x2, y2, height) in world pixels; the height is a share of the camera's."""
+
+WORLD = 2400
+"""World pixels each way that have a texture."""
+
+
+def _texture(seed: int, tint: tuple[int, int, int]) -> Pixels:
+    rng = np.random.default_rng(seed)
+    grain = np.zeros((WORLD, WORLD), np.float32)
+    for size, strength in ((WORLD // 4, 25.0), (WORLD // 12, 35.0), (WORLD // 40, 30.0)):
+        noise = rng.normal(0, strength, (size, size)).astype(np.float32)
+        grain += cv2.resize(noise, (WORLD, WORLD), interpolation=cv2.INTER_CUBIC)
+    return np.clip(grain[..., None] + np.array(tint, np.float32), 0, 255).astype(np.uint8)
+
+
+SAND = _texture(1, (90, 150, 190))
+ROCK = _texture(2, (150, 110, 110))
+
+
+def _client() -> NDArray[np.float64]:
+    y, x = np.mgrid[0:1080:3, 0:1920:3].astype(np.float64)
+    return np.dstack([x, y]) + 1
+
+
+def draw(at: tuple[float, float], boxes: tuple[Box, ...] = (), mob: float | None = None) -> Pixels:
+    """The frame when the character stands `at`: every pixel looks up the texture its ray hits.
+
+    A top `h` high shows where the ground 1/(1-h) times as far from the camera's foot does, so it
+    moves 1/(1-h) times as far; the camera's foot is far below the picture. `mob` draws a rock
+    that is `mob` world pixels to the right of (150, 150), level with the ground.
+    """
+    world = to_ground(_client()) + np.array(at)
+    frame = _look_up(SAND, world)
+    foot = np.array([at[0], at[1] + 900.0])
+    for x1, y1, x2, y2, height in sorted(boxes, key=lambda b: b[4]):
+        top = foot + (world - foot) * (1 - height)
+        inside = (top[..., 0] > x1) & (top[..., 0] < x2) & (top[..., 1] > y1) & (top[..., 1] < y2)
+        frame[inside] = _look_up(ROCK, top)[inside]
+    if mob is not None:
+        place = world - np.array([150.0 + mob, 150.0])
+        inside = (np.abs(place) < 45).all(axis=-1)
+        frame[inside] = _look_up(ROCK, place)[inside]
+    return np.asarray(cv2.resize(frame, (1920, 1080), interpolation=cv2.INTER_LINEAR), np.uint8)
+
+
+def _look_up(texture: Pixels, world: NDArray[np.float64]) -> Pixels:
+    place = (world + WORLD / 2).astype(np.float32)
+    found = cv2.remap(
+        texture, place[..., 0], place[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT
+    )
+    return np.asarray(found, np.uint8)
+
+
+def view(pixels: Pixels) -> View:
+    small = shrink(pixels)
+    assert isinstance(small, View)
+    return small
+
+
+def walk(
+    mapper: TerrainMapper, places: list[tuple[float, float]], boxes: tuple[Box, ...] = ()
+) -> list[Relief | Unusable]:
+    """Show the mapper the frames from these places, with the exact shifts."""
+    seen: list[Relief | Unusable] = []
+    before: tuple[float, float] | None = None
+    for i, at in enumerate(places):
+        shift = None if before is None else Shift(before[0] - at[0], before[1] - at[1])
+        seen.append(mapper.see(draw(at, boxes), shift, i * 0.25))
+        before = at
+    return seen
+
+
+ROCK_RIGHT: Box = (150, -120, 330, 60, 0.15)
+STEPS = [(0.0, 0.0), (30.0, 0.0), (60.0, 0.0), (90.0, 0.0)]
+
+
+@pytest.fixture(scope="module")
+def walked() -> Chart:
+    """The map after 90 px to the right, towards a rock."""
+    mapper = TerrainMapper()
+    walk(mapper, STEPS, (ROCK_RIGHT,))
+    return mapper.chart()
+
+
+# Camera ------------------------------------------------------------------------------------------
+
+
+def test_ground_and_client_pixels_convert_back_and_forth() -> None:
+    client = np.array([[960.0, 470.0], [100.0, 100.0], [1800.0, 900.0]])
+    assert to_ground(client)[0] == pytest.approx([0, 0])
+    assert to_client(to_ground(client)) == pytest.approx(client)
+    assert nearness(client)[1] < 1 < nearness(client)[2]
+
+
+def test_a_place_beyond_the_horizon_has_no_pixel() -> None:
+    assert np.isnan(to_client(np.array([0.0, 5000.0]))).all()
+
+
+# Two frames (criteria 1, 2 and 4) -----------------------------------------------------------------
+
+
+def test_a_rock_stands_out_and_the_ground_does_not() -> None:
+    relief = measure(view(draw((0, 0), (ROCK_RIGHT,))), view(draw((90, 0), (ROCK_RIGHT,))), (86, 4))
+    assert isinstance(relief, Relief)
+    assert relief.walk == pytest.approx((90, 0), abs=1.0)
+    # The top's middle, (240, -30), from (90, 0): where its ray meets the ground.
+    top = to_client(np.array([150.0, -30.0 - 0.15 * 900]) / (1 - 0.15))
+    row, column = int(top[1]) // 3, int(top[0]) // 3
+    assert relief.known[row, column]
+    assert relief.height[row, column] == pytest.approx(0.15 / 0.85, abs=0.05)
+    left = np.s_[120:200, 60:200]
+    assert relief.known[left].mean() > 0.9
+    assert np.abs(relief.height[left][relief.known[left]]).max() < 0.02
+
+
+def test_the_hud_and_the_character_are_never_known() -> None:
+    relief = measure(view(draw((0, 0))), view(draw((90, 0))), (90, 0))
+    assert isinstance(relief, Relief)
+    assert not relief.known[470 // 3, 960 // 3]
+    assert not relief.known[:40, :100].any()
+    assert not relief.known[850 // 3 :, 1600 // 3 :].any()
+
+
+def test_a_mob_that_moves_across_the_walk_is_not_terrain() -> None:
+    earlier, later = draw((0, 0), mob=0), draw((0, 90), mob=25)
+    relief = measure(view(earlier), view(later), (0, 90))
+    assert isinstance(relief, Relief)
+    x, y = to_client(np.array([175.0, 60.0]))
+    row, column = int(y) // 3, int(x) // 3
+    assert relief.known[row - 5 : row + 6, column - 5 : column + 6].mean() < 0.2
+
+
+@pytest.mark.parametrize(
+    ("given", "reason"),
+    [((20, 0), Reason.SHORT_WALK), ((400, 0), Reason.LONG_WALK)],
+)
+def test_too_short_or_long_a_walk_says_nothing(given: tuple[float, float], reason: Reason) -> None:
+    result = measure(view(draw((0, 0))), view(draw(given)), given)
+    assert isinstance(result, Unusable)
+    assert result.reason is reason
+    assert "px" in str(result)
+
+
+def test_frames_of_different_places_say_nothing() -> None:
+    other = np.random.default_rng(3).integers(0, 255, (1080, 1920, 3), dtype=np.uint8)
+    result = measure(view(draw((0, 0))), view(other), (90, 0))
+    assert isinstance(result, Unusable)
+    assert result.reason in (Reason.FEW_MATCHES, Reason.LITTLE_GROUND)
+
+
+def test_a_frame_of_another_size_clears_the_map() -> None:
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    result = mapper.see(np.zeros((720, 1280, 3), np.uint8), Shift(0, 0), 9)
+    assert isinstance(result, Unusable)
+    assert result.reason is Reason.FRAME_SIZE
+    assert not mapper.chart().cells.any()
+
+
+# Adding up (criteria 1 and 3) ---------------------------------------------------------------------
+
+
+def test_the_map_has_the_rock_the_ground_and_where_each_came_from(walked: Chart) -> None:
+    assert walked.character.distance(WorldPoint(90, 0)) < 2
+    # A top shows on ground further from the camera's foot, (90, 900).
+    shows = WorldPoint(90 + 150 / 0.85, 900 - 930 / 0.85)
+    assert walked.at(shows) == (Ground.OBSTACLE, Source.PARALLAX)
+    assert walked.at(WorldPoint(-200, 100)) == (Ground.GROUND, Source.PARALLAX)
+    assert walked.at(WorldPoint(9000, 0)) == (Ground.UNKNOWN, Source.NONE)
+
+
+def test_the_map_converts_between_world_and_client(walked: Chart) -> None:
+    place = walked.to_world((1200, 300))
+    assert walked.to_client(place) == pytest.approx((1200, 300))
+    assert walked.to_world(CHARACTER) == walked.character
+
+
+def test_standing_still_measures_nothing_and_keeps_the_map() -> None:
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    before = mapper.chart().cells
+    result = mapper.see(draw(STEPS[-1]), Shift(0, 0), 2)
+    assert isinstance(result, Unusable)
+    assert result.reason is Reason.SHORT_WALK
+    assert np.array_equal(mapper.chart().cells, before)
+
+
+def test_a_lost_position_and_a_new_zone_clear_the_map() -> None:
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    assert mapper.chart().cells.any()
+    lost = mapper.see(draw(STEPS[-1]), None, 2)
+    assert isinstance(lost, Unusable)
+    assert lost.reason is Reason.LOST
+    assert not mapper.chart().cells.any()
+
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    mapper.see(draw(STEPS[-1]), Shift(0, 0), 2, "Fractured Ground")
+    mapper.see(draw(STEPS[-1]), Shift(0, 0), 2, None)
+    assert mapper.chart().cells.any()
+    mapper.see(draw(STEPS[-1]), Shift(0, 0), 2, "Prospector's Hope")
+    assert not mapper.chart().cells.any()
+
+
+def test_ground_that_is_not_where_the_shifts_say_clears_the_map() -> None:
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    result = mapper.see(draw((400, 300)), Shift(-60, 0), 2)
+    assert isinstance(result, Unusable)
+    assert not mapper.chart().cells.any()
+
+
+def test_old_cells_are_dropped() -> None:
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    mapper.see(draw(STEPS[-1]), Shift(0, 0), KEEP_S + 2)
+    assert not mapper.chart().cells.any()
+
+
+def test_the_map_and_the_kept_frames_stay_the_same_size() -> None:
+    mapper = TerrainMapper()
+    walk(mapper, [(30.0 * i, 0.0) for i in range(KEY_FRAMES + 6)])
+    chart = mapper.chart()
+    assert chart.cells.shape == (SIZE, SIZE)
+    assert len(mapper._keys) == KEY_FRAMES  # pyright: ignore[reportPrivateUsage]
+    # The character is in the middle, and what was left behind is still there.
+    rows, columns, _ = chart.index(np.array([[chart.character.x, chart.character.y]]))
+    assert (rows[0], columns[0]) == (SIZE // 2, SIZE // 2)
+    assert chart.at(WorldPoint(-300, 100))[0] is Ground.GROUND
+
+
+def test_colour_fills_only_what_parallax_left_open(walked: Chart) -> None:
+    measured = ~np.isnan(walked.heights)
+    assert (walked.sources[measured] == Source.PARALLAX).all()
+    assert (walked.sources[~measured] != Source.PARALLAX).all()
+    by_colour = walked.sources == Source.COLOUR
+    assert by_colour.any()
+    assert (walked.cells[by_colour] != Ground.UNKNOWN).all()
+    assert (walked.cells[walked.sources == Source.NONE] == Ground.UNKNOWN).all()
+
+
+# Routes (criterion 6) -----------------------------------------------------------------------------
+
+
+def chart_of(*obstacles: tuple[int, int, int, int], unknown: tuple[int, ...] = ()) -> Chart:
+    """Free ground, 121 cells a side with the character in the middle, and these obstacles
+    (x1, y1, x2, y2 in world pixels)."""
+    cells = np.full((121, 121), Ground.GROUND, np.uint8)
+    for boxes, state in ((obstacles, Ground.OBSTACLE), ((unknown,), Ground.UNKNOWN)):
+        for box in boxes:
+            if box:
+                x1, y1, x2, y2 = (v // CELL_PX + 60 for v in box)
+                cells[y1:y2, x1:x2] = state
+    heights = np.zeros((121, 121), np.float32)
+    return Chart(cells, np.ones_like(cells), heights, (-60, -60), WorldPoint(7.5, 7.5))
+
+
+def path_of(chart: Chart, route: Route) -> list[WorldPoint]:
+    """Points every few pixels along the route."""
+    corners = [chart.character, *route.clicks]
+    return [
+        WorldPoint(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+        for a, b in pairwise(corners)
+        for t in np.linspace(0, 1, 60)
+    ]
+
+
+def test_a_free_way_is_one_click() -> None:
+    route = plan_route(chart_of(), WorldPoint(300, 100))
+    assert isinstance(route, Route)
+    assert len(route.clicks) == 1
+    assert route.sure
+    assert route.length_px == pytest.approx(math.hypot(292, 92), abs=CELL_PX)
+
+
+def test_the_way_leads_round_a_wall_with_room_for_the_character() -> None:
+    chart = chart_of((150, -300, 180, 75))
+    route = plan_route(chart, WorldPoint(350, 0))
+    assert isinstance(route, Route)
+    assert route.sure
+    assert 2 <= len(route.clicks) <= 4
+    for p in path_of(chart, route):
+        beside = 150 - CELL_PX < p.x < 180 + CELL_PX
+        assert not beside or p.y > 75 + CELL_PX
+    # Each click shows on clickable ground when the character is at the one before.
+    here = chart.character
+    for click in route.clicks:
+        x, y = to_client(np.array([click.x - here.x, click.y - here.y]))
+        assert clickable(float(x), float(y))
+        here = click
+
+
+def test_a_far_goal_is_clicked_in_steps_within_the_picture() -> None:
+    route = plan_route(chart_of(), WorldPoint(0, 850))
+    assert isinstance(route, Route)
+    assert len(route.clicks) > 1
+
+
+def test_unknown_ground_is_avoided_and_reported_when_it_cannot_be() -> None:
+    patch_right = (120, -60, 240, 75)
+    round_it = plan_route(chart_of(unknown=patch_right), WorldPoint(400, 0))
+    assert isinstance(round_it, Route)
+    assert round_it.sure
+    band = (120, -900, 240, 900)
+    through = plan_route(chart_of(unknown=band), WorldPoint(400, 0))
+    assert isinstance(through, Route)
+    assert not through.sure
+    assert through.unknown_px == pytest.approx(120, abs=2 * CELL_PX)
+
+
+def test_no_way() -> None:
+    inside_rock = plan_route(chart_of((150, -200, 550, 200)), WorldPoint(350, 0))
+    assert inside_rock == NoRoute(Blocked.GOAL_BLOCKED)
+    cut_off = plan_route(chart_of((150, -900, 210, 915)), WorldPoint(400, 0))
+    assert cut_off == NoRoute(Blocked.CUT_OFF)
+    assert plan_route(chart_of(), WorldPoint(5000, 0)) == NoRoute(Blocked.OFF_THE_MAP)
+
+
+def test_an_ore_is_reached_although_it_is_an_obstacle_itself() -> None:
+    route = plan_route(chart_of((270, -30, 315, 30)), WorldPoint(292, 0))
+    assert isinstance(route, Route)
+    assert route.clicks[-1].distance(WorldPoint(292, 0)) <= 75
+
+
+def test_a_character_touching_a_rock_still_finds_a_way() -> None:
+    route = plan_route(chart_of((30, -150, 180, 60)), WorldPoint(350, -50))
+    assert isinstance(route, Route)
+
+
+def test_already_there() -> None:
+    route = plan_route(chart_of(), WorldPoint(20, 20))
+    assert route == Route((), 0.0, 0.0)
+
+
+# Evaluation ---------------------------------------------------------------------------------------
+
+
+def test_the_label_file() -> None:
+    rows = load_labels(Path(__file__).parent / "data" / "terrain_labels.csv")
+    assert sum(row.group == "tuned_113" for row in rows) == 16
+    assert len({row.picture for row in rows}) == len(rows)
+
+
+def test_a_patch_is_read_where_it_shows(walked: Chart) -> None:
+    known, obstacle = patch(walked, 8)
+    assert known > 0.9
+    assert obstacle < 0.1
+
+
+def test_frames_are_ordered_by_number(tmp_path: Path) -> None:
+    for i in (2, 10, 9, 11):
+        (tmp_path / f"f{i}.png").touch()
+    names = [p.stem for p in frames_for(tmp_path / "f10.png")]
+    assert names == ["f2", "f9", "f10"]
+    assert [p.stem for p in frames_for(tmp_path / "f9.png", backwards=True)] == ["f11", "f10", "f9"]
