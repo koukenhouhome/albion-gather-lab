@@ -22,8 +22,11 @@
     "py:types": "uv sync --locked --quiet && pyright",
     "py:imports": "uv run --locked lint-imports",
     "py:test": "uv run --locked pytest -m \"not slow\"",
-    "check:py": "npm run py:format:check && npm run py:lint && npm run py:types && npm run py:imports && npm run py:test",
-    "verify:docs": "npm run check:hooks && npm run format:check && npm run lint:workflows",
+    "check:py:static": "npm run py:format:check && npm run py:lint && npm run py:types && npm run py:imports",
+    "check:py": "npm run check:py:static && npm run py:test",
+    "test:real": "node scripts/test-real.mjs",
+    "verify:docs": "npm run check:hooks && npm run format:check && npm run lint:workflows && npm run py:format:check",
+    "verify:static": "npm run check:hooks && npm run format:check && npm run lint:workflows && npm run check:py:static",
     "scope": "node scripts/change-scope.mjs",
     "verify": "npm run check:hooks && npm run format:check && npm run lint:workflows && npm test && npm run check:py",
     "assets:verify": "uv run --locked python -m agl_contracts.assets verify"

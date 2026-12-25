@@ -72,7 +72,7 @@ allowed-confusables = ["，", "。", "：", "（", "）"]
 # Type checking: pyright in strict mode, installed through npm (package.json) and run by
 # `npm run py:types`. It reads the packages from the uv-managed .venv.
 [tool.pyright]
-include = ["packages", "tests"]
+include = ["packages", "tests", "conftest.py"]
 pythonVersion = "3.14"
 pythonPlatform = "Windows"
 typeCheckingMode = "strict"
