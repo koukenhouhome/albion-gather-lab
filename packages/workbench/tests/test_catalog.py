@@ -27,7 +27,7 @@ ROOT = Path(__file__).parents[3]
 def test_the_catalog_and_the_code_agree() -> None:
     catalog = load_catalog()
     assert problems(catalog) == []
-    assert (len(catalog.rules["gather"]), len(catalog.rules["fight"])) == (22, 14)
+    assert (len(catalog.rules["gather"]), len(catalog.rules["fight"])) == (23, 14)
 
 
 @pytest.mark.parametrize("family", ["gather", "fight"])
