@@ -405,7 +405,12 @@ def _guard_row(control: InputStatus) -> Row:
     if ago is None:
         return Row("守卫", "还没有检查过")
     if ago > GUARD_SILENT_S:
-        return Row("守卫", f"没有在工作，上次检查在 {ago:.0f} 秒前，请重启工作台", alert=True)
+        return Row(
+            "守卫",
+            f"没有在工作，上次检查在 {ago:.0f} 秒前：被怪攻击时没有人收回租约",
+            alert=True,
+            fix="重启工作台。之前不要启动 agent，也不要让 Claude 操作游戏",
+        )
     return Row("守卫", "正在工作")
 
 

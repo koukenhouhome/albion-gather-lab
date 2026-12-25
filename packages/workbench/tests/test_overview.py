@@ -107,6 +107,7 @@ FAULTS: dict[str, tuple[str, str, dict[str, Any], str]] = {
         {"available": False, "unavailable_reason": "cannot read the manifest"},
         "重启工作台",
     ),
+    "guard": ("守卫", "input", {"guard_looked_ago_s": 5.0}, "重启工作台"),
     "monitor": ("按键监视", "input", {"monitor_alive": False}, "重启工作台"),
     "no frames": ("截屏", "capture", {"fps": 0.0}, "重启工作台"),
     "capture": (
@@ -126,6 +127,7 @@ def test_nothing_is_on_top_while_all_is_well(rig: WorkbenchRig) -> None:
     assert problems == []
     assert [row.name for row in folded] == [
         "人类输入",
+        "守卫",
         "上次收回租约",
         "急停解除",
         "画面存档",

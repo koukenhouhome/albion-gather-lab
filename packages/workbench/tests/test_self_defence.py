@@ -624,6 +624,7 @@ def test_the_status_and_the_pages_say_whether_the_guard_is_at_work(
     ready.workbench.guard_once()
     assert ready.workbench.input_status().guard_looked_ago_s == 0
     assert "正在工作" in client.get("/status").text
+    assert "没有在工作" not in client.get("/status").text
     ready.clock.advance(5)
     assert ready.workbench.input_status().guard_looked_ago_s == 5
     assert "没有在工作，上次检查在 5 秒前" in client.get("/status").text
