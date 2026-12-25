@@ -196,8 +196,8 @@ class Defence:
         """For how long keys were in vain, by what was in the way. Only a key that goes out, or
         another fight, starts them again; a look without the glow or without the obstacle does
         not."""
-        self._blocked_look: tuple[str, int] | None = None
-        """What was in the way at the last look, and when that was; None when nothing was."""
+        self._blocked_look: int | None = None
+        """When the last look was, if something was in the way at it."""
         self._blows: list[_Blow] = []
         self._refused = 0
         """Key presses refused in a row, also over several fights: only one sent clears it."""
@@ -343,9 +343,9 @@ class Defence:
         # One wait for everything but the harmless creature: what is in the way may change its
         # name from look to look (a cast bar, then the icons' flash).
         what = HARMLESS if blocked == HARMLESS else KEYS
-        if self._blocked_look is not None and self._blocked_look[0] == what:
-            self._blocked_ns[what] += now - self._blocked_look[1]
-        self._blocked_look = (what, now)
+        if self._blocked_look is not None:  # whatever it was then, or no time adds up
+            self._blocked_ns[what] += now - self._blocked_look
+        self._blocked_look = now
         lasted_s = self._blocked_ns[what] / 1e9
         limit_s = self.params.harmless_s if what == HARMLESS else self.params.blocked_s
         if lasted_s < limit_s:

@@ -682,3 +682,16 @@ def test_a_node_still_to_be_looked_for_survives_another_interruption() -> None:
     machine = InterruptedGathering(Timestamp(monotonic_ns=0, session_ns=0))
     machine.resume(NODE)
     assert machine.errand.target == NODE
+
+
+def test_obstacles_that_take_turns_add_up(game: Game) -> None:
+    game.target_energy = 0
+    game.attacked((20, 20))
+    turn = Turn()
+    for number in range(60):
+        game.busy = "a cast bar is up" if number % 2 else None
+        turn = game.look()
+        if turn.finish:
+            break
+    assert turn.finish
+    assert game.handed_back == DefenceRule.FIGHT_BLOCKED
