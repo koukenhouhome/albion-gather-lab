@@ -919,6 +919,26 @@ describe('done', () => {
       writeFileSync(join(issue.path, 'new.txt'), 'new work\n');
       assert.throws(() => finish(issue), /2 个未提交的改动/);
       assert.ok(existsSync(join(issue.path, 'new.txt')));
+      // Also without the .git file: the answer must not come from the checkout around it.
+      rmSync(join(issue.path, '.git'));
+      assert.throws(() => finish(issue), /2 个未提交的改动/);
+      assert.ok(existsSync(join(issue.path, 'new.txt')));
+    });
+
+    it('finds the registration when Git writes relative paths', () => {
+      git(primary, 'config', 'worktree.useRelativePaths', 'true');
+      const { path } = startIssue();
+      const left = residue(primary, { path, branch: null, admin: undefined });
+      assert.ok(left.some((item) => item.startsWith('登记')));
+    });
+
+    it('reports the finished cleanup when origin cannot be reached', () => {
+      const issue = pushedIssue();
+      git(primary, 'remote', 'set-url', 'origin', join(root, 'unreachable.git'));
+      const result = finish(issue);
+      assert.strictEqual(result.synced, false);
+      assert.deepStrictEqual(result.residue, []);
+      clean(issue);
     });
 
     it('names everything that is left, whatever the commands reported (标准 10)', () => {

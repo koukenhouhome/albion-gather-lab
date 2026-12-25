@@ -939,7 +939,9 @@ function adminDir(primary, path) {
     .map((name) => join(all, name))
     .find((dir) => {
       const link = join(dir, 'gitdir');
-      return existsSync(link) && samePath(dirname(readFileSync(link, 'utf8').trim()), path);
+      return (
+        existsSync(link) && samePath(dirname(resolve(dir, readFileSync(link, 'utf8').trim())), path)
+      );
     });
 }
 
@@ -1076,21 +1078,21 @@ export function preflight({ cwd, issue, mergedPrs = findMergedPrs }) {
   // changes before it started deleting. A registered one whose directory is gone has none either.
   if (registered && directory) {
     const top = git(path, ['rev-parse', '--show-toplevel']);
-    if (!top.ok || !samePath(top.stdout, path)) {
-      // Without its .git file, Git run here would answer for the primary checkout around it.
-      if (report.started) report.partial = true;
-      else {
-        problems.push(
-          `工作树 ${path} 的 .git 文件不在了，查不到有没有未提交的改动，没有删除任何东西。请用户确认`,
-        );
-      }
+    const intact = top.ok && samePath(top.stdout, path);
+    if (!intact && !report.started) {
+      problems.push(
+        `工作树 ${path} 的 .git 文件不在了，不知道为什么，没有删除任何东西。请用户确认`,
+      );
     } else {
-      const changes = mustGit(path, ['status', '--porcelain']);
+      // Without its .git file, plain Git run here would answer for the primary checkout around it.
+      const admin = intact ? undefined : adminDir(primary, path);
+      const where = intact ? [] : [`--git-dir=${admin}`, `--work-tree=${path}`];
+      const changes = mustGit(path, [...where, 'status', '--porcelain']);
       const lines = changes ? changes.split('\n') : [];
       report.uncommitted = lines.length;
       // Files missing after a stopped run were deleted by it; they are in the branch's commits.
-      if (report.started && lines.length > 0 && lines.every((line) => /^ ?D /.test(line))) {
-        report.partial = true;
+      if (report.started && lines.every((line) => /^ ?D /.test(line))) {
+        report.partial = !intact || lines.length > 0;
       } else if (changes) {
         problems.push(`工作树里还有 ${report.uncommitted} 个未提交的改动，没有删除：${path}`);
       }
@@ -1199,6 +1201,7 @@ export function done({
 
   // From here on things change. The mark comes first: every later stop leaves it behind.
   mustGit(primary, ['config', `branch.${branch}.${DONE_KEY}`, 'true']);
+  // A stop leaves the worktree unlocked. That is safe: all its commits are in the pull request.
   if (report.lock !== null) mustGit(primary, ['worktree', 'unlock', path]);
 
   const trash = trashPath(primary);
@@ -1279,16 +1282,17 @@ export function done({
 }
 
 /**
- * Brings the primary checkout up to date, but only in its normal state: on main and clean.
+ * Brings the primary checkout up to date, but only in its normal state: on main and clean. Being
+ * offline is no error here: the worktree is already gone, and a rerun could not find it.
  * @param {string} primary
  */
 function syncPrimary(primary) {
   const before = mustGit(primary, ['rev-parse', 'HEAD']);
-  mustGit(primary, ['fetch', '--quiet', '--prune', 'origin']);
+  const fetched = git(primary, ['fetch', '--quiet', '--prune', 'origin']).ok;
   const onMain = git(primary, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout === 'main';
   const clean = mustGit(primary, ['status', '--porcelain']) === '';
   const synced =
-    onMain && clean && git(primary, ['merge', '--quiet', '--ff-only', 'origin/main']).ok;
+    fetched && onMain && clean && git(primary, ['merge', '--quiet', '--ff-only', 'origin/main']).ok;
   return { synced, before, after: mustGit(primary, ['rev-parse', 'HEAD']) };
 }
 
@@ -1712,7 +1716,7 @@ function mainDone(cwd, issues, flags, since) {
       console.log(
         result.synced
           ? `主目录已同步到最新的 main：${result.primary}`
-          : `主目录没有同步（不在 main 上、有未提交的改动，或无法快进）：${result.primary}`,
+          : `主目录没有同步（不在 main 上、有未提交的改动、取不到远端的最新提交，或无法快进）：${result.primary}`,
       );
       if (report) console.error(report);
       if (result.residue.length === 0) {
