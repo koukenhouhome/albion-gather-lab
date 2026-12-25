@@ -159,6 +159,24 @@ def test_model_must_not_train_on_a_holdout_test_set() -> None:
         parse_manifest(text)
 
 
+def companion_toml(path: str) -> str:
+    return f'companions = [{{ path = "{path}", size = 1, sha256 = "{SHA}" }}]'
+
+
+def test_a_model_can_name_the_files_it_needs() -> None:
+    parsed = parse_manifest(manifest(model_toml(extra=companion_toml("models/m/table.yml"))))
+    model = parsed.get("m")
+    assert isinstance(model, ModelAsset)
+    (companion,) = model.companions
+    assert (companion.path, companion.size) == ("models/m/table.yml", 1)
+
+
+@pytest.mark.parametrize("path", ["models/m/best.pt", "datasets/d/table.yml", "C:/table.yml"])
+def test_companions_must_not_overlap_other_files_or_be_absolute(path: str) -> None:
+    with pytest.raises(ManifestError):
+        parse_manifest(manifest(model_toml(extra=companion_toml(path)), dataset_toml()))
+
+
 def test_listing_is_canonical_and_hash_tracks_content() -> None:
     entries = [TreeEntry("b.txt", 2, "b" * 64), TreeEntry("a/x.png", 1, "a" * 64)]
     text = format_listing(entries)

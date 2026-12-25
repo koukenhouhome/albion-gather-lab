@@ -69,6 +69,10 @@ the console, and the record stays.
 Watching (Issue #67): `peek_state` runs the same tree for the live page and changes nothing that
 input depends on: it pins no frame, keeps no snapshot and does not count its frame as seen, so the
 page can poll as often as it likes without pushing out the snapshots Claude's input names.
+
+The database (Issue #137, ADR 0014): the workbench is the only writer of the local database. It
+hands jobs to `Database.submit`, which never waits and never raises; the database's own thread
+does the rest. It is started last and closed last, so nothing before it depends on it.
 """
 
 import contextlib
@@ -116,6 +120,8 @@ from agl_io.window import GameProbe
 from agl_workbench.agent_host import AgentHost, AgentOutcome
 from agl_workbench.agent_task import DetectorFactory, RuleAgentTask
 from agl_workbench.change import changed_regions
+from agl_workbench.db.database import Database, local_now
+from agl_workbench.db.records import end_run, start_run
 from agl_workbench.decisions import DecisionSink, new_run_id
 from agl_workbench.evidence import (
     CLIP_AFTER_S,
@@ -222,6 +228,7 @@ class Workbench:
         no_detector: str = "the workbench was started without a node detector",
         agent_params: GatherParams | None = None,
         agent_tick_s: float | None = None,
+        database: Database | None = None,
     ) -> None:
         """`background=False` starts no watcher threads; tests drive those by hand.
 
@@ -230,7 +237,8 @@ class Workbench:
         of the recorder and the status in tests; `alert` the beep when the game cannot be
         brought to the foreground (Issue #39); `detector` loads the agent's node detector, and
         `no_detector` says why there is none (Issue #89); `agent_params` and `agent_tick_s` replace
-        the agent's rules' settings and pace in tests."""
+        the agent's rules' settings and pace in tests; `database` is the local database, started
+        and closed with the workbench (Issue #137)."""
         self._eyes = eyes
         self._alert = alert or beep
         self._last_focus: tuple[FocusResult, bool, int] | None = None
@@ -243,6 +251,7 @@ class Workbench:
         self._act_lock = threading.Lock()
         """One input call at a time, observation included, so changes are not mixed up."""
         self._controller = controller
+        self._database = database
         self._agent = AgentHost(controller, now_ns=now_ns)
         self._detector = detector
         self._no_detector = no_detector
@@ -319,6 +328,22 @@ class Workbench:
             self._sampler.start()
             self._guard = threading.Thread(target=self._guard_loop, name="agl-guard", daemon=True)
             self._guard.start()
+        if self._database is not None:
+            self._database.start()
+            self._database.submit(
+                start_run(
+                    self._run_id,
+                    local_now(),
+                    commit=self._commit,
+                    tree_version=GAME_TREE.version,
+                    params={"agent": self._agent_params or GatherParams()},
+                )
+            )
+
+    @property
+    def database(self) -> Database | None:
+        """The local database (Issue #137); `submit` a job to store something."""
+        return self._database
 
     @property
     def agent(self) -> AgentHost:
@@ -446,7 +471,12 @@ class Workbench:
         try:
             self._controller.close()
         finally:
-            self._eyes.close()
+            try:
+                self._eyes.close()
+            finally:
+                if self._database is not None:
+                    self._database.submit(end_run(self._run_id, local_now()))
+                    self._database.close()
 
     @property
     def frames_dir(self) -> Path:
@@ -595,6 +625,7 @@ class Workbench:
             agent=self.agent_status(),
             recording=self._recorder.status(),
             storage=self.storage_status(),
+            database=None if self._database is None else self._database.status(),
             service=ServiceStatus(
                 commit=self._commit,
                 uptime_s=round((now - self._started_ns) / 1e9, 1),

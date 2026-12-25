@@ -127,6 +127,29 @@ class StorageStatus(_Status):
     """Free space on the drive of the frames root; None if it cannot be read."""
 
 
+NO_BACKUP_ROOT: Final = "AGL_BACKUP_ROOT is not set"
+
+
+class DatabaseStatus(_Status):
+    """The local database (Issue #137). Nothing else in the workbench depends on it."""
+
+    state: Literal["opening", "ready", "unavailable", "closed"]
+    path: str
+    schema_version: int | None
+    problem: str | None
+    """Why the database cannot be used, or the last write that failed; None when all went well."""
+    waiting: int
+    """Jobs in the queue."""
+    dropped: int
+    """Jobs refused in this run: the queue was full, or there was no database."""
+    failed: int
+    """Jobs that ran and failed; their rows are lost."""
+    last_backup: str | None
+    """The newest backup when this workbench started, the one it made then included."""
+    backup_problem: str | None
+    """Why the workbench could not back up when it started."""
+
+
 class ServiceStatus(_Status):
     commit: str
     """`git describe` of the running code, or "unknown"."""
@@ -194,4 +217,6 @@ class WorkbenchStatus(_Status):
     agent: AgentStatus
     recording: RecordingStatus
     storage: StorageStatus
+    database: DatabaseStatus | None = None
+    """None only in tests: `python -m agl_workbench` always has one."""
     service: ServiceStatus
