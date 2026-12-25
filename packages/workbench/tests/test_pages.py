@@ -253,12 +253,13 @@ def hold_w_and_fail_to_release(rig: WorkbenchRig, client: TestClient) -> None:
 def test_a_stuck_key_is_red_and_named_until_it_is_released(
     rig: WorkbenchRig, client: TestClient
 ) -> None:
-    assert rows(rig)["按住的键"] == web.Row("按住的键", "没有松不开的")
+    assert rows(rig)["按住的键"] == Row("按住的键", "没有松不开的")
     hold_w_and_fail_to_release(rig, client)
 
     row = rows(rig)["按住的键"]
     assert row.alert
-    assert row.text.startswith("W 还按着，松不开，请自己按一下 W。松开的原因：交还或收回租约，")
+    assert row.text.startswith("W 还按着，松不开。松开的原因：交还或收回租约，")
+    assert "自己按一下 W" in row.fix
     strip = client.get("/status/strip").text
     assert "strip-items stopped" in strip
     assert "请自己按一下 W。没有急停" in strip

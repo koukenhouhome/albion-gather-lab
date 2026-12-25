@@ -51,7 +51,7 @@ uv run python -m agl_workbench
 - 等待命令 `uv run python -m agl_workbench.ready --timeout 180`：每 2 秒查一次，等急停解除、3 秒内没有人类输入（加 `--quiet-only` 时只等松手，不等急停，用在 `clear_stop` 因 `human_input` 被拒之后）。退出码：0 可以开始，1 超时或等不来（按键监视没运行、审计日志写不进去），2 连不上工作台。`/play` 用它代替反复询问。
 - 成功和拒绝都写进审计日志：`kind` 是 `emergency_stop`，发起方 `claude`，成功是 `cleared` / `consent`，拒绝是 `denied` 加原因；`detail` 里有急停来源（`cause=system/startup` 等）、同意原文和理由。
 - 它走的是单独的 HTTP 请求 `POST /control/clear-stop`：要 `AGL_WORKBENCH_TOKEN`，带 `Origin` 的请求（浏览器）一律拒绝，所以网页上没有、也做不出解除按钮。
-- **有键松不开**（Issue #165）：Windows 没有接受“松开”时（例如正好弹出用户账户控制、锁屏），工作台每 0.25 秒补发一次。松开之前，安全条变红，写“W 还按着，松不开，请自己按一下 W”，总览页的“按住的键”一行标红并写原因和错误；`acquire_input` 和 `act` 以 `release_pending` 拒绝。你自己按一下那个键就能松开它，工作台随后不再管它。满 10 秒还松不开就急停（`system/release_failed`），只能用 `Pause` 解除。`get_status` 里是 `input.pending_release`，没有时为空。
+- **有键松不开**（Issue #165）：Windows 没有接受“松开”时（例如正好弹出用户账户控制、锁屏），工作台每 0.25 秒补发一次。松开之前，安全条变红，写“W 还按着，松不开，请自己按一下 W”，总览页的“要处理的问题”里出现“按住的键”，写原因、错误和怎么处理；`acquire_input` 和 `act` 以 `release_pending` 拒绝。你自己按一下那个键就能松开它，工作台随后不再管它。满 10 秒还松不开就急停（`system/release_failed`），只能用 `Pause` 解除。`get_status` 里是 `input.pending_release`，没有时为空。
 - `get_status` 的 `input.stop_cause` 是急停来源，`input.clear_stop_with` 说明现在的急停能怎么解除，`input.last_consent_clear` 是上一次经同意的解除（之后你用 `Pause` 解除过就清空）。
 
 ## 网页

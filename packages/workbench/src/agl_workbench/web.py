@@ -117,6 +117,7 @@ from agl_workbench.status import (
     PendingReleaseStatus,
     WorkbenchStatus,
     ZoneStatus,
+    stuck_names,
     stuck_text,
 )
 from agl_workbench.systems import SystemsMonitor
@@ -257,7 +258,7 @@ def _pending_text(pending: PendingReleaseStatus) -> str:
     """The diagnosis row: what is stuck, since when, and why it had to be released (#165)."""
     why = _RELEASE_REASONS.get(pending.reason) or _REASONS.get(pending.reason, pending.reason)
     return (
-        f"{stuck_text(pending)}。松开的原因：{why}，"
+        f"{stuck_names(pending)} 还按着，松不开。松开的原因：{why}，"
         f"已经 {pending.for_s:.0f} 秒，试了 {pending.tries} 次：{pending.error}"
     )
 
@@ -377,6 +378,10 @@ def diagnosis(
             if control.pending_release is None
             else _pending_text(control.pending_release),
             alert=control.pending_release is not None,
+            fix=""
+            if control.pending_release is None
+            else f"自己按一下 {stuck_names(control.pending_release)}，松手后它就松开了。"
+            "松开之前不接受新的输入",
         ),
         Row("人类输入", "这次运行还没有" if human is None else f"{human:.0f} 秒前"),
         Row(

@@ -290,7 +290,11 @@ _BUTTONS: Final = {
 }
 
 
+def stuck_names(pending: PendingReleaseStatus) -> str:
+    return "、".join(_BUTTONS.get(key, key.upper()) for key in pending.keys)
+
+
 def stuck_text(pending: PendingReleaseStatus) -> str:
     """What the pages say about a key that cannot be released (Issue #165)."""
-    names = "、".join(_BUTTONS.get(key, key.upper()) for key in pending.keys)
+    names = stuck_names(pending)
     return f"{names} 还按着，松不开，请自己按一下 {names}"
