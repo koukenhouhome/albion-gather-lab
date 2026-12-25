@@ -575,11 +575,17 @@ def test_a_new_tab_shows_on_the_pages_there_are(
     opened = site()
     tabs = re.compile(r'<nav class="tabs".*?</nav>')
     (shown,) = tabs.findall(opened.page())
-    assert re.findall(r'href="([^"]+)"', shown) == [MONSTERS], "only what exists"
-    more = (*knowledge.TABS, knowledge.Tab("/knowledge/maps", "地图"))
+    assert re.findall(r'href="([^"]+)"', shown) == [
+        MONSTERS,
+        "/knowledge/maps",
+        "/knowledge/character",
+    ]
+    more = (*knowledge.TABS, knowledge.Tab("/knowledge/ores", "矿"))
     monkeypatch.setattr(knowledge, "TABS", more)
     (shown,) = tabs.findall(opened.page())
     assert re.findall(r'href="([^"]+)" aria-current="(\w+)"', shown) == [
         (MONSTERS, "true"),
         ("/knowledge/maps", "false"),
+        ("/knowledge/character", "false"),
+        ("/knowledge/ores", "false"),
     ]
