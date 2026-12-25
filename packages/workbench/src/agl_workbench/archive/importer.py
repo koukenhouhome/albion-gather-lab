@@ -64,9 +64,8 @@ def import_recording(
     say: Callable[[str], None] = lambda _: None,
 ) -> Imported:
     """Archive one `<recordings>/<source>/<segment>` directory."""
-    frames = read_frames(directory)
     source = _source(directory)
-    times = _times(frames)
+    frames, times = _timed(read_frames(directory))
 
     def submit(job: Job) -> bool:
         with transaction(conn):
@@ -112,25 +111,39 @@ def _source(directory: Path) -> _Source:
     return _Source(manifest.run_id, manifest.commit, manifest.tree_version)
 
 
-def _times(frames: Sequence[RecordedFrame]) -> list[tuple[Timestamp, datetime]]:
-    """When each frame was captured. Old recordings wrote the time of day without its offset; it is
-    this machine's."""
-    if not frames:
-        raise RecordingError("it has no frames")
-    found: list[tuple[Timestamp, datetime]] = []
+def _timed(
+    frames: Sequence[RecordedFrame],
+) -> tuple[Sequence[RecordedFrame], list[tuple[Timestamp, datetime]]]:
+    """The frames and when each was captured, without a last line that a crash cut off."""
+    times: list[tuple[Timestamp, datetime]] = []
     last = -1
     for frame in frames:
-        if None in (frame.frame_id, frame.monotonic_ns, frame.session_ns, frame.captured_local):
-            raise RecordingError(f"frames.csv does not say when {frame.path.name} was captured")
-        assert frame.frame_id is not None
-        if frame.frame_id <= last:
-            raise RecordingError(f"the frame numbers go back at {frame.path.name}")
-        last = frame.frame_id
+        try:
+            if frame.frame_id is not None and frame.frame_id <= last:
+                raise RecordingError(f"the frame numbers go back at {frame.path.name}")
+            times.append(_time(frame))
+        except RecordingError:
+            if times and frame is frames[-1]:
+                return frames[:-1], times
+            raise
+        last = frame.frame_id or 0
+    if not times:
+        raise RecordingError("it has no frames")
+    return frames, times
+
+
+def _time(frame: RecordedFrame) -> tuple[Timestamp, datetime]:
+    """Old recordings wrote the time of day without its offset; it is this machine's."""
+    problem = RecordingError(f"frames.csv does not say when {frame.path.name} was captured")
+    if None in (frame.frame_id, frame.monotonic_ns, frame.session_ns, frame.captured_local):
+        raise problem
+    try:
         ts = Timestamp.model_validate(
             {"monotonic_ns": frame.monotonic_ns, "session_ns": frame.session_ns}
         )
-        found.append((ts, datetime.fromisoformat(frame.captured_local or "").astimezone()))
-    return found
+        return ts, datetime.fromisoformat(frame.captured_local or "").astimezone()
+    except (ValueError, OverflowError, OSError) as error:
+        raise problem from error
 
 
 def _load(frames: Sequence[RecordedFrame]) -> Iterator[Frame | None]:

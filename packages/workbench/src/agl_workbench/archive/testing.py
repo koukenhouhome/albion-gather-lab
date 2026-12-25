@@ -9,7 +9,12 @@ from typing import Final
 import numpy as np
 
 from agl_agent.nodes.detector import BgrImage
-from agl_agent.ocr import PLAYER_NAME_PICTURE, TARGET_NAME_PICTURE, TextRecognizer
+from agl_agent.ocr import (
+    PLAYER_NAME_PICTURE,
+    TARGET_NAME_PICTURE,
+    TextRecognizer,
+    blank_plate,
+)
 from agl_agent.ocr.testing import FakeTextRecognizer
 from agl_agent.state.combat import PORTRAIT_RECT, TARGET_PORTRAIT_RECT, KeptBaseline
 from agl_agent.state.combat.testing import BEIGE, draw_hud
@@ -46,6 +51,8 @@ def draw_name(text: str, width: int = TARGET_NAME_PICTURE.width) -> Pixels:
     character is a box with as many dark pixels as its code says, so that `read_drawn` can tell the
     names apart whatever the shift."""
     plate = np.full((TARGET_NAME_PICTURE.height, width, 3), BEIGE, dtype=np.uint8)
+    if width == TARGET_NAME_PICTURE.width:
+        plate = blank_plate()
     left = (width - (16 * len(text) - 3)) // 2
     for index, char in enumerate(text):
         dark = np.arange(12 * 13).reshape(12, 13) < 26 + ord(char) % 127
@@ -60,7 +67,7 @@ def read_drawn(names: Mapping[str, str]) -> TextRecognizer:
 
 
 def _ink(image: BgrImage) -> int:
-    return int((image[..., 0] < _DARK).sum())
+    return int((image.max(axis=2) < _DARK).sum())
 
 
 def draw_portrait(shade: int, *, red: bool = False) -> Pixels:

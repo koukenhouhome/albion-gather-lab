@@ -16,6 +16,7 @@ from agl_agent.ocr.check import (
     PLAYER_NAME_PICTURE,
     TARGET_NAME_PICTURE,
     CheckedName,
+    blank_plate,
     check_name,
 )
 from agl_agent.ocr.name_plate import TARGET_NAME_RECT, prepare_name, target_name_image
@@ -42,6 +43,7 @@ __all__ = [
     "RecognizerFactory",
     "TextReader",
     "TextRecognizer",
+    "blank_plate",
     "check_name",
     "edit_distance",
     "load_recognizer",

@@ -10,6 +10,7 @@ What a creature is told by, in this order (the table is in docs/modules/monster-
 2. the picture of its name, which is the same to the pixel every time, and its level: finds the
    candidates whose name could not be read;
 3. a name one or two characters off, when level, maxima and portrait are the same: a misreading.
+   Until both portraits have been seen nobody can say; the encounter then stays unidentified.
 
 Otherwise it is new. It is confirmed once name and level are known; `Archivist` files nothing
 before several looks agree on the numbers. Rows are never deleted: a second record of one creature
@@ -19,7 +20,7 @@ is marked `merged`, and whatever points to it is followed to the one that is kep
 import hashlib
 import sqlite3
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Final, Literal
 
@@ -38,6 +39,7 @@ from agl_workbench.archive.evidence import (
 from agl_workbench.archive.known import Index, KnownMonster, KnownMonsters, Numbers
 from agl_workbench.db.files import DatabaseFiles
 from agl_workbench.db.images import ImageKind, image_path, save_image
+from agl_workbench.db.maps import record_map
 from agl_workbench.db.records import Job, utc_text
 from agl_workbench.screenshot import encode
 
@@ -148,6 +150,8 @@ class ArchiveStore:
                 else self._save(conn, facts.portrait, ImageKind.MONSTER_PORTRAIT, facts.first_seen)
             )
             monster_id = self._file(conn, facts, name_id, portrait_id)
+            if monster_id is None:
+                return
             self._link(conn, encounter, monster_id)
             for (earlier,) in conn.execute(
                 "SELECT DISTINCT encounter_id FROM encounters JOIN observations o "
@@ -246,11 +250,14 @@ class ArchiveStore:
             (key.run_id, last_frame, key.first_frame, key.first_frame),
         ).fetchone()
         if row is None:
+            # Not just looked up: the zone monitor's job for a new map may come later or be lost.
+            map_id = (
+                None if key.map_name is None else record_map(conn, key.map_name, None, key.started)
+            )
             row = conn.execute(
                 "INSERT INTO encounters (run_id, map_id, started_at, first_frame_id, "
-                "last_frame_id) VALUES (?, (SELECT map_id FROM maps WHERE name = ?), ?, ?, ?) "
-                "RETURNING encounter_id, first_frame_id",
-                (key.run_id, key.map_name, utc_text(key.started), key.first_frame, last_frame),
+                "last_frame_id) VALUES (?, ?, ?, ?, ?) RETURNING encounter_id, first_frame_id",
+                (key.run_id, map_id, utc_text(key.started), key.first_frame, last_frame),
             ).fetchone()
         elif row[1] != key.first_frame:
             return None
@@ -278,13 +285,18 @@ class ArchiveStore:
         facts: TargetFacts,
         name_image: int | None,
         portrait: int | None,
-    ) -> int:
+    ) -> int | None:
+        """The number of the creature; None while it may be a known one whose name was misread, and
+        there is no portrait yet to tell."""
         monsters = _monsters(conn)
-        found = (
-            _by_name(monsters, facts)
-            or _by_picture(conn, monsters, facts, name_image)
-            or _misread(conn, monsters, facts, portrait)
-        )
+        found = _by_name(monsters, facts) or _by_picture(conn, monsters, facts, name_image)
+        if found is None or found.name is None:  # before a candidate gets the name that was read
+            near, unclear = _misread(conn, monsters, facts, portrait)
+            if near is None and found is None and unclear:
+                return None
+            if near is None and unclear:
+                facts = replace(facts, name=None)  # the candidate waits for its name
+            found = near or found
         if found is not None:
             found = _full_record(monsters, found, facts)
         first, last = utc_text(facts.first_seen), utc_text(facts.last_seen)
@@ -456,20 +468,24 @@ def _misread(
     monsters: dict[int, _Monster],
     facts: TargetFacts,
     portrait: int | None,
-) -> _Monster | None:
-    """One whose name is nearly the one read, while nothing else is different."""
+) -> tuple[_Monster | None, bool]:
+    """One whose name is nearly the one read, while nothing else is different; and whether there is
+    one of which that cannot be told, because a portrait is missing."""
+    unclear = False
     if facts.name is None or facts.tier is None:
-        return None
+        return None, unclear
     for monster in monsters.values():
         if (
             monster.merged_into is None
             and monster.name is not None
             and monster.tier == facts.tier
             and _near(facts.name.text, monster.name)
-            and _has_maxima(conn, monster.monster_id, facts, portrait)
         ):
-            return monster
-    return None
+            same = _looks_alike(conn, monster.monster_id, facts, portrait)
+            if same:
+                return monster, False
+            unclear = unclear or same is None
+    return None, unclear
 
 
 def _merge_doubles(
@@ -480,7 +496,8 @@ def _merge_doubles(
     portrait: int | None,
 ) -> None:
     """Mark candidates that turn out to be this creature, now that it is confirmed: those with the
-    same picture of the name, and those whose uncertain reading nearly is its name."""
+    same picture of the name, and those with the same portrait whose uncertain reading nearly is its
+    name. Whatever is merged counts as confirmed, so a portrait nobody has seen is not enough."""
     monsters = _monsters(conn)
     kept = monsters[monster_id]
     if kept.status != "confirmed" or kept.name is None:
@@ -488,10 +505,13 @@ def _merge_doubles(
     for other in monsters.values():
         if other.status != "candidate" or other.tier not in (None, kept.tier):
             continue
-        same_plate = name_image is not None and other.name_image == name_image
-        if not _has_maxima(conn, other.monster_id, facts, None if same_plate else portrait):
-            continue
-        if same_plate or _near(_last_reading(conn, other.monster_id), kept.name):
+        if name_image is not None and other.name_image == name_image:
+            same = _has_maxima(conn, other.monster_id, facts)
+        else:
+            same = _near(_last_reading(conn, other.monster_id), kept.name) and _looks_alike(
+                conn, other.monster_id, facts, portrait
+            )
+        if same:
             conn.execute(
                 "UPDATE monsters SET status = 'merged', merged_into = ? WHERE monster_id = ?",
                 (kept.monster_id, other.monster_id),
@@ -513,15 +533,28 @@ def _near(read: str, name: str) -> bool:
     return bool(set(read) & set(name)) and edit_distance(read, name) <= MISREAD
 
 
-def _has_maxima(
-    conn: sqlite3.Connection, monster_id: int, facts: TargetFacts, portrait: int | None = None
-) -> bool:
-    """Whether a version of it has the same maxima, and no other portrait than `portrait`."""
-    return any(
-        (version.max_hp, version.max_mp) == (facts.max_hp, facts.max_mp)
-        and (portrait is None or version.portrait in (None, portrait))
+def _has_maxima(conn: sqlite3.Connection, monster_id: int, facts: TargetFacts) -> bool:
+    return bool(_portraits(conn, monster_id, facts))
+
+
+def _looks_alike(
+    conn: sqlite3.Connection, monster_id: int, facts: TargetFacts, portrait: int | None
+) -> bool | None:
+    """Whether a version of it has the same maxima and the same portrait; None when the maxima are
+    the same and one of the portraits has not been seen."""
+    portraits = _portraits(conn, monster_id, facts)
+    if portrait is not None and portrait in portraits:
+        return True
+    return None if portraits and (portrait is None or None in portraits) else False
+
+
+def _portraits(conn: sqlite3.Connection, monster_id: int, facts: TargetFacts) -> set[int | None]:
+    """Of its versions with the same maxima."""
+    return {
+        version.portrait
         for version in _versions(conn, "monster", monster_id)
-    )
+        if (version.max_hp, version.max_mp) == (facts.max_hp, facts.max_mp)
+    }
 
 
 # --- versions ------------------------------------------------------------------------------------

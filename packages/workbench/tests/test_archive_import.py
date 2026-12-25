@@ -103,6 +103,19 @@ def test_a_recording_that_does_not_say_when_is_left_out(
     assert db.query("SELECT DISTINCT run_id FROM encounters") == [("recording-i1-s1-02",)]
 
 
+@pytest.mark.parametrize("cut", [3, 20, 28])
+def test_a_last_line_cut_off_by_a_crash_is_left_out(
+    db: DatabaseRig, tmp_path: Path, capsys: pytest.CaptureFixture[str], cut: int
+) -> None:
+    file = record(tmp_path / "data", "i1/s1-01") / "frames.csv"
+    rows = [line.split(",") for line in file.read_text(encoding="utf-8").splitlines()]
+    lines = [",".join([row[0], *row[2:], row[1]]) for row in rows]  # the time of day comes last
+    file.write_text("\n".join([*lines[:-1], lines[-1][:-cut]]), encoding="utf-8")
+    assert command.main(["import", "--all"]) == 0
+    assert "i1/s1-01: 24 frames" in capsys.readouterr().out
+    assert db.query("SELECT count(*) FROM encounters") == [(1,)]
+
+
 def test_it_refuses_while_the_workbench_has_the_database(db: DatabaseRig, tmp_path: Path) -> None:
     record(tmp_path / "data", "i1/s1-01")
     with WriterLock(db.files):

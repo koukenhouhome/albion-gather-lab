@@ -221,7 +221,8 @@ class _Encounter:
         return hit.hit_id in self._hits
 
     def add_hit(self, hit: HitEvent) -> None:
-        if not self.has(hit) and hit.damage is not None and not self._blow_told:
+        # The damage may only come with a later revision, when the numbers can be read again.
+        if hit.damage is not None and not self._blow_told:
             self._first_blow, self._blow_told = FirstBlow.TARGET, True
         self._hits[hit.hit_id] = hit
 

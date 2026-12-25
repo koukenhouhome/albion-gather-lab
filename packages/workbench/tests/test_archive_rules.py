@@ -2,6 +2,7 @@
 7, 9, 10 and 11). Every row of the table "读数互相矛盾时" in the Issue has a test here."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -237,6 +238,72 @@ def test_a_second_record_of_one_creature_is_marked_merged_and_kept(archive: Arch
     assert archive.db.query("SELECT monster_id FROM encounters WHERE run_id = 'r3'") == [(2,)]
 
 
+def unsteady(*texts: str) -> TextRecognizer:
+    reads = iter(texts * 20)
+    return FakeTextRecognizer(read=lambda _: next(reads))
+
+
+def meet_red(
+    archive: ArchiveRig, looks: LookMaker, name: str, recognizer: TextRecognizer | None = READS
+) -> None:
+    """An encounter in which the portrait is never at rest."""
+    archivist = archive.archivist(looks, recognizer)
+    for number in range(4 * SECOND):
+        archivist.look(looks.target(name, portrait=number))
+    archivist.close()
+
+
+def test_a_candidate_whose_portrait_nobody_has_seen_is_not_merged(archive: ArchiveRig) -> None:
+    """Otherwise its plate would count as the confirmed creature's."""
+    first, second = LookMaker(), another_day()
+    meet_red(archive, first, "偷猪者", unsteady("偷猪者", "偷者"))
+    meet(archive, second, second.target)
+    assert archive.db.query(MONSTERS) == [
+        (1, None, 3, "candidate", None),
+        (2, "偷猎者", 3, "confirmed", None),
+    ]
+
+
+def test_a_similar_name_without_a_portrait_waits(archive: ArchiveRig) -> None:
+    """Neither the known creature nor a new one, until the portrait tells."""
+    first, second, third = LookMaker(), another_day(), another_day("r3", 2)
+    meet(archive, first, first.target)
+    reads = read_drawn({"偷猪者": "偷猪者"})
+    meet_red(archive, second, "偷猪者", reads)
+    assert archive.db.query(MONSTERS) == [(1, "偷猎者", 3, "confirmed", None)]
+    assert archive.db.query("SELECT monster_id FROM encounters WHERE run_id = 'r2'") == [(None,)]
+    meet(archive, third, lambda: third.target("偷猪者", portrait=99), recognizer=reads)
+    assert archive.db.query(MONSTERS)[1:] == [(2, "偷猪者", 3, "confirmed", None)]
+    assert archive.db.query("SELECT monster_id FROM encounters WHERE run_id = 'r2'") == [(2,)]
+
+
+def test_a_nameless_candidate_does_not_take_a_misread_name(archive: ArchiveRig) -> None:
+    first, second, third = LookMaker(), another_day(), another_day("r3", 2)
+    meet(archive, first, lambda: first.target("偷猪者"), recognizer=None)
+    meet(archive, second, second.target)
+    meet(
+        archive,
+        third,
+        lambda: third.target("偷猪者"),
+        recognizer=read_drawn({"偷猪者": "偷猪者"}),
+    )
+    assert archive.db.query(MONSTERS) == [
+        (1, None, 3, "merged", 2),
+        (2, "偷猎者", 3, "confirmed", None),
+    ]
+
+
+def test_a_covered_name_never_makes_a_confirmed_creature(archive: ArchiveRig) -> None:
+    looks = LookMaker()
+    whole = draw_name("瘦削的拾荒者")
+    whole[:, 56:] = (174, 204, 233)
+    archivist = archive.archivist(looks, FakeTextRecognizer(read=lambda _: "瘦削的"))
+    for _ in range(SECOND):
+        archivist.look(replace(looks.target(), name=whole))
+    archivist.close()
+    assert archive.db.query(MONSTERS) == [(1, None, 3, "candidate", None)]
+
+
 # --- how much it takes ----------------------------------------------------------------------------
 
 
@@ -334,6 +401,21 @@ def test_who_struck_first_and_how_it_ended(archive: ArchiveRig) -> None:
     assert fight(archive, *gone) == ("defeated", 1, 58, 2, "target")
 
 
+def test_it_struck_first_although_the_damage_was_read_later(archive: ArchiveRig) -> None:
+    looks = LookMaker()
+    (hit,) = looks.target(damage=29).hits
+    unread = hit.model_copy(update={"hp_after": None, "damage": None, "flash": True})
+    row = fight(
+        archive,
+        looks.target(),
+        replace(looks.target(), hits=(unread,)),
+        replace(looks.target(), hits=(hit.model_copy(update={"revision": 2}),)),
+        looks.target(hp=400),
+        *(looks.quiet() for _ in range(round(GONE_S * SECOND) + 1)),
+    )
+    assert row == ("target_gone", 1, 29, 1, "target")
+
+
 def test_we_struck_first(archive: ArchiveRig) -> None:
     looks = LookMaker()
     row = fight(
@@ -386,6 +468,17 @@ def test_a_peaceful_encounter_and_its_map(archive: ArchiveRig) -> None:
         "SELECT maps.name, attacked_us, damage_taken, first_blow FROM encounters "
         "JOIN maps USING (map_id)"
     ) == [("Fractured Ground", 0, 0, None)]
+
+
+def test_a_map_nobody_has_written_yet_is_added(archive: ArchiveRig) -> None:
+    looks = LookMaker()
+    archivist = archive.archivist(looks, READS, current_map=lambda: "Steppe Cross")
+    for _ in range(SECOND):
+        archivist.look(looks.target())
+    archivist.close()
+    assert archive.db.query("SELECT maps.name, tier FROM encounters JOIN maps USING (map_id)") == [
+        ("Steppe Cross", None)
+    ]
 
 
 def test_a_pause_of_the_capture_ends_the_encounter(archive: ArchiveRig) -> None:
