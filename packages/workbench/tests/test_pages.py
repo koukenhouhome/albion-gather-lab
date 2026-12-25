@@ -105,8 +105,8 @@ def test_every_polled_area_has_its_own_id(client: TestClient, path: str) -> None
     areas = re.findall(r'<div\s+id="([^"]+)"\s+class="poll"', html)
     assert "strip" in areas
     assert len(areas) == len(set(areas))
-    # The list of recordings changes only when one is made, so only its strip is polled (#81).
-    assert len(areas) >= (1 if path == "/recordings" else 2)
+    # Recordings (#81) and creatures (#155) change seldom, so only the strip is polled there.
+    assert len(areas) >= (1 if path in ("/recordings", "/knowledge/monsters") else 2)
 
 
 # --- criterion 4: two columns on wide screens ---------------------------------------------------

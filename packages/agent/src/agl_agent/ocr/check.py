@@ -30,6 +30,8 @@ from agl_io.capture import Pixels
 NAME_SHIFT: Final = 2
 """How far the rectangle is moved, in pixels; pictures to check have this margin on every side."""
 _SHIFTS: Final = ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1), (-2, 0), (2, 0), (0, -2), (0, 2))
+NAME_READINGS: Final = len(_SHIFTS)
+"""How many times `check_name` reads a picture."""
 
 CHAR_PITCH: Final = 16
 """From one Chinese character to the next, in pixels."""
@@ -117,13 +119,14 @@ def check_name(recognizer: TextRecognizer, picture: Pixels) -> CheckedName:
         text=text,
         confidence=readings[0].confidence,
         steady=all(reading.text.strip() == text for reading in readings),
-        fits=_fits(text, picture),
+        fits=name_fits(text, picture),
         model=readings[0].model,
         model_version=readings[0].model_version,
     )
 
 
-def _fits(text: str, picture: Pixels) -> bool | None:
+def name_fits(text: str, picture: Pixels) -> bool | None:
+    """`CheckedName.fits`, also for a text read earlier: this only looks at the pixels."""
     if not text or not all("\u4e00" <= char <= "\u9fff" for char in text):
         return None
     if picture.shape[:2] == _BLANK.shape[:2] and not _edge_shown(picture):

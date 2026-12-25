@@ -1,0 +1,48 @@
+{#- Pieces of the knowledge base's pages (Issue #155). `picture`: a stored picture
+(archive.view.Image or none), or why there is none. -#} {% macro picture(image, kind, alt) -%} {% if
+image is none %}<span class="{{ kind }} no-picture">没有</span>{% elif not image.there %}<span
+  class="{{ kind }} no-picture"
+  >图片不在了</span
+>{% else %}<img class="{{ kind }}" src="/knowledge/images/{{ image.sha256 }}" alt="{{ alt }}" />{%
+endif %} {%- endmacro %} {#- `status`: the state of a record, in words and colour. -#} {% macro
+status(monster) -%}
+<span class="status status-{{ monster.status }}">{{ monster.status_text }}</span>
+{%- endmacro %} {#- `monster_link`: a record by number and name. -#} {% macro monster_link(monster)
+-%}
+<a href="/knowledge/monsters/{{ monster.monster_id }}"
+  >#{{ monster.monster_id }} {{ monster.title }}</a
+>
+{%- endmacro %} {#- `proof_link`: a time or a text that leads to the picture of that moment
+(knowledge.Proof). -#} {% macro proof_link(proof, text=none) -%} {% if proof and proof.href %}<a
+  href="{{ proof.href }}"
+  title="{{ proof.text }}"
+  >{{ text or proof.text }}</a
+>{% else %}<span title="{{ proof.text if proof }}">{{ text or (proof.text if proof) }}</span>{%
+endif %} {%- endmacro %} {#- `checks`: why a candidate is one (archive.view.Check). -#} {% macro
+checks(monster) -%}
+<div class="why">
+  <strong>为什么还是候选</strong>
+  <ul>
+    {% for check in monster.checks %}
+    <li class="{{ 'missing' if check.passed is false }}">
+      <span class="mark-sign" aria-hidden="true">{{ check.mark }}</span> {{ check.name }}：{{
+      check.text }}
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="note">
+    {% if monster.portrait is none %}也没有头像，但不影响确认。{% endif
+    %}不用处理：下次遇到并读准了，会自动补上。
+  </p>
+</div>
+{%- endmacro %} {#- `hints`: records a person should compare (archive.view.Hint). -#} {% macro
+hint_list(hints) -%}
+<ul class="hints">
+  {% for hint in hints %}
+  <li class="{{ 'likely' if hint.likely else 'note' }}">
+    {% for monster in hint.monsters %}{{ monster_link(monster) }}{% if not loop.last %} 和 {% endif
+    %}{% endfor %}：{{ hint.text }}
+  </li>
+  {% endfor %}
+</ul>
+{%- endmacro %}

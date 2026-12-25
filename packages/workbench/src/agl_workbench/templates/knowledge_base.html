@@ -1,0 +1,17 @@
+{#- Every page of the knowledge base (Issue #155): its tabs, and why there is nothing to show. A
+page fills the block `knowledge`. -#} {% extends "base.html" %} {% block main_class %}knowledge{%
+endblock %} {% block content %}
+<nav class="tabs" aria-label="知识库">
+  {% for item in tabs %}
+  <a href="{{ item.path }}" aria-current="{{ 'true' if item.path == tab else 'false' }}"
+    >{{ item.label }}</a
+  >
+  {% endfor %}
+</nav>
+{% if unreadable %}
+<h1>现在看不了档案</h1>
+<p class="alert-text" role="status">{{ unreadable }}</p>
+<p class="note">只影响知识库，其他页面和急停照常。</p>
+{% else %} {% block knowledge %}{% endblock %} {% endif %}
+<script src="/static/knowledge.js" defer></script>
+{% endblock %}
