@@ -76,7 +76,7 @@ import os
 import queue
 import threading
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from types import TracebackType
@@ -169,6 +169,8 @@ class Reason(StrEnum):
     NO_FRESH_FRAME = "no_fresh_frame"
     FRAME_SIZE_CHANGED = "frame_size_changed"
     TARGET_CHANGED = "target_changed"
+    SITUATION_CHANGED = "situation_changed"
+    """The caller's own last look before sending (`execute(last_look=...)`) said no."""
     RATE_LIMITED = "rate_limited"
     HARD_RATE_LIMIT = "hard_rate_limit"
     CURSOR_MISMATCH = "cursor_mismatch"
@@ -724,8 +726,21 @@ class InputController:
 
     # --- actions -----------------------------------------------------------------------------
 
-    def execute(self, intent: ActionIntent, lease: Lease) -> ExecutionResult:
+    def execute(
+        self,
+        intent: ActionIntent,
+        lease: Lease,
+        *,
+        max_frame_age_s: float | None = None,
+        last_look: Callable[[], str | None] | None = None,
+    ) -> ExecutionResult:
         """Check and run one intent. Never raises for a refusal: the result says why.
+
+        For a key press, which has no place in the picture to compare (Issue #140): with
+        `max_frame_age_s` the frame the intent is based on and the newest one may be no older than
+        that, on top of the configured limits, and `last_look` is asked right before the preflight
+        whether the reason for the action still stands. It says why not, or None; when it fails,
+        nothing is sent either. Neither can loosen a check, and without them nothing changes.
 
         It raises `OSError` only if the audit log fails part-way (e.g. the disk fills up after the
         check), and re-raises whatever interrupted a running action after releasing everything.
@@ -750,12 +765,16 @@ class InputController:
             )
         try:
             ops = plan(intent.action)
+            why = None if last_look is None else _asked(last_look)
             with self._lock:
                 self._drain()
                 now = self._clock.now_ns()
                 self._tick(now)
                 try:
-                    self._preflight(intent, lease, ops, now)
+                    self._check_running(intent, lease)  # a lost lease is the better reason
+                    if why is not None:
+                        raise _Refusal(Reason.SITUATION_CHANGED, why)
+                    self._preflight(intent, lease, ops, now, max_frame_age_s)
                 except _Refusal as refusal:
                     return self._finish(
                         intent, AuditOutcome.REJECTED, refusal.reason, refusal.detail
@@ -983,7 +1002,14 @@ class InputController:
                 raise _Refusal(revoked[1], f"the lease was revoked: {revoked[2]}")
             raise _Refusal(Reason.NO_LEASE, "the lease was revoked, released or expired")
 
-    def _preflight(self, intent: ActionIntent, lease: Lease, ops: list[Op], now: int) -> None:
+    def _preflight(
+        self,
+        intent: ActionIntent,
+        lease: Lease,
+        ops: list[Op],
+        now: int,
+        max_frame_age_s: float | None,
+    ) -> None:
         self._check_running(intent, lease)
         reserved = self._config.hotkey.scan_code
         if any(key.scan_code == reserved for op in ops for key in keys(op.kind)):
@@ -993,7 +1019,7 @@ class InputController:
         geometry = self._game_geometry()
         for op in ops:
             self._check_points(points(op.kind), geometry)
-        self._check_frames(intent, ops, now, geometry)
+        self._check_frames(intent, ops, now, geometry, max_frame_age_s)
         self._check_rate(ops, now, step_count(intent.action))
 
     def _check_releases(self, ops: list[Op]) -> None:
@@ -1065,26 +1091,29 @@ class InputController:
                     pass
 
     def _check_frames(
-        self, intent: ActionIntent, ops: list[Op], now: int, geometry: ClientGeometry
+        self,
+        intent: ActionIntent,
+        ops: list[Op],
+        now: int,
+        geometry: ClientGeometry,
+        max_age_s: float | None,
     ) -> None:
         config = self._config
+        oldest_s, latest_s = config.frame_max_age_s, config.latest_frame_max_age_s
+        if max_age_s is not None:
+            oldest_s, latest_s = min(oldest_s, max_age_s), min(latest_s, max_age_s)
         based = self._frames.frame(intent.based_on)
         if based is None:
             raise _Refusal(Reason.FRAME_UNKNOWN, f"frame {intent.based_on.frame_id} is not kept")
         age_s = (now - based.meta.ts.monotonic_ns) / _S
-        if age_s > config.frame_max_age_s:
+        if age_s > oldest_s:
             raise _Refusal(
                 Reason.FRAME_STALE,
-                f"based on a frame {age_s:.1f} s old (max {config.frame_max_age_s:g})",
+                f"based on a frame {age_s:.1f} s old (max {oldest_s:g})",
             )
         latest = self._frames.latest()
-        if (
-            latest is None
-            or (now - latest.meta.ts.monotonic_ns) / _S > config.latest_frame_max_age_s
-        ):
-            raise _Refusal(
-                Reason.NO_FRESH_FRAME, f"no frame in the last {config.latest_frame_max_age_s:g} s"
-            )
+        if latest is None or (now - latest.meta.ts.monotonic_ns) / _S > latest_s:
+            raise _Refusal(Reason.NO_FRESH_FRAME, f"no frame in the last {latest_s:g} s")
         targets = [point for op in ops for point in press_points(op.kind)]
         if not targets:
             return
@@ -1512,6 +1541,14 @@ def _clear_detail(what: str, cause: StopCause | None, consent: str, reason: str)
         f"{what}; cause={cause or 'none'}; consent={consent[:MAX_CONSENT_CHARS]!r}; "
         f"reason={reason[:MAX_CONSENT_CHARS]!r}"
     )
+
+
+def _asked(last_look: Callable[[], str | None]) -> str | None:
+    """Its answer; a failure is a no."""
+    try:
+        return last_look()
+    except Exception as exc:
+        return f"the last look failed: {type(exc).__name__}: {exc}"
 
 
 def _raw(key: Key, down: bool) -> RawKey:

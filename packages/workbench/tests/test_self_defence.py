@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from agl_agent.policy import DefenceRule, FightRule, TargetVerdict
+from agl_agent.policy import DefenceRule, FightRule, Look, TargetVerdict
 from agl_agent.state.chat import ChatLine
 from agl_agent.state.combat import CombatWatcher, Watched
 from agl_agent.state.combat.testing import Skills, draw_hud
@@ -34,12 +34,13 @@ from agl_io.capture import Frame, Pixels
 from agl_io.input import AuditLog, Lease, LeaseDeniedError, Reason
 from agl_io.testing import GEOMETRY, make_frame
 from agl_workbench import self_defence
-from agl_workbench.agent_host import AgentOutcome, AgentPort
+from agl_workbench.agent_host import AgentLostInput, AgentOutcome, AgentPort
 from agl_workbench.agent_task import KEY_MS, RuleAgentTask, WorkbenchIO
 from agl_workbench.decisions import DecisionLog
 from agl_workbench.keys import key_named
 from agl_workbench.reconcile import reconcile
 from agl_workbench.self_defence import (
+    GUARD_FRESH_S,
     MAX_FIGHT_S,
     NOT_HERE,
     NOT_RELEASED,
@@ -82,6 +83,10 @@ def ready(rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch) -> Iterator[Workbe
     yield rig
     if own:
         rig.workbench.close()
+
+
+def yes(_look: Look) -> str | None:
+    return None
 
 
 def fighting(hp: str = FULL, target_hp: str | None = "171/171") -> Pixels:
@@ -153,7 +158,7 @@ def test_while_locked_a_press_and_a_defended_lease_are_refused_too(ready: Workbe
     io = WorkbenchIO(ready.workbench, port, self_defence=True)
     look = io.look()
     with pytest.raises(SelfDefenceRefusedError):
-        io.press(look, FightKey.SKILL_Q, "strike", "attack_q: test", "it hurts")
+        io.press(look, FightKey.SKILL_Q, "strike", "attack_q: test", "it hurts", yes)
     assert ready.input.events == []
     assert ready.decisions.records == []
 
@@ -174,7 +179,7 @@ def test_a_run_started_without_it_cannot_press(ready: WorkbenchRig) -> None:
     port, _ = agent_lease(ready, defended=False)
     io = WorkbenchIO(ready.workbench, port)
     with pytest.raises(SelfDefenceRefusedError, match="without self-defence"):
-        io.press(io.look(), FightKey.SPACE, "strike", "attack_basic: test", "it hurts")
+        io.press(io.look(), FightKey.SPACE, "strike", "attack_basic: test", "it hurts", yes)
 
 
 def test_the_mcp_tool_and_the_page_say_why(client: TestClient, ready: WorkbenchRig) -> None:
@@ -383,6 +388,7 @@ def play_until(rig: WorkbenchRig, picture: Pixels, condition: Callable[[], bool]
         assert time.monotonic() < deadline, [r.reason for r in decided(rig)]
         rig.clock.advance(0.05)
         rig.push(pixels=picture)
+        rig.workbench.guard_once()  # as its thread does
         time.sleep(0.02)
 
 
@@ -487,3 +493,157 @@ def test_the_status_shows_the_fight(ready: WorkbenchRig) -> None:
     play_until(ready, fighting(), lambda: not ready.workbench.agent_status().running)
     assert _keys(ready) == []  # the chat line cannot be judged yet
     assert decided(ready)[-1].reason.startswith(DefenceRule.FIGHT_BLOCKED)
+
+
+# --- the safety review of 2026-12-25 ------------------------------------------------------------
+
+
+def first_key_on_a_slow_disk(
+    rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch, seconds: float, then: Pixels
+) -> InputAudit:
+    """Writing the record of an attack takes this long, and the picture changes meanwhile; frames
+    and the guard go on. What became of the first key."""
+    append = rig.decisions.append
+    showing = fighting()
+
+    def slow(record: DecisionRecord) -> None:
+        nonlocal showing
+        append(record)
+        if record.kind is DecisionKind.INPUT:
+            showing = then
+            until_ns = rig.clock.now_ns() + round(seconds * 1e9)
+            while rig.clock.now_ns() < until_ns:
+                time.sleep(0.002)
+
+    monkeypatch.setattr(rig.decisions, "append", slow)
+    defend(rig)
+    deadline = time.monotonic() + 2 * WAIT_S
+    while not _keys(rig):
+        assert time.monotonic() < deadline, [r.reason for r in decided(rig)]
+        rig.clock.advance(0.05 if showing is not then or seconds < 1 else STEP_S)
+        rig.push(pixels=showing)
+        rig.workbench.guard_once()
+        time.sleep(0.01)
+    rig.workbench.agent.close()
+    return _keys(rig)[0]
+
+
+@pytest.mark.usefixtures("released")
+@pytest.mark.parametrize("seconds", [0.1, 1, 5, 25])
+@pytest.mark.parametrize("what", ["over", "selected"])
+def test_a_key_does_not_go_out_on_an_old_picture(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch, seconds: float, what: str
+) -> None:
+    then = draw_hud(target_hp="171/171" if what == "selected" else None, skills=Skills.READY)
+    first = first_key_on_a_slow_disk(ready, monkeypatch, seconds, then)
+    assert (first.outcome, first.reason) == (AuditOutcome.REJECTED, Reason.SITUATION_CHANGED)
+    assert not ready.input.events
+
+
+@pytest.mark.usefixtures("released")
+def test_a_key_is_refused_when_its_own_frame_is_old_though_the_fight_goes_on(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = first_key_on_a_slow_disk(ready, monkeypatch, 1, fighting())
+    assert (first.outcome, first.reason) == (AuditOutcome.REJECTED, Reason.FRAME_STALE)
+
+
+@pytest.mark.usefixtures("released")
+def test_no_key_without_a_guard_at_work(ready: WorkbenchRig) -> None:
+    port, _ = agent_lease(ready, defended=True)
+    io = WorkbenchIO(ready.workbench, port, self_defence=True)
+    ready.push(pixels=fighting())
+    ready.workbench.guard_once()
+    assert io.press(io.look(), FightKey.SPACE, "strike", "attack_basic: test", "it hurts", yes)
+    sent = len(ready.input.events)
+    ready.clock.advance(GUARD_FRESH_S + 0.1)  # the guard's thread hangs; frames keep coming
+    ready.push(pixels=fighting())
+    with pytest.raises(AgentLostInput) as lost:
+        io.press(io.look(), FightKey.SPACE, "strike", "attack_basic: test", "it hurts", yes)
+    assert lost.value.reason == Reason.GUARD_ERROR.value
+    assert len(ready.input.events) == sent
+    assert ready.controller.status().lease_holder is None
+
+
+@pytest.mark.usefixtures("released")
+def test_the_guard_must_have_looked_for_this_lease(ready: WorkbenchRig) -> None:
+    port, _ = agent_lease(ready, defended=True)
+    io = WorkbenchIO(ready.workbench, port, self_defence=True)
+    with pytest.raises(AgentLostInput, match="this lease yet"):
+        io.press(io.look(), FightKey.SPACE, "strike", "attack_basic: test", "it hurts", yes)
+
+
+def test_the_guard_survives_a_failing_question_about_claudes_old_lease(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ready.workbench.acquire_input()
+    assert show(ready, draw_hud(target_hp="171/171"), STEP_S) is Reason.ENGAGED
+    holds = ready.controller.holds_lease
+    asked: list[Lease] = []
+
+    def broken(lease: Lease) -> bool:
+        asked.append(lease)
+        if lease.holder is Issuer.CLAUDE:
+            raise RuntimeError("broken")
+        return holds(lease)
+
+    ready.push(pixels=draw_hud())
+    monkeypatch.setattr(ready.controller, "holds_lease", broken)
+    assert ready.workbench.guard_once() is None  # it does not raise
+    agent_lease(ready, defended=False)
+    assert show(ready, fighting(), STEP_S) is Reason.ENGAGED  # and still looks after the agent
+    assert asked
+
+
+def test_the_guards_thread_outlives_whatever_it_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = WorkbenchRig(tmp_path)
+    monkeypatch.setattr(rig.workbench, "_background", True)
+    calls: list[int] = []
+
+    def broken() -> None:
+        calls.append(1)
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(rig.workbench, "guard_once", broken)
+    rig.workbench.start()
+    try:
+        deadline = time.monotonic() + WAIT_S
+        while len(calls) < 3:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+    finally:
+        rig.workbench.close()
+
+
+def test_the_status_and_the_pages_say_whether_the_guard_is_at_work(
+    client: TestClient, ready: WorkbenchRig
+) -> None:
+    ready.workbench.acquire_input()
+    ready.workbench.guard_once()
+    assert ready.workbench.input_status().guard_looked_ago_s == 0
+    assert "正在工作" in client.get("/status").text
+    ready.clock.advance(5)
+    assert ready.workbench.input_status().guard_looked_ago_s == 5
+    assert "没有在工作，上次检查在 5 秒前" in client.get("/status").text
+    assert "上次检查在 5 秒前，请重启工作台" in client.get("/systems/state").text
+
+
+def test_a_pause_between_two_quiet_looks_is_not_the_end_of_a_fight() -> None:
+    guard = FightGuard()
+    number = 0
+
+    def look(second: float, fight: bool) -> str | None:
+        nonlocal number
+        number += 1
+        pixels = fighting() if fight else draw_hud()
+        frame = make_frame(number, round(second * 1e9), GEOMETRY, pixels=pixels)
+        return guard.look(frame, fight, round(second * 1e9))
+
+    for second in (0, 0.1, 0.2, 0.3):
+        assert look(second, True) is None
+    assert look(10, False) is None
+    assert look(15, False) is None  # nobody saw the five seconds between
+    assert look(15.1, True) is None
+    assert "has lasted" in (look(30.5, True) or "")

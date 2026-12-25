@@ -72,7 +72,7 @@ def test_the_page_has_its_three_parts(rig: WorkbenchRig, client: TestClient) -> 
         "安全限制",
         "采矿：22 条",
         "反击：14 条",
-        "采矿途中自卫：9 条",
+        "采矿途中自卫：10 条",
     ):
         assert text in html
     assert 'src="/static/systems.js"' in html
@@ -322,9 +322,16 @@ def test_the_fight_rules_are_marked_as_shadow_mode(rig: WorkbenchRig, client: Te
     limits = {limit.key: limit for limit in view(rig).limits}
     assert limits["self_defence"].now.text == "关闭，影子模式"
     assert "锁着，要求打开也会被拒绝" in limits["self_defence"].now.detail
-    assert "采矿途中自卫：9 条，锁着，现在打不开" in html
+    assert "采矿途中自卫：10 条，锁着，现在打不开" in html
     assert limits["fight_guard"].now.text == "用不到"
-    assert [s.value for s in limits["fight_guard"].settings] == ["50%", "30 秒", "2 秒", "2 秒"]
+    assert [s.value for s in limits["fight_guard"].settings] == [
+        "50%",
+        "30 秒",
+        "2 秒",
+        "2 秒",
+        "0.5 秒前",
+        "0.3 秒",
+    ]
     assert "没有启用数据库，认不出目标" in limits["self_defence"].now.detail
     assert "不在允许反击的地图" in limits["self_defence"].now.detail
 

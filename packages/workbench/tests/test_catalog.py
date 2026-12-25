@@ -30,7 +30,7 @@ def test_the_catalog_and_the_code_agree() -> None:
     assert {family: len(rules) for family, rules in catalog.rules.items()} == {
         "gather": 22,
         "fight": 14,
-        "defence": 9,
+        "defence": 10,
     }
 
 

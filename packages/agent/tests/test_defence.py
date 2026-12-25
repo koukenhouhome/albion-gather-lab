@@ -4,7 +4,9 @@
 Nothing here can send input: the agent only talks to a fake `DefenceIO`.
 """
 
-from dataclasses import dataclass, field
+import contextlib
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pytest
@@ -19,6 +21,7 @@ from agl_agent.policy import (
     DefendingAgent,
     Errand,
     FightRule,
+    FightSight,
     Look,
     Note,
     Rule,
@@ -77,7 +80,7 @@ class Game:
     hp: int | None = 2307
     mp: int = 352
     target: tuple[int, int] | None = None
-    target_energy: int = 138
+    target_energy: int | None = 138
     archive: TargetVerdict = POACHER
     map_allowed: bool = True
     busy: str | None = None
@@ -85,6 +88,7 @@ class Game:
     shift: Shift | None = field(default_factory=lambda: Shift(0, 0))
     errand: Errand | None = field(default_factory=lambda: Errand(WorldPoint(0, 0), NODE))
     accepts: bool = True
+    clicked_ns: int | None = None
     pressed: list[tuple[float, FightKey]] = field(default_factory=list[tuple[float, FightKey]])
     notes: list[Note] = field(default_factory=list[Note])
 
@@ -126,7 +130,7 @@ class Game:
                 if target is None
                 else TargetReading(
                     hp=gauge(*target),
-                    mp=gauge(self.target_energy, self.target_energy),
+                    mp=gauge(self.target_energy, self.target_energy or 0),
                     level=3,
                     level_confidence=1.0,
                 ),
@@ -143,7 +147,7 @@ class Game:
     def look(self) -> Turn:
         self.now += LOOK_S
         self.frame += 1
-        sight = self.sight()
+        sight = replace(self.sight(), clicked_ns=self.clicked_ns)
         turn = self.defence.step(sight)
         for decision in turn.decisions:
             if isinstance(decision, Note):
@@ -201,7 +205,7 @@ def test_an_attacker_is_struck_and_the_effect_written_down(game: Game) -> None:
     turn = game.look()
     assert turn.holds
     assert game.pressed == [(100.1, FightKey.SKILL_Q)]
-    assert game.rules == [FightRule.FIGHT_START]
+    assert game.rules == [DefenceRule.FIGHT_BEGAN, FightRule.FIGHT_START]
     game.watch(0.4)
     assert len(game.pressed) == 1  # one attack in 0.7 s
     game.target, game.mp = (311, 480), 344
@@ -260,6 +264,16 @@ def test_a_picture_the_tree_does_not_know_stops_the_keys(game: Game) -> None:
     assert len(game.pressed) == 1
     assert game.handed_back == DefenceRule.FIGHT_BLOCKED
     assert "the picture is unknown" in game.notes[-1].reason
+
+
+def test_nothing_is_pressed_before_the_targets_bars_are_read(game: Game) -> None:
+    game.target_energy = None  # it may be one that cannot strike
+    game.attacked()
+    game.watch(0.3)
+    assert game.pressed == []
+    game.target_energy = 138
+    game.look()
+    assert len(game.pressed) == 1
 
 
 def test_an_attack_goes_out_once_the_way_is_clear(game: Game) -> None:
@@ -415,6 +429,9 @@ class FakeWorld:
         self.frame_id = 0
         self.log: list[str] = []
         self.clicks: list[tuple[ClientPoint, str]] = []
+        self.asked: list[str | None] = []
+        self.writing: Callable[[], None] = lambda: None
+        """What happens while the decision of a key press is written down."""
         self._until = self.now_ns + round(script[0][0] * 1e9)
         self._clock = SessionClock(lambda: self.now_ns)
         self._probe = GameProbe(
@@ -456,7 +473,19 @@ class FakeWorld:
         self.clicks.append((at, reason))
         return True
 
-    def press(self, look: Look, key: FightKey, decision: str, reason: str, expect: str) -> bool:
+    def press(
+        self,
+        look: Look,
+        key: FightKey,
+        decision: str,
+        reason: str,
+        expect: str,
+        still: Callable[[Look], str | None],
+    ) -> bool:
+        self.writing()
+        self.asked.append(still(self.look()))
+        if self.asked[-1] is not None:
+            return False
         self.log.append(f"press {key}")
         return True
 
@@ -690,8 +719,164 @@ def test_obstacles_that_take_turns_add_up(game: Game) -> None:
     turn = Turn()
     for number in range(60):
         game.busy = "a cast bar is up" if number % 2 else None
+        game.target_energy = 138 if number % 2 else 0
         turn = game.look()
         if turn.finish:
             break
     assert turn.finish
     assert game.handed_back == DefenceRule.FIGHT_BLOCKED
+
+
+# --- the safety review of 2026-12-25 ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("standing", list(TargetStanding))
+def test_a_harmless_creature_is_waited_out_whoever_it_is(
+    game: Game, standing: TargetStanding
+) -> None:
+    game.archive = TargetVerdict(standing)
+    game.target_energy = 0
+    game.attacked((20, 20))
+    assert not game.watch(3.9).finish
+    assert game.watch(0.5).finish
+    assert game.handed_back == DefenceRule.FIGHT_BLOCKED
+    assert game.pressed == []
+
+
+def test_a_harmless_creature_is_waited_out_whatever_is_in_the_way(game: Game) -> None:
+    game.chat = ChatLine.UNKNOWN
+    game.target_energy = 0
+    game.attacked((20, 20))
+    assert not game.watch(3.9).finish
+
+
+def test_a_fight_that_begins_on_an_unknown_picture_is_not_lost(game: Game) -> None:
+    game.known = False
+    game.attacked()
+    game.watch(0.6)
+    assert game.defence.mode is DefenceMode.FIGHT
+    game.known = True
+    game.look()
+    assert len(game.pressed) == 1
+
+
+def test_a_stop_of_the_fight_rules_hands_back_at_once_even_on_an_unknown_picture(
+    game: Game,
+) -> None:
+    game.known = False
+    game.map_allowed = False
+    game.attacked()
+    assert game.look().finish
+    assert game.handed_back == FightRule.FIGHT_MAP_NOT_ALLOWED
+
+
+def test_fight_rules_that_have_stopped_unheard_end_the_run(game: Game) -> None:
+    game.attacked()
+    game.look()
+    sight = replace(game.sight(), map_allowed=False)
+    ns = round(game.now * 1e9) + 1
+    later = Timestamp(monotonic_ns=ns, session_ns=ns)
+    game.defence.fight.step(
+        FightSight(sight.reading.model_copy(update={"ts": later, "glow_at": later}))
+    )
+    assert game.look().finish
+    assert game.handed_back == DefenceRule.FIGHT_BLOCKED
+    assert "stopped already" in game.notes[-1].reason
+
+
+def test_no_key_goes_with_a_hand_back(game: Game) -> None:
+    """Looks 0.8 s apart, as on a busy machine: every one of them is due for an attack."""
+    game.accepts = False
+    game.attacked()
+    tried = 0
+    turn = Turn()
+    for _ in range(6):
+        game.now += 0.7
+        turn = game.look()
+        tried += sum(isinstance(d, Press) for d in turn.decisions)
+        if turn.finish:
+            break
+    assert game.handed_back == DefenceRule.KEYS_REFUSED
+    assert not any(isinstance(d, Press) for d in turn.decisions)
+    assert tried == 3
+
+
+@pytest.mark.parametrize(
+    ("ago_s", "said"),
+    [(1.5, "yes (the last one 1.5 s before)"), (5.0, "no (the last one 5.0 s"), (None, "no (no")],
+)
+def test_a_fight_says_whether_the_agent_had_clicked(
+    game: Game, ago_s: float | None, said: str
+) -> None:
+    if ago_s is not None:
+        game.clicked_ns = round((game.now + LOOK_S - ago_s) * 1e9)
+    game.attacked()
+    game.look()
+    assert game.rules[0] == DefenceRule.FIGHT_BEGAN
+    assert said in game.notes[0].reason
+    assert len(game.pressed) == 1  # struck back at either way: the user's decision
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"glow": False}, "no fight"),
+        ({"target": None}, "no fight"),
+        ({"target": (514, 514)}, "another target"),
+        ({"archive": TargetVerdict(TargetStanding.CONFIRMED, "纵火者")}, "another target"),
+        ({"archive": TargetVerdict(TargetStanding.UNKNOWN)}, "another target"),
+        ({"target": (0, 480)}, "dead"),
+        ({"busy": "a panel is open"}, "a panel"),
+        ({"chat": ChatLine.UNKNOWN}, "chat"),
+        ({"known": False}, "unknown"),
+        ({"map_allowed": False}, "map"),
+        ({"hp": 1100}, "too low"),
+        ({"hp": None}, "cannot be read"),
+        ({"target_energy": 0}, "cannot strike"),
+        ({}, None),
+        ({"target": (300, 480)}, None),
+    ],
+)
+def test_the_last_look_before_a_key(
+    game: Game, change: dict[str, object], said: str | None
+) -> None:
+    game.attacked()
+    game.now += LOOK_S
+    before = game.sight()
+    press = game.defence.step(before).decisions[-1]
+    assert isinstance(press, Press)
+    for name, value in change.items():
+        setattr(game, name, value)
+    why = game.defence.still(press, before, game.sight())
+    assert why is None if said is None else said in (why or "")
+
+
+def test_the_agent_asks_again_before_the_key_and_notes_its_own_click() -> None:
+    """The script goes on while the decision is written down: the fight is over by then."""
+    quiet = draw_hud(skills=Skills.READY)
+    world = FakeWorld(
+        (3.0, quiet),
+        (30.0, draw_hud(glow=True, target_hp="171/171", skills=Skills.READY)),
+    )
+    begun: list[str] = []
+    before = world.record
+
+    def record(*args: object) -> None:
+        before(*args)  # type: ignore[arg-type]
+        reason = str(args[3])
+        if reason.startswith(DefenceRule.FIGHT_BEGAN):
+            begun.append(reason)
+
+    def fight_ends() -> None:
+        world.script[0] = (3.0, quiet)
+
+    world.record = record  # type: ignore[method-assign]
+    world.writing = fight_ends
+    with contextlib.suppress(Stopped):
+        DefendingAgent(
+            FakeNodeDetector(detections=[NEAR]), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0
+        ).run(world)
+    assert world.asked
+    assert "no fight" in (world.asked[0] or "")
+    assert not any(entry.startswith("press") for entry in world.log)
+    assert "own click within 2 s before: " in begun[0]

@@ -34,7 +34,14 @@ from agl_agent.policy import (
 from agl_agent.state import GAME_TREE, Layer, Scene
 from agl_contracts import ClientPoint
 from agl_io.input import HARD_RATE_LIMIT_PER_S, SafetyConfig
-from agl_workbench.self_defence import MAX_FIGHT_S, MAX_UNREADABLE_S, MIN_HEALTH, OVER_S
+from agl_workbench.self_defence import (
+    GUARD_FRESH_S,
+    KEY_FRAME_AGE_S,
+    MAX_FIGHT_S,
+    MAX_UNREADABLE_S,
+    MIN_HEALTH,
+    OVER_S,
+)
 
 CATALOG_PATH: Final = Path(__file__).with_name("catalog.toml")
 
@@ -196,6 +203,8 @@ class RunSettings:
             "fight_guard.max_fight_s": MAX_FIGHT_S,
             "fight_guard.max_unreadable_s": MAX_UNREADABLE_S,
             "fight_guard.over_s": OVER_S,
+            "fight_guard.fresh_s": GUARD_FRESH_S,
+            "fight_guard.key_frame_age_s": KEY_FRAME_AGE_S,
             **_fields("input", self.input),
             "input.hard_rate_per_s": HARD_RATE_LIMIT_PER_S,
             "guard.interval_s": self.guard_interval_s,

@@ -40,7 +40,7 @@ from agl_workbench.live import STALE_READING_S, gauge_text
 from agl_workbench.nodes_seen import NodesSeen
 from agl_workbench.self_defence import locked
 from agl_workbench.service import Workbench
-from agl_workbench.status import WorkbenchStatus
+from agl_workbench.status import GUARD_SILENT_S, WorkbenchStatus
 from agl_workbench.triggers import RuleHistory, Trigger
 
 PEEK_AGE_S: Final = 1.5
@@ -399,7 +399,7 @@ class SystemsMonitor:
             ),
             Limit.FRESH: fresh,
             Limit.RATE: Now(f"每秒 {settings.input.rate_per_s:g} 次", "on"),
-            Limit.GUARD: (Now("有人持有租约时才看") if holder is None else Now("正在看", "on")),
+            Limit.GUARD: _guard_now(status),
             Limit.FIGHT_GUARD: _fight_guard_now(status),
             Limit.SELF_DEFENCE: self._self_defence_now(status),
         }
@@ -471,8 +471,20 @@ class SystemsMonitor:
         return FamilyView(name, mode, len(texts), tuple(groups))
 
 
+def _guard_now(status: WorkbenchStatus) -> Now:
+    ago = status.input.guard_looked_ago_s
+    if ago is not None and ago > GUARD_SILENT_S:
+        return Now("没有在工作", "alert", f"上次检查在 {ago:.0f} 秒前，请重启工作台")
+    if status.input.lease_holder is None:
+        return Now("有人持有租约时才看")
+    return Now("还没有检查过", "alert") if ago is None else Now("正在看", "on")
+
+
 def _fight_guard_now(status: WorkbenchStatus) -> Now:
     agent = status.agent
+    guard = _guard_now(status)
+    if guard.dot == "alert":
+        return guard
     if agent.running and agent.self_defence and status.input.lease_holder is Issuer.AGENT:
         return Now("正在看", "on")
     return Now("用不到", "off", "没有打开自卫的 agent，看到目标或战斗就收回租约")

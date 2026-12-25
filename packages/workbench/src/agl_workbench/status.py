@@ -85,6 +85,9 @@ PAUSE_ONLY: Final = "physical Pause key, pressed by the user"
 PAUSE_OR_CONSENT: Final = "physical Pause key, or clear_stop with the user's consent"
 
 
+GUARD_SILENT_S: Final = 1.0
+
+
 class InputStatus(_Status):
     emergency_stopped: bool
     clear_stop_with: Literal[
@@ -102,6 +105,10 @@ class InputStatus(_Status):
     lease_left_s: float | None
     monitor_alive: bool
     """Whether the keyboard and mouse hooks run; without them the Pause key goes unseen."""
+    guard_looked_ago_s: float | None = None
+    """How long ago the workbench's guard finished a check, with or without a lease to check; None
+    before the first. It does so several times a second: more than `GUARD_SILENT_S` means that
+    it is stuck or gone (Issue #140)."""
     since_human_input_s: float | None
     last_lease_end: LeaseEndStatus | None
     """None while no lease of this run has been taken away."""

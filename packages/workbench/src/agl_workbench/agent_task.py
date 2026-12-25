@@ -56,7 +56,7 @@ from agl_contracts import (
 from agl_io.capture import Frame
 from agl_workbench.agent_host import AgentLostInput, AgentPort, AgentStopping
 from agl_workbench.keys import key_named
-from agl_workbench.self_defence import SelfDefenceRefusedError, locked
+from agl_workbench.self_defence import KEY_FRAME_AGE_S, SelfDefenceRefusedError, locked
 
 if TYPE_CHECKING:
     from agl_workbench.service import Workbench
@@ -207,14 +207,28 @@ class WorkbenchIO(DefenceIO):
     def map_allowed(self) -> bool:
         return self._workbench.map_allowed()
 
-    def press(self, look: Look, key: FightKey, decision: str, reason: str, expect: str) -> bool:
-        """The game is not brought to the front for this: behind another window the input layer
+    def press(
+        self,
+        look: Look,
+        key: FightKey,
+        decision: str,
+        reason: str,
+        expect: str,
+        still: Callable[[Look], str | None],
+    ) -> bool:
+        """Writing the record may take seconds on a busy disk, so the newest frame is judged once
+        more after it, right before the key, and the frame it rests on must be young. The guard
+        must be at work for this lease; if it is not, the lease goes.
+
+        The game is not brought to the front for this: behind another window the input layer
         refuses the key, and after a few of those the agent hands back."""
         if (why := locked()) is not None or not self._self_defence:
             raise SelfDefenceRefusedError(why or "this run was started without self-defence")
         frame = look.frame
         if frame is None or look.snapshot.frame is None:
             return False
+        self._guard_at_work()
+        self._port.wait(0)  # says so if that took the lease
         intent_id = f"agent-{uuid.uuid4().hex[:12]}"
         self._workbench.agent_decision(
             DecisionKind.INPUT,
@@ -226,9 +240,27 @@ class WorkbenchIO(DefenceIO):
         )
         scan = FIGHT_KEYS[key]
         hold = KeyHold(scan_code=scan.scan_code, extended=scan.extended, duration_ms=KEY_MS)
-        return self._execute(intent_id, frame, hold)
+        return self._execute(
+            intent_id,
+            frame,
+            hold,
+            max_frame_age_s=KEY_FRAME_AGE_S,
+            last_look=lambda: self._guard_at_work() or still(self.look()),
+        )
 
-    def _execute(self, intent_id: str, frame: Frame, action: Action) -> bool:
+    def _guard_at_work(self) -> str | None:
+        lease = self._port.lease
+        return "no lease" if lease is None else self._workbench.require_guard(lease)
+
+    def _execute(
+        self,
+        intent_id: str,
+        frame: Frame,
+        action: Action,
+        *,
+        max_frame_age_s: float | None = None,
+        last_look: Callable[[], str | None] | None = None,
+    ) -> bool:
         """Send an action whose decision is on record; False when the input layer refused it."""
         intent = ActionIntent(
             intent_id=intent_id,
@@ -237,7 +269,7 @@ class WorkbenchIO(DefenceIO):
             based_on=frame.meta.ref,
             action=action,
         )
-        result = self._port.execute(intent)
+        result = self._port.execute(intent, max_frame_age_s=max_frame_age_s, last_look=last_look)
         self._workbench.save_agent_frames([frame])  # after the input: no delay before it
         return result.outcome is AuditOutcome.EXECUTED
 

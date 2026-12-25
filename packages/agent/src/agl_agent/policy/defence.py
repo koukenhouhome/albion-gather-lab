@@ -18,7 +18,11 @@ it, as plain logic over looks:
   s). One whose energy has a maximum of 0, so far only the groundhog, is waited out for `harmless_s`
   (user, 2026-12-25). Which of two creatures that both strike is doing it cannot be told: the one in
   the frame is struck.
-- **What came of each attack** goes into the decision log.
+- **What came of each attack** goes into the decision log, and with each fight whether the agent had
+  clicked shortly before: a click meant for a node may hit a creature. That it is struck back at all
+  the same is the user's decision (2026-12-25).
+- **Right before a key goes out** the newest picture is judged once more (`Defence.still`): the
+  decision's record is written first, and a busy disk may take seconds.
 - **Going back**: at rest, the node that was being gathered comes first if a live one is seen where
   it should be, else the nearest. Clicks go to nodes detected now, never to a remembered place.
   Health is not waited for (user, 2026-12-25).
@@ -55,15 +59,17 @@ from agl_agent.policy.machine import GatherMachine, GatherParams, Mode, Note, Si
 from agl_agent.policy.motion import Shift, WorldPoint
 from agl_agent.state import ENGAGED, GATHERING, OPERABLE
 from agl_agent.state.chat import ChatCheck, ChatLine, chat_line
-from agl_agent.state.combat import CombatWatcher, SkillBar
+from agl_agent.state.combat import CombatWatcher, SkillBar, SkillBarLook
 from agl_agent.watchdog import transition_cause
 from agl_contracts import (
     DecisionKind,
     FightKey,
+    FrameRef,
     Gauge,
     HudReading,
     Situation,
     StateSnapshot,
+    TargetStanding,
     Timestamp,
 )
 from agl_io.capture import Frame
@@ -75,6 +81,7 @@ FIGHT_TICK_S: Final = 0.1
 class DefenceRule(StrEnum):
     """The names of the rules added here, which the decision records carry like the others."""
 
+    FIGHT_BEGAN = "fight_began"
     SELECTED_ONLY = "selected_only"
     FIGHT_BLOCKED = "fight_blocked"
     KEYS_REFUSED = "keys_refused"
@@ -91,6 +98,9 @@ class DefenceParams:
     fight: FightParams = field(default_factory=FightParams)
     hold_s: float = 2.0
     """A target frame without a glow for this long: nobody attacks, so it is not self-defence."""
+    own_click_s: float = 2.0
+    """A click of the agent's this shortly before a fight goes into its record: it may have hit the
+    creature. It is struck back at all the same (user, 2026-12-25)."""
     blocked_s: float = 2.0
     harmless_s: float = 4.0
     max_fights: int = 10
@@ -106,6 +116,7 @@ class DefenceParams:
     def __post_init__(self) -> None:
         times = (
             self.hold_s,
+            self.own_click_s,
             self.blocked_s,
             self.harmless_s,
             self.effect_s,
@@ -154,6 +165,8 @@ class DefenceSight:
     chat: ChatLine = ChatLine.UNKNOWN
     shift: Shift | None = None
     errand: Errand | None = None
+    clicked_ns: int | None = None
+    """When the agent last clicked, on the same clock as the reading."""
 
 
 class DefenceMode(StrEnum):
@@ -231,16 +244,24 @@ class Defence:
         if self._mode is DefenceMode.FINISHED:
             return Turn(holds=True, finish=True)
         now = sight.reading.ts.monotonic_ns
-        engaged = ENGAGED in sight.snapshot.states
+        # The bars may show the fight on a picture the tree does not know.
+        engaged = ENGAGED in sight.snapshot.states or sight.reading.situation is Situation.FIGHTING
         if self._mode in (DefenceMode.GATHER, DefenceMode.SETTLE) and engaged:
             if self._mode is DefenceMode.GATHER:
                 self.unfinished = None if sight.errand is None else sight.errand.target
             self._enter(DefenceMode.HOLD, now)
         blocked = self._what_blocks(sight)
+        # Nothing is pressed at a creature that cannot strike, so who it is does not matter: it is
+        # waited out for `harmless_s`, whatever the archive says.
+        target = (
+            replace(sight.target, standing=TargetStanding.CONFIRMED)
+            if _harmless(sight.reading)
+            else sight.target
+        )
         said = self.fight.step(
             FightSight(
                 sight.reading,
-                sight.target,
+                target,
                 sight.map_allowed,
                 sight.q_ready,
                 blocked,
@@ -248,11 +269,17 @@ class Defence:
             )
         )
         if self._mode is DefenceMode.HOLD and self.fight.mode is not FightMode.IDLE:
+            began = self._began(sight, now)
             self._enter(DefenceMode.FIGHT, now)
             self._held_ns = None
             self._clear_blocked()
             self._struck = False
             self.fights += 1
+            turn = self._fight(sight, said, blocked, now)
+            return replace(turn, decisions=(began, *turn.decisions))
+        stop = next((note for note in said if note.stops), None)
+        if stop is not None and self._mode is not DefenceMode.FIGHT:
+            return self._hand_back(stop.rule, stop.why, sight)
         match self._mode:
             case DefenceMode.GATHER:
                 return Turn()
@@ -276,12 +303,59 @@ class Defence:
         cause = transition_cause(sight.snapshot)
         if cause is not None:
             return f"the picture is {cause.value}"
+        if _harmless(sight.reading):
+            return HARMLESS  # no key is wanted, so nothing else can be in its way
+        target = sight.reading.target
+        if target is not None and (target.hp.maximum is None or target.mp.maximum is None):
+            return "the target's bars are not read yet"  # nor whether it can strike
         if sight.busy is not None:
             return sight.busy
         if sight.chat is not ChatLine.CLOSED:
             return f"the chat line is not known to be closed ({sight.chat})"
-        if _harmless(sight.reading):
-            return HARMLESS
+        return None
+
+    def _began(self, sight: DefenceSight, now: int) -> Note:
+        """Whether the agent may have drawn the creature itself, for counting such fights later."""
+        first_ns = now if self._held_ns is None else self._held_ns
+        ago_s = None if sight.clicked_ns is None else (first_ns - sight.clicked_ns) / 1e9
+        own = ago_s is not None and ago_s <= self.params.own_click_s
+        when = "no click before" if ago_s is None else f"the last one {ago_s:.1f} s before"
+        return self._note(
+            sight,
+            "a fight begins",
+            f"{DefenceRule.FIGHT_BEGAN}: own click within {self.params.own_click_s:g} s before: "
+            f"{'yes' if own else 'no'} ({when})",
+        )
+
+    def still(self, press: Press, before: DefenceSight, now: DefenceSight) -> str | None:
+        """Right before the key goes out: why `press`, decided on `before`, no longer holds on the
+        newest look, or None. It changes nothing, so the rules see that look in their own turn."""
+        reading = now.reading
+        blocked = self._what_blocks(now)
+        if blocked is not None:
+            return blocked
+        if reading.situation is not Situation.FIGHTING or reading.target is None:
+            return "no fight with a target any more"
+        if not now.map_allowed:
+            return "this map is not known to be one where fighting back is allowed"
+        hp, target = reading.hp, reading.target.hp
+        if hp is None or hp.current is None or not hp.maximum:
+            return "own health cannot be read"
+        if hp.current / hp.maximum < self.params.fight.min_health:
+            return f"own health {hp.current}/{hp.maximum} is too low"
+        was = None if before.reading.target is None else before.reading.target
+        if (
+            now.target.standing is not TargetStanding.CONFIRMED
+            or now.target.name != before.target.name
+            or was is None
+            or target.maximum != was.hp.maximum
+            or reading.target.level != was.level
+        ):
+            return "another target, or one that is not recognised"
+        if not target.current:
+            return "the target is dead"
+        if press.key is FightKey.SKILL_Q and not now.q_ready:
+            return "Q is not ready any more"
         return None
 
     def _hold(self, sight: DefenceSight, engaged: bool, now: int) -> Turn:
@@ -305,6 +379,11 @@ class Defence:
         self, sight: DefenceSight, said: tuple[FightNote, ...], blocked: str | None, now: int
     ) -> Turn:
         decisions: list[Note | Press] = list(self._effects(sight, now))
+        if self.fight.mode is FightMode.STOPPED and not any(note.stops for note in said):
+            # Its stop was said before: whatever hid it, nobody else ends this fight.
+            return self._hand_back(
+                DefenceRule.FIGHT_BLOCKED, "the fight rules have stopped already", sight
+            )
         for note in said:
             if note.rule is FightRule.FIGHT_START and blocked != HARMLESS:
                 self.fights += self._struck
@@ -327,7 +406,8 @@ class Defence:
                 decisions.append(self._decision(note, sight))
         stop = self._stuck(sight, blocked, now)
         if stop is not None:
-            return replace(stop, decisions=(*decisions, *stop.decisions))
+            notes = (d for d in decisions if isinstance(d, Note))  # handing back presses nothing
+            return replace(stop, decisions=(*notes, *stop.decisions))
         return Turn(holds=True, decisions=tuple(decisions))
 
     def _stuck(self, sight: DefenceSight, blocked: str | None, now: int) -> Turn | None:
@@ -481,6 +561,17 @@ class InterruptedGathering(GatherMachine):
     def __init__(self, started: Timestamp, params: GatherParams | None = None) -> None:
         super().__init__(started, params)
         self._unfinished: WorldPoint | None = None
+        self._step_ns = 0
+        self.clicked_ns: int | None = None
+        """The time of the look the last click that went out was decided on."""
+
+    def step(self, sight: Sight) -> Step:
+        self._step_ns = sight.snapshot.ts.monotonic_ns
+        return super().step(sight)
+
+    def click_sent(self) -> None:
+        super().click_sent()
+        self.clicked_ns = self._step_ns
 
     @property
     def errand(self) -> Errand:
@@ -536,9 +627,18 @@ class DefenceIO(AgentIO, Protocol):
         """Whether the player is known to be where self-defence is allowed."""
         ...
 
-    def press(self, look: Look, key: FightKey, decision: str, reason: str, expect: str) -> bool:
-        """Record the decision, then press `key` briefly, based on the look's frame. True when it
-        was sent; False when the input layer refused it."""
+    def press(
+        self,
+        look: Look,
+        key: FightKey,
+        decision: str,
+        reason: str,
+        expect: str,
+        still: Callable[[Look], str | None],
+    ) -> bool:
+        """Record the decision, then press `key` briefly, based on the look's frame. Between the
+        two `still` is asked about the newest look: it says why the key must not go out any more,
+        or None. True when it was sent; False when it was refused."""
         ...
 
 
@@ -564,6 +664,10 @@ class DefendingAgent:
         self._chat = chat
         self._perf_ns = perf_ns
         self.machine: InterruptedGathering | None = None
+        self._hud, self._bar = CombatWatcher("agent"), SkillBar()
+        self._read: tuple[FrameRef, HudReading, SkillBarLook] | None = None
+        """What the last frame showed: they take each frame once, and the look before a key may be
+        the next turn's as well."""
 
     @property
     def mode(self) -> str | None:
@@ -579,13 +683,12 @@ class DefendingAgent:
         machine = InterruptedGathering(look.snapshot.ts, self.params)
         self.machine = machine
         view = View(self._detector)
-        hud, bar = CombatWatcher("agent"), SkillBar()
         turn = Turn()
         while True:
             started = self._perf_ns()
             new_frame, shift = view.move(look)
             if look.frame is not None and new_frame:
-                sight = self._see(io, look, look.frame, shift, hud, bar, machine)
+                sight = self._see(io, look, look.frame, shift, machine)
                 turn = self.defence.step(sight)
                 self._carry_out(io, look, turn, sight)
                 if turn.resumes:
@@ -611,36 +714,43 @@ class DefendingAgent:
         look: Look,
         frame: Frame,
         shift: Shift | None,
-        hud: CombatWatcher,
-        bar: SkillBar,
-        machine: InterruptedGathering,
+        machine: InterruptedGathering | None,
     ) -> DefenceSight:
-        reading = hud.look(frame, datetime.datetime.now().astimezone()).reading
-        skills = bar.look(frame, reading)
-        # Asked all through a fight, also on a look without the glow: the rules judge those too.
-        concerned = ENGAGED in look.snapshot.states or self.defence.mode is not DefenceMode.GATHER
+        if self._read is None or self._read[0] != frame.meta.ref:
+            reading = self._hud.look(frame, datetime.datetime.now().astimezone()).reading
+            self._read = (frame.meta.ref, reading, self._bar.look(frame, reading))
+        _, reading, skills = self._read
         return DefenceSight(
             snapshot=look.snapshot,
             reading=reading,
-            target=(
-                io.target(frame, reading)
-                if concerned and reading.target is not None
-                else UNKNOWN_TARGET
-            ),
-            map_allowed=concerned and io.map_allowed(),
+            target=(io.target(frame, reading) if reading.target is not None else UNKNOWN_TARGET),
+            map_allowed=io.map_allowed(),
             q_ready=skills.q_ready,
             busy=skills.busy,
             chat=self._chat(frame),
             shift=shift,
-            errand=machine.errand,
+            errand=None if machine is None else machine.errand,
+            clicked_ns=None if machine is None else machine.clicked_ns,
         )
 
     def _carry_out(self, io: DefenceIO, look: Look, turn: Turn, sight: DefenceSight) -> None:
         for decision in turn.decisions:
             match decision:
                 case Press():
+
+                    def still(newest: Look, press: Press = decision) -> str | None:
+                        if newest.frame is None:
+                            return "no picture"
+                        now = self._see(io, newest, newest.frame, None, self.machine)
+                        return self.defence.still(press, sight, now)
+
                     if io.press(
-                        look, decision.key, decision.decision, decision.reason, decision.expect
+                        look,
+                        decision.key,
+                        decision.decision,
+                        decision.reason,
+                        decision.expect,
+                        still,
                     ):
                         self.defence.key_sent(decision, sight)
                     else:

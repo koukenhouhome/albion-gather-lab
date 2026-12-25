@@ -8,7 +8,7 @@ act on real pictures, not how a fight led by them would end (#142).
 
 import csv
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -103,7 +103,17 @@ class Recorded:
         self._write(look, f"click {reason.split(':')[0]}")
         return True
 
-    def press(self, look: Look, key: FightKey, decision: str, reason: str, expect: str) -> bool:
+    def press(
+        self,
+        look: Look,
+        key: FightKey,
+        decision: str,
+        reason: str,
+        expect: str,
+        still: Callable[[Look], str | None],
+    ) -> bool:
+        if still(look) is not None:
+            return False
         self._write(look, f"press {key}")
         return True
 

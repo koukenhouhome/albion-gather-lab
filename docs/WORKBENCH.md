@@ -241,7 +241,7 @@ uv run python -m agl_workbench.fight_report --recording i106/s24-22 --files 120-
 
 什么时候改 `catalog.toml`（没改时 `test_catalog.py` 失败，并写明缺哪一条或多了哪一条）：
 
-- 新增、删除或改名一条规则、一个状态、一层，或者一个参数（`GatherParams`、`NodeDoneParams`、`FightParams`、`DefenceParams`、`SafetyConfig`，以及 `agl_workbench.self_defence` 里自卫时守卫的四个数）。
+- 新增、删除或改名一条规则、一个状态、一层，或者一个参数（`GatherParams`、`NodeDoneParams`、`FightParams`、`DefenceParams`、`SafetyConfig`，以及 `agl_workbench.self_defence` 里自卫时守卫的数）。
 - 规则的说明里不写数字，把参数名写进 `params`，页面显示实际的值。每个参数至少要在一处显示。
 - 重新评测以后：改 `score`、`date`、`evidence`；和状态树有关的还要改 `tree_version`。拿不准时写低一级，没有独立测试的不能写 `holdout`。
 - 新增一种安全限制：`agl_workbench.catalog` 的 `Limit`、`catalog.toml` 的 `limits`、`agl_workbench.systems` 的 `_limits_now` 各加一项。
@@ -463,8 +463,11 @@ v0.2 的规则 agent（Issue #89，ADR 0013）作为工作台的托管任务运�
 | agent，自卫关闭 | 收回   | 收回   | 收回                                                            | 收回                 |
 | agent，自卫打开 | 不收回 | 不收回 | **收回**                                                        | 收回                 |
 
-- 守卫自己读血量、自己计时，不用 agent 报的数。30 秒是整场合计，换了怪、目标框闪一下或读数停顿都不重新计（用户 2026-12-25 决定），连续 2 秒看到没有战斗才算脱战，所以连着来几只怪时，守卫可能比 agent 先停手。
+- 守卫自己读血量、自己计时，不用 agent 报的数。30 秒是整场合计，换了怪、目标框闪一下或读数停顿都不重新计（用户 2026-12-25 决定），累计 2 秒看到没有战斗才算脱战（两次检查之间的停顿最多算 0.5 秒），所以连着来几只怪时，守卫可能比 agent 先停手。
 - 收回的原因仍然是 `engaged`，`detail` 以 `self-defence ended by the guard: …` 开头，写明是哪一条。
+- **守卫有没有在工作**：总览页“守卫”一行和检测和规则页的“守卫”会显示；超过 1 秒没有检查就标红，这时请重启工作台。攻击键发出去之前，要求守卫在 0.5 秒内为这个租约检查过，否则收回租约（`guard_error`），不按键。
+- **按键之前再看一眼**：见 `docs/modules/agent.md`“采矿途中自卫”。
+- **由 Claude 打开**：放行以后，Claude 只在你要求时才用 `self_defence`，不需要附上你同意的原文（用户 2026-12-25 决定）。
 - 急停、人类输入暂停、前台检查、频率上限和租约时长都不变。战斗中按键时不会自己把游戏切到前台：游戏在后台时输入层拒绝，连续 3 次就交还。
 
 ## MCP 工具

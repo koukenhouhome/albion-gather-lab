@@ -47,6 +47,14 @@ MAX_UNREADABLE_S: Final = 2.0
 OVER_S: Final = 2.0
 """Neither a target frame nor a glow for this long: the fight is over."""
 
+LONGEST_GAP_S: Final = 0.5
+"""Two looks further apart than this do not show what was between them."""
+GUARD_FRESH_S: Final = 0.5
+"""No key goes out unless the guard has looked for this lease within this long; it looks about seven
+times a second."""
+KEY_FRAME_AGE_S: Final = 0.3
+"""The picture an attack key rests on may be no older than this when the key goes out."""
+
 
 class FightGuard:
     """Judges the frames of one lease. Any thread may call `look`."""
@@ -58,9 +66,11 @@ class FightGuard:
         self._since_ns: int | None = None
         """When the present fight was first seen; None outside a fight. Only the end of the fight
         clears it: not another target, not a missing target frame, not a pause in the looks."""
-        self._quiet_ns: int | None = None
-        """The first of the looks in a row that show the fight as over. Counted from a look, not
-        from the last sign of the fight: a pause in the looks shows nothing."""
+        self._quiet_at: int | None = None
+        """The last look, if it showed the fight as over."""
+        self._quiet_ns = 0
+        """How long the looks in a row have shown it as over. A pause between two of them shows
+        nothing and counts for `LONGEST_GAP_S` at most."""
         self._health_ns = 0
         """The last look with the player's health; the fight's first look before there is one."""
 
@@ -84,12 +94,14 @@ class FightGuard:
                     return None
                 self._since_ns = self._health_ns = now_ns
             if signs or reading.situation is None:  # without the HUD nobody can say it is over
-                self._quiet_ns = None
-            elif self._quiet_ns is None:
-                self._quiet_ns = now_ns
-            elif _s(now_ns - self._quiet_ns) >= OVER_S:
-                self._since_ns = self._quiet_ns = None
-                return None
+                self._quiet_at, self._quiet_ns = None, 0
+            else:
+                if self._quiet_at is not None:
+                    self._quiet_ns += min(now_ns - self._quiet_at, round(LONGEST_GAP_S * 1e9))
+                self._quiet_at = now_ns
+                if _s(self._quiet_ns) >= OVER_S:
+                    self._since_ns, self._quiet_at, self._quiet_ns = None, None, 0
+                    return None
             hp = reading.hp
             if hp is not None and hp.current is not None and hp.maximum:
                 self._health_ns = now_ns
@@ -99,7 +111,7 @@ class FightGuard:
             if blind_s > MAX_UNREADABLE_S:
                 return f"the player's health could not be read for {blind_s:.1f} s"
             lasted_s = _s(now_ns - self._since_ns)
-            if self._quiet_ns is None and lasted_s > MAX_FIGHT_S:
+            if self._quiet_at is None and lasted_s > MAX_FIGHT_S:
                 return f"the fight has lasted {lasted_s:.1f} s, more than {MAX_FIGHT_S:g} s"
             return None
 

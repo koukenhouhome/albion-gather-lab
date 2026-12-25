@@ -850,3 +850,79 @@ def test_audit_problem_says_when_records_cannot_be_written(rig: InputRig) -> Non
     rig.controller.emergency_stop(Actor.CLAUDE, "a record that fails")
     rig.audit.fail = False
     assert "restarted" in (rig.controller.audit_problem() or "")
+
+
+# --- the last look before a key (Issue #140) ----------------------------------------------------
+
+
+def test_a_caller_may_ask_for_a_younger_frame(rig: InputRig) -> None:
+    lease = rig.lease(Issuer.AGENT)
+    old = rig.frame(age_s=1.0)
+    rig.frame()
+    key = KeyTap(scan_code=0x39)
+
+    limited = rig.controller.execute(rig.intent(key, Issuer.AGENT, old), lease, max_frame_age_s=0.3)
+
+    assert_rejected(rig, limited.reason, Reason.FRAME_STALE)
+    assert rig.run(key, lease, Issuer.AGENT, old).ok  # without the limit nothing changed
+
+
+def test_the_newest_frame_must_be_as_young(rig: InputRig) -> None:
+    lease = rig.lease()
+    based_on = rig.frame()
+    rig.clock.advance(0.4)
+    intent = rig.intent(KeyTap(scan_code=0x39), based_on=based_on)
+
+    result = rig.controller.execute(intent, lease, max_frame_age_s=0.45)
+    assert result.ok
+    rig.clock.advance(0.1)
+    late = rig.intent(KeyTap(scan_code=0x39), based_on=based_on)
+    refused = rig.controller.execute(late, lease, max_frame_age_s=0.45)
+    assert refused.reason is Reason.FRAME_STALE
+
+
+def test_a_caller_cannot_ask_for_an_older_frame(rig: InputRig) -> None:
+    old = rig.frame(age_s=30.5)
+    rig.frame()
+    intent = rig.intent(KeyTap(scan_code=0x39), based_on=old)
+
+    result = rig.controller.execute(intent, rig.lease(), max_frame_age_s=99)
+
+    assert_rejected(rig, result.reason, Reason.FRAME_STALE)
+
+
+def test_the_last_look_can_say_no(rig: InputRig) -> None:
+    intent = rig.intent(KeyTap(scan_code=0x39))
+
+    result = rig.controller.execute(intent, rig.lease(), last_look=lambda: "the fight is over")
+
+    assert_rejected(rig, result.reason, Reason.SITUATION_CHANGED)
+    assert rig.outcomes(AuditKind.ACTION) == [(AuditOutcome.REJECTED, "situation_changed")]
+    assert result.detail == "the fight is over"
+
+
+def test_a_failing_last_look_sends_nothing(rig: InputRig) -> None:
+    def broken() -> str | None:
+        raise RuntimeError("no picture")
+
+    result = rig.controller.execute(
+        rig.intent(KeyTap(scan_code=0x39)), rig.lease(), last_look=broken
+    )
+
+    assert_rejected(rig, result.reason, Reason.SITUATION_CHANGED)
+    assert "no picture" in result.detail
+
+
+def test_a_last_look_that_took_long_is_checked_again(rig: InputRig) -> None:
+    """The frame's age counts from the moment of sending, after the look."""
+
+    def slow() -> str | None:
+        rig.clock.advance(1)
+        rig.frame()
+        return None
+
+    result = rig.controller.execute(
+        rig.intent(KeyTap(scan_code=0x39)), rig.lease(), max_frame_age_s=0.3, last_look=slow
+    )
+
+    assert_rejected(rig, result.reason, Reason.FRAME_STALE)

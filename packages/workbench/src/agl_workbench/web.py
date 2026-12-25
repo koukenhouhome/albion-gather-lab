@@ -106,6 +106,7 @@ from agl_workbench.security import BearerToken, LocalOnly
 from agl_workbench.self_defence import SelfDefenceRefusedError, locked
 from agl_workbench.service import AgentUnavailableError, Workbench
 from agl_workbench.status import (
+    GUARD_SILENT_S,
     NO_BACKUP_ROOT,
     PAUSE_OR_CONSENT,
     ArchiveStatus,
@@ -345,6 +346,7 @@ def diagnosis(
     check_disk = "看数据目录所在的磁盘有没有接好、能不能打开"
     return [
         Row("人类输入", "这次运行还没有" if human is None else f"{human:.0f} 秒前"),
+        _guard_row(control),
         Row(
             "上次收回租约",
             _lease_end_text(end, wall),
@@ -395,6 +397,16 @@ def diagnosis(
         text_row(status),
         detector_row(status),
     ]
+
+
+def _guard_row(control: InputStatus) -> Row:
+    """Whether the guard is at work (Issue #140): without it no fight ends a lease."""
+    ago = control.guard_looked_ago_s
+    if ago is None:
+        return Row("守卫", "还没有检查过")
+    if ago > GUARD_SILENT_S:
+        return Row("守卫", f"没有在工作，上次检查在 {ago:.0f} 秒前，请重启工作台", alert=True)
+    return Row("守卫", "正在工作")
 
 
 def _archive_row(archive: ArchiveStatus | None) -> Row:

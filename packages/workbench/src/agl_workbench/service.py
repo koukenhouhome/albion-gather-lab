@@ -179,6 +179,7 @@ from agl_workbench.nodes_seen import NodeWatch
 from agl_workbench.recorder import Recorder, RecordingParams, Via
 from agl_workbench.screenshot import ImageFormat, Region, Screenshot, ScreenshotError, take
 from agl_workbench.self_defence import (
+    GUARD_FRESH_S,
     NOT_HERE,
     FightGuard,
     SelfDefenceRefusedError,
@@ -339,6 +340,8 @@ class Workbench:
         self._guard: threading.Thread | None = None
         self._guarded: tuple[Lease, int] | None = None
         """The lease the guard last looked for and the frame it last judged for it."""
+        self._guard_look: tuple[Lease | None, int] | None = None
+        """The lease the guard last finished a check for (None: nobody's), and when."""
         self._evidence: list[threading.Thread] = []
         """Threads saving frames of revocations; one per revoked lease, joined on close."""
         self._snapshots: OrderedDict[str, tuple[StateSnapshot, Frame | None]] = OrderedDict()
@@ -741,11 +744,37 @@ class Workbench:
 
         Returns why the lease was revoked, or None. The guard thread calls this every
         `GUARD_INTERVAL_S`; tests call it by hand."""
-        with self._lease_lock:
-            lease = self._lease
-        if lease is None or not self._controller.holds_lease(lease):
-            lease = self._agent.lease()  # one lease at a time: Claude's or the agent's
-        return self._check_lease(lease, blind_check=True)
+        try:
+            with self._lease_lock:
+                lease = self._lease
+            if lease is None or not self._holds(lease):
+                lease = self._agent.lease()  # one lease at a time: Claude's or the agent's
+            return self._check_lease(lease, blind_check=True)
+        except Exception as error:  # the thread must live; `require_guard` sees that it is blind
+            print(f"warning: the guard failed: {type(error).__name__}: {error}", file=sys.stderr)
+            return None
+
+    def _holds(self, lease: Lease) -> bool:
+        """Whether Claude's lease is held; a question that fails must not keep the guard from the
+        agent's lease, which `_check_lease` asks about again and fails closed."""
+        try:
+            return self._controller.holds_lease(lease)
+        except Exception:
+            return self._agent.lease() is None
+
+    def require_guard(self, lease: Lease) -> str | None:
+        """Before an attack key: None when the guard has looked for this lease within
+        `GUARD_FRESH_S`. Else takes the lease away and says why (Issue #140)."""
+        seen = self._guard_look
+        if seen is not None and seen[0] == lease:
+            ago_s = (self._now_ns() - seen[1]) / 1e9
+            if ago_s <= GUARD_FRESH_S:
+                return None
+            why = f"the guard has not looked for {ago_s:.1f} s"
+        else:
+            why = "the guard has not looked for this lease yet"
+        self._controller.revoke_lease(Actor.SYSTEM, why, reason=Reason.GUARD_ERROR, lease=lease)
+        return why
 
     def wait_for_evidence(self, timeout_s: float = 5.0) -> None:
         """Wait until the frames of revocations so far are on disk (or failed to be saved)."""
@@ -757,8 +786,11 @@ class Workbench:
         try:
             if lease is None or not self._controller.holds_lease(lease):
                 self._guarded = None
+                self._guard_look = (None, self._now_ns())
                 return None
-            return self._guard_check(lease, blind_check=blind_check)
+            reason = self._guard_check(lease, blind_check=blind_check)
+            self._guard_look = (lease, self._now_ns())
+            return reason
         except Exception as error:  # fail closed: a guard that cannot look must not let input on
             if lease is None:
                 return None
@@ -834,7 +866,8 @@ class Workbench:
 
     def _guard_loop(self) -> None:
         while not self._stop_sampling.wait(GUARD_INTERVAL_S):
-            self.guard_once()
+            with contextlib.suppress(Exception):  # it never raises; should it, the guard goes on
+                self.guard_once()
 
     def status(self) -> WorkbenchStatus:
         probe = self._eyes.probe()
@@ -891,6 +924,11 @@ class Workbench:
             lease_holder=control.lease_holder,
             lease_left_s=_rounded(control.lease_left_s),
             monitor_alive=control.monitor_alive,
+            guard_looked_ago_s=(
+                None
+                if self._guard_look is None
+                else round((self._now_ns() - self._guard_look[1]) / 1e9, 1)
+            ),
             since_human_input_s=_rounded(control.since_human_input_s),
             last_lease_end=_lease_end(control.last_lease_end, control.since_lease_end_s),
             audit_problem=self._controller.audit_problem(),

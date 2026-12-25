@@ -227,6 +227,7 @@ _HINTS: Final[dict[str, str]] = {
     Reason.FRAME_SIZE_CHANGED: "The game window changed size; call get_state again.",
     Reason.TARGET_CHANGED: "The picture at the target changed since that frame; call get_state "
     "and decide again.",
+    Reason.SITUATION_CHANGED: "The reason for the action was gone when it was about to be sent.",
     Reason.RATE_LIMITED: "Too many actions: wait a second or two. A sequence costs one token per "
     "step and at most 20 are available, so split a longer one into several calls.",
     Reason.HARD_RATE_LIMIT: "More than 30 actions in one second; spread the steps out.",

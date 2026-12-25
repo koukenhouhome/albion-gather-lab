@@ -507,8 +507,8 @@ about = "没打起来、按不了键、打太多次、画面不稳 → 交还给
 
 [groups.defend_effect]
 family = "defence"
-name = "记下攻击的效果"
-about = "按键发出去以后 → 看目标掉没掉血。没有进游戏验证过"
+name = "只做记录"
+about = "战斗开始 → 记下之前自己有没有点击；按键发出去以后 → 看目标掉没掉血。没有进游戏验证过"
 
 [groups.defend_resume]
 family = "defence"
@@ -525,7 +525,7 @@ params = ["defence.hold_s"]
 [rules.defence.fight_blocked]
 group = "defend_stop"
 uses = ["A", "C"]
-when = "在战斗中，但累计太久按不了键：有面板、读条、骑着坐骑、画面认不出、聊天框不能确定是关着的，或者目标框里是不会打人的动物（能量上限是零，单独计时）"
+when = "在战斗中，但累计太久按不了键：有面板、读条、骑着坐骑、画面认不出、聊天框不能确定是关着的，或者目标框里是不会打人的动物（能量上限是零，单独计时，不管档案里认不认识）"
 does = "这期间不按键，到时间就交还"
 params = ["defence.blocked_s", "defence.harmless_s"]
 
@@ -549,6 +549,13 @@ uses = ["A"]
 when = "战斗结束后，画面一直不稳定"
 does = "交还"
 params = ["defence.settle_timeout_s"]
+
+[rules.defence.fight_began]
+group = "defend_effect"
+uses = ["A", "C"]
+when = "一场战斗开始"
+does = "记下开始前不久自己有没有点击过：采矿的点击可能误点到怪。误点引来的怪也算自卫，照样还手"
+params = ["defence.own_click_s"]
 
 [rules.defence.attack_landed]
 group = "defend_effect"
@@ -611,8 +618,8 @@ params = ["guard.interval_s", "guard.blind_s", "agent.tick_s"]
 
 [limits.fight_guard]
 name = "自卫时的守卫"
-about = "只管打开自卫的 agent 的租约：守卫自己读血量、自己计时，不用 agent 报的数。血量太低、整场太久（换了怪也不重新计）、血量读不出、地图不允许，都收回租约；没有进游戏验证过"
-params = ["fight_guard.min_health", "fight_guard.max_fight_s", "fight_guard.max_unreadable_s", "fight_guard.over_s"]
+about = "只管打开自卫的 agent 的租约：守卫自己读血量、自己计时，不用 agent 报的数。血量太低、整场太久（换了怪也不重新计）、血量读不出、地图不允许，都收回租约。守卫没有按时检查，或者依据的画面太旧，就不发攻击键；没有进游戏验证过"
+params = ["fight_guard.min_health", "fight_guard.max_fight_s", "fight_guard.max_unreadable_s", "fight_guard.over_s", "fight_guard.fresh_s", "fight_guard.key_frame_age_s"]
 
 [limits.self_defence]
 name = "自卫反击"
@@ -671,6 +678,7 @@ healed_share = ["目标血量跳高超过上限的这么多，算同种的另一
 [params.defence]
 hold_s = ["有目标框但没打起来，最多等", "秒"]
 blocked_s = ["按不了键累计最多", "秒"]
+own_click_s = ["开始前多久以内的点击算可能误点", "秒"]
 harmless_s = ["目标不会打人时，累计最多等", "秒"]
 max_fights = ["一次运行最多", "次战斗"]
 max_refused_keys = ["连续被拒绝", "次"]
@@ -684,6 +692,8 @@ min_health = ["血量低于", "%"]
 max_fight_s = ["一场战斗合计最长", "秒"]
 max_unreadable_s = ["血量读不出最多", "秒"]
 over_s = ["连续看到没有战斗多久才算结束", "秒"]
+fresh_s = ["守卫最近一次检查最久在", "秒前"]
+key_frame_age_s = ["按键依据的画面最旧", "秒"]
 
 [params.input]
 rate_per_s = ["每秒最多", "次"]
