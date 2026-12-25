@@ -20,7 +20,13 @@ from agl_contracts import (
 )
 from agl_io.capture import Frame, Pixels
 from agl_workbench.evidence import frame_path
-from agl_workbench.fight_shadow import FightLog, FightRecord, FightShadow, path_for
+from agl_workbench.fight_shadow import (
+    QUEUE_LENGTH,
+    FightLog,
+    FightRecord,
+    FightShadow,
+    path_for,
+)
 from agl_workbench.live import LiveMonitor
 from agl_workbench.reconcile import reconcile
 from agl_workbench.service import Workbench
@@ -249,9 +255,32 @@ def test_a_busy_disk_never_holds_up_the_look(
     log = FightLog(tmp_path / "other")
     for _ in range(500):
         log.append([record])
-    assert log.problem == "the queue is full: records were dropped"
+    assert log.problem is not None
+    assert "the queue was full" in log.problem
     release.set()
     log.close()
+
+
+def test_dropped_records_stay_on_the_page_after_the_disk_recovers(
+    record: FightRecord, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    write = FightLog._write  # pyright: ignore[reportPrivateUsage]
+
+    def slow(self: FightLog, records: tuple[FightRecord, ...]) -> None:
+        release.wait(5)
+        write(self, records)
+
+    monkeypatch.setattr(FightLog, "_write", slow)
+    log = FightLog(tmp_path / "other")
+    for _ in range(QUEUE_LENGTH + 10):
+        log.append([record])
+    release.set()
+    log.close()
+    (file,) = (tmp_path / "other").glob("*.jsonl")
+    lost = QUEUE_LENGTH + 10 - len(read_jsonl(file))
+    assert lost in (9, 10)  # the writer may have taken one off the queue already
+    assert log.problem == f"the queue was full: {lost} records were dropped in this run"
 
 
 def test_a_new_shadow_is_idle() -> None:

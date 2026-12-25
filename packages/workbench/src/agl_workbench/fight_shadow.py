@@ -78,8 +78,17 @@ class FightLog:
         self._background = background
         self._queue: queue.Queue[tuple[FightRecord, ...] | None] = queue.Queue(QUEUE_LENGTH)
         self._thread: threading.Thread | None = None
-        self.problem: str | None = None
+        self._failure: str | None = None
         """The last failure to write; None once a write works again."""
+        self._dropped = 0
+        """Records that did not fit into the queue. Only the caller of `append` counts."""
+
+    @property
+    def problem(self) -> str | None:
+        """Why records are missing. Dropped ones stay missing, so they show until the run ends."""
+        if self._failure is None and self._dropped:
+            return f"the queue was full: {self._dropped} records were dropped in this run"
+        return self._failure
 
     def append(self, records: Sequence[FightRecord]) -> None:
         """Never waits and never raises."""
@@ -92,7 +101,13 @@ class FightLog:
         try:
             self._queue.put_nowait(tuple(records))
         except queue.Full:
-            self._report("the queue is full: records were dropped")
+            if not self._dropped:
+                print(
+                    "warning: the queue of fight records is full, records are dropped",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            self._dropped += len(records)
 
     def close(self, timeout_s: float = 5.0) -> None:
         """Write what is waiting, then stop."""
@@ -120,12 +135,12 @@ class FightLog:
         except OSError as error:
             self._report(f"the fight records were not written: {error}")
         else:
-            self.problem = None
+            self._failure = None
 
     def _report(self, problem: str) -> None:
-        if problem != self.problem:
+        if problem != self._failure:
             print(f"warning: {problem}", file=sys.stderr, flush=True)
-        self.problem = problem
+        self._failure = problem
 
 
 @dataclass(frozen=True, slots=True)
