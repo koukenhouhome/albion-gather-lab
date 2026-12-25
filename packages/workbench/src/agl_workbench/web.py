@@ -69,6 +69,7 @@ from agl_workbench.live import HOLD_S, LiveMonitor, Look, path_text
 from agl_workbench.mcp_tools import build_mcp
 from agl_workbench.overview import (
     Row,
+    agent_faults,
     capture_failed,
     combat_row,
     detector_row,
@@ -632,7 +633,9 @@ def create_routes(
             combat_row(workbench.combat.view(), status, workbench.now_ns()),
         ]
         rows = diagnosis(status, wall(), DEFAULT_MIN_FREE_GB, workbench.run_id)
-        problems, quiet = split(status, now, rows)
+        decision = last_decision_context()
+        faults = agent_faults(status, decision["last_decision_error"])
+        problems, quiet = split(status, [*now, *faults], rows)
         return {
             **recording_context(status),
             "lamps": lamps(status),
@@ -640,7 +643,7 @@ def create_routes(
             "problems": problems,
             "diagnosis": quiet,
             "agent": agent_text(status),
-            **last_decision_context(),
+            **decision,
         }
 
     def recording_context(status: WorkbenchStatus) -> dict[str, Any]:

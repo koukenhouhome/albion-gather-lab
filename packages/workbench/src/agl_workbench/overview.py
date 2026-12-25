@@ -24,6 +24,10 @@ from agl_workbench.systems import PEEK_AGE_S, no_picture
 START_WITH_ALL: Final = "uv run --group detect --group ocr python -m agl_workbench"
 """Both groups: advice for one of them must not cost the user the other."""
 
+READINGS_DEAD_S: Final = 5.0
+"""Frames come but nothing has been read off them for this long: a fault. Less is a hitch, e.g.
+while a zone loads or right after the window was restored."""
+
 
 @dataclass(frozen=True, slots=True)
 class Row:
@@ -48,7 +52,8 @@ class Row:
 def split(
     status: WorkbenchStatus, now: Sequence[Row], diagnosis: Sequence[Row]
 ) -> tuple[list[Row], list[Row]]:
-    """(what needs the user, the rest of the diagnosis). `now` is on the page in any case."""
+    """(what needs the user, the rest of the diagnosis). The rows of `now` are on the page in any
+    case, so only their faults matter here."""
     found: Iterable[Row | None] = (
         size_row(status),
         monitor_row(status.input),
@@ -140,7 +145,7 @@ def detector_row(status: WorkbenchStatus) -> Row:
     without the group is the usual way to start, so that is a hint and not a fault."""
     agent = status.agent
     if agent.available:
-        return Row("检测模型", "已装，agent 可以启动")
+        return Row("检测模型", "已装，启动 agent 时再核对权重")
     if agent.unavailable_reason == NO_DETECT_GROUP:
         return Row("检测模型", "没有装检测模型，agent 不能启动", hint=True, fix=_restart_with_all())
     return Row(
@@ -153,6 +158,31 @@ def detector_row(status: WorkbenchStatus) -> Row:
 
 def _restart_with_all() -> str:
     return f"需要时关掉工作台，用这条命令启动：{START_WITH_ALL}"
+
+
+def agent_faults(status: WorkbenchStatus, decisions_problem: str | None) -> list[Row]:
+    """What the agent's part of the page shows in red, as problems: the page must not say that
+    nothing is wrong above it."""
+    rows: list[Row] = []
+    if status.agent.evidence_problem is not None:
+        rows.append(
+            Row(
+                "agent 的证据",
+                f"没存下：{status.agent.evidence_problem}",
+                alert=True,
+                fix="看数据目录能不能写、磁盘有没有满。决策记录还在，只是缺画面",
+            )
+        )
+    if decisions_problem is not None:
+        rows.append(
+            Row(
+                "决策记录",
+                f"读不了：{decisions_problem}",
+                alert=True,
+                fix="看写出的那个文件和那一行，写坏的行删掉就能读",
+            )
+        )
+    return rows
 
 
 # --- how things stand ---------------------------------------------------------------------------
@@ -207,7 +237,7 @@ def combat_row(view: CombatView, status: WorkbenchStatus, now_ns: int) -> Row:
         return Row(
             name,
             f"读数停了，最后一次在 {age_s:.0f} 秒前",
-            alert=True,
+            alert=age_s > READINGS_DEAD_S,
             fix="重启工作台",
         )
     if reading.situation is None:

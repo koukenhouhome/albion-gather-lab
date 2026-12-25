@@ -3,6 +3,7 @@ refresh folds a part again or takes away what was typed."""
 
 import datetime
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -10,11 +11,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agl_agent.ocr.testing import FakeTextRecognizer
+from agl_contracts import FrameRef, Gauge, HudReading, Situation, Timestamp
 from agl_io.testing import HWND
 from agl_io.window import Rect
 from agl_workbench import web
 from agl_workbench.detector import NO_DETECT_GROUP
-from agl_workbench.overview import START_WITH_ALL, Row, combat_row, split, state_row
+from agl_workbench.overview import START_WITH_ALL, Row, agent_faults, combat_row, split, state_row
 from agl_workbench.recorder import DEFAULT_MIN_FREE_GB, RecordingParams, Via
 from agl_workbench.status import (
     NO_BACKUP_ROOT,
@@ -170,6 +172,27 @@ def test_a_broken_tree_and_broken_readings_are_faults(
     assert problems[0].fix
 
 
+def test_only_readings_that_stay_away_are_a_fault(rig: WorkbenchRig) -> None:
+    status = fine_status(rig)
+    now = rig.clock.now_ns()
+    reading = HudReading(
+        ts=Timestamp(monotonic_ns=now, session_ns=0),
+        frame=FrameRef(frame_id=0),
+        detector="test",
+        version="1",
+        situation=Situation.NO_TARGET,
+        hp=Gauge(current=10, maximum=10, text="10/10", confidence=1.0),
+        mp=Gauge(current=10, maximum=10, text="10/10", confidence=1.0),
+    )
+    view = replace(rig.workbench.combat.view(), reading=reading)
+    assert combat_row(view, status, now).text == "没有目标，HP 10/10"
+    hitch = combat_row(view, status, now + 2 * 10**9)
+    assert ("读数停了" in hitch.text, hitch.alert) == (True, False)
+    dead = combat_row(view, status, now + 6 * 10**9)
+    assert dead.alert
+    assert dead.fix
+
+
 def test_the_page_shows_a_fault_above_the_folds(rig: WorkbenchRig, client: TestClient) -> None:
     rig.audit.fail = True
     for path in ("/", "/status"):
@@ -285,7 +308,18 @@ def test_a_decision_log_that_cannot_be_read_does_not_break_the_overview(
     log = rig.config.decisions_dir / f"decisions-{datetime.date.today():%Y%m%d}.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("not a record\n", "utf-8")
-    assert "读不了决策记录" in client.get("/status").text
+    html = client.get("/status").text
+    assert "读不了决策记录" in html
+    assert "决策记录：读不了" in problems_of(html)  # not only in the agent's part
+
+
+def test_evidence_the_agent_could_not_save_is_a_problem(rig: WorkbenchRig) -> None:
+    status = change(fine_status(rig), "agent", evidence_problem="disk full")
+    (row,) = agent_faults(status, None)
+    problems, _ = sorted_rows(status, row)
+    assert problems == [row]
+    assert "disk full" in row.text
+    assert row.fix
 
 
 # --- criterion 4: the form on the recordings page ------------------------------------------------
