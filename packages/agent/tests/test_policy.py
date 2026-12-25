@@ -137,6 +137,7 @@ class Driver:
         shift: Shift | None = STILL,
         dt: float = 0.25,
         ground: Mapping[tuple[int, int], float] | None = None,
+        mounted: bool = False,
     ) -> Step:
         self.t += dt
         self.frame_id += 1
@@ -151,7 +152,7 @@ class Driver:
             elements=(),
         )
         nodes = observations(self.frame_id, ns, boxes)
-        sight = Sight(snapshot, nodes, new_frame=True, shift=shift)
+        sight = Sight(snapshot, nodes, new_frame=True, shift=shift, mounted=mounted)
         self.query = self.machine.ground_query(sight)
         if ground is not None and self.query is not None:
             answers = {ClientPoint(x=x, y=y): value for (x, y), value in ground.items()}
@@ -625,6 +626,62 @@ def test_both_detours_failing_gives_the_node_up_and_blacklists_it() -> None:
     assert given_up.frames
     # The same node is no target any more: confirming "no nodes" instead.
     note(d.see([live(1300, 470)]), DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)
+
+
+def test_a_refused_detour_counts_as_tried_and_both_refused_give_up() -> None:
+    # In `recordings/i142/s27-11` the point lay on a moving mount: the same side five times (#171).
+    d = Driver()
+    target = [live(1300, 470)]
+    click(d.see(target))
+    d.machine.click_sent()
+    assert click(d.run(1.5, target)[0]).reason.startswith(Rule.DETOUR_LEFT)
+    d.machine.click_failed()
+    assert click(d.see(target)).reason.startswith(Rule.DETOUR_RIGHT)
+    d.machine.click_failed()
+    note(d.see(target), DecisionKind.GIVE_UP, Rule.DETOUR_FAILED)
+    note(d.see(target), DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)  # blacklisted
+
+
+def test_a_refused_click_after_a_detour_keeps_the_sides_tried() -> None:
+    d = Driver()
+    target = [live(1300, 470)]
+    click(d.see(target))
+    click(d.run(1.5, target)[0])  # left
+    d.machine.click_sent()
+    click(d.run(1.5, target)[0])
+    d.machine.click_failed()
+    assert click(d.see(target)).reason.startswith(Rule.CLICK_AFTER_DETOUR)
+    d.machine.click_sent()
+    assert click(d.run(1.5, target)[0]).reason.startswith(Rule.DETOUR_RIGHT)
+
+
+def test_the_walk_to_a_detour_point_has_a_limit() -> None:
+    d = Driver()
+    target = [live(1300, 470)]
+    click(d.see(target))
+    click(d.run(1.5, target)[0])
+    assert d.run(5.75, target, shift=None) == []  # it never seems to stop
+    assert click(d.see(target, shift=None)).reason.startswith(Rule.CLICK_AFTER_DETOUR)
+
+
+def test_a_far_target_keeps_the_detour_point_near() -> None:
+    d = Driver()
+    click(d.see([live(1560, 470)]))  # 600 px: the middle would be 300 px along the way
+    detour = click(d.run(1.5, [live(1560, 470)])[0])
+    assert detour.at == ClientPoint(x=1160, y=320)
+
+
+@pytest.mark.parametrize("already_mounted", [False, True])
+def test_getting_on_a_mount_by_a_detour_hands_back(already_mounted: bool) -> None:
+    d = Driver()
+    target = [live(1300, 470)]
+    click(d.see(target, mounted=already_mounted))
+    d.run(1.25, target)
+    click(d.see(target, mounted=already_mounted))
+    step = d.see(target, mounted=True)
+    assert step.finish is not already_mounted
+    if not already_mounted:
+        note(step, DecisionKind.HAND_BACK, Rule.MOUNTED_BY_MISTAKE)
 
 
 def test_the_detour_points_lie_on_both_sides_of_the_way() -> None:

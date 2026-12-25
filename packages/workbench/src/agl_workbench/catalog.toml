@@ -251,21 +251,21 @@ group = "detour"
 uses = ["A", "B"]
 when = "点击后停着不走，也没有采集读条（目标已经在手边时多等一会儿）"
 does = "点左侧的绕行点。先试哪一侧：以前在附近走通过的，其次更像地面的，都分不出时先左"
-params = ["gather.stuck_s", "gather.reach_px", "gather.reach_grace_s", "gather.detour_offset_px", "gather.way_round_px"]
+params = ["gather.stuck_s", "gather.reach_px", "gather.reach_grace_s", "gather.detour_offset_px", "gather.detour_ahead_px", "gather.way_round_px"]
 
 [rules.gather.detour_right]
 group = "detour"
 uses = ["A", "B"]
 when = "和左侧绕行相同，轮到右侧时"
-does = "点右侧的绕行点；每侧最多试一次"
-params = ["gather.stuck_s", "gather.reach_px", "gather.reach_grace_s", "gather.detour_offset_px", "gather.way_round_px"]
+does = "点右侧的绕行点；每侧最多试一次，点击被拒绝也算试过"
+params = ["gather.stuck_s", "gather.reach_px", "gather.reach_grace_s", "gather.detour_offset_px", "gather.detour_ahead_px", "gather.way_round_px"]
 
 [rules.gather.click_after_detour]
 group = "detour"
 uses = ["A", "B"]
-when = "走到绕行点停下，或者一直没走动"
+when = "走到绕行点停下、一直没走动，或者走得太久"
 does = "再点一次原来的矿，位置按现在看到的矿校正"
-params = ["gather.detour_settle_s", "gather.stuck_s", "gather.rematch_px"]
+params = ["gather.detour_settle_s", "gather.stuck_s", "gather.detour_max_s", "gather.rematch_px"]
 
 [rules.gather.wait_gathering]
 group = "gather"
@@ -283,7 +283,7 @@ params = ["node_done.confirm_s", "node_done.confirm_frames"]
 [rules.gather.detour_failed]
 group = "give_up"
 uses = ["A", "B"]
-when = "两侧都绕过，还是走不动"
+when = "两侧都试过（包括点击被拒绝），还是走不动"
 does = "放弃这个矿，一段时间内附近都不再点"
 params = ["gather.blacklist_ttl_s", "gather.blacklist_radius_px"]
 
@@ -352,6 +352,12 @@ group = "hand_back"
 uses = ["A"]
 when = "有目标框，或头像有战斗光圈"
 does = "交还；守卫通常更早一步收回租约，那时记的是 lost_input，不算这条规则"
+
+[rules.gather.mounted_by_mistake]
+group = "hand_back"
+uses = ["A"]
+when = "步行时点了绕行点，之后技能栏显示骑在坐骑上"
+does = "交还：绕行的点击点到了坐骑"
 
 [rules.gather.occluded]
 group = "hand_back"
@@ -537,6 +543,8 @@ stuck_s = ["没走动多久算卡住", "秒"]
 reach_px = ["离角色多近算在手边", "像素"]
 reach_grace_s = ["在手边时等读条", "秒"]
 detour_offset_px = ["绕行点偏离直线", "像素"]
+detour_ahead_px = ["绕行点沿直线最多往前", "像素"]
+detour_max_s = ["走向绕行点最多", "秒"]
 side_margin = ["两侧相似度至少差多少才分先后", ""]
 came_from_px = ["在角色身后多远取参考地面", "像素"]
 feet_px = ["脚在角色中心下方", "像素"]

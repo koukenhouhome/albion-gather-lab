@@ -22,7 +22,8 @@ from typing import Final, Protocol
 from agl_agent.nodes import NodeDetector, observe_frame
 from agl_agent.policy.ground import likeness
 from agl_agent.policy.machine import Click, GatherMachine, GatherParams, Note, Sight, Step
-from agl_agent.policy.motion import PanEstimator
+from agl_agent.policy.motion import FRAME_SIZE, PanEstimator
+from agl_agent.state.combat import mounted
 from agl_agent.watchdog import transition_cause
 from agl_contracts import (
     ClientPoint,
@@ -111,6 +112,7 @@ class GatherAgent:
         pan = PanEstimator()
         last_frame: FrameRef | None = None
         nodes: NodeObservations | None = None
+        on_mount = False
         while True:
             started = self._perf_ns()
             frame = look.frame
@@ -120,12 +122,13 @@ class GatherAgent:
                 nodes = None
             elif new_frame:
                 last_frame = frame.meta.ref
+                on_mount = frame.pixels.shape[1::-1] == FRAME_SIZE and mounted(frame)
                 nodes = observe_frame(self._detector, frame, io.clock)
                 if transition_cause(look.snapshot) is None:
                     shift = pan.update(frame.pixels)
                 else:
                     pan.reset()
-            sight = Sight(look.snapshot, nodes, new_frame, shift)
+            sight = Sight(look.snapshot, nodes, new_frame, shift, mounted=on_mount)
             query = None if frame is None else machine.ground_query(sight)
             if frame is not None and query is not None:
                 sight = replace(sight, ground=likeness(frame.pixels, query))
