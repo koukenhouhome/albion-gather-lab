@@ -66,6 +66,9 @@ ROUTES = {
     ("/recordings/{source}/{segment}/{index}", "GET"),
     ("/recordings/{source}/{segment}/files/{name}", "GET"),
     ("/recordings/{source}/{segment}/files/{name}/thumb.jpg", "GET"),
+    ("/knowledge/monsters", "GET"),  # the knowledge base (Issue #155): read only
+    ("/knowledge/monsters/{monster_id}", "GET"),
+    ("/knowledge/images/{sha256}", "GET"),
     ("/agent/start", "POST"),  # Issue #89: needs the page token and our Origin
     ("/agent/stop", "POST"),
     ("/mcp", "*"),

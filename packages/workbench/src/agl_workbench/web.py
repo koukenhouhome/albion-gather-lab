@@ -25,6 +25,8 @@ The recordings pages (`/recordings`, Issue #81) only read; `recordings` finds wh
 `POST /recording/start-current` starts a recording of what the state tree concludes at that moment
 and is a write like the others.
 
+The knowledge base (`/knowledge/...`, Issue #155) only reads; `knowledge` has its routes.
+
 Every page extends `base.html` (Issue #77): one `<head>`, the top navigation (`NAV`) and the
 safety strip, a fragment of its own (`/status/strip`) polled every second, with the stop button
 next to it. So every page shows whether the stop is on and can trip it, and every page carries the
@@ -60,6 +62,7 @@ from agl_workbench.config import HOST, WorkbenchConfig
 from agl_workbench.evidence import frame_path
 from agl_workbench.flags import FlagError, FlagStore, judged_path
 from agl_workbench.frames import SavedFrame, check_id, scan_run
+from agl_workbench.knowledge import TABS, add_knowledge_routes
 from agl_workbench.ledger import Filters, LedgerReader
 from agl_workbench.live import HOLD_S, LiveMonitor, Look, path_text
 from agl_workbench.mcp_tools import build_mcp
@@ -130,6 +133,7 @@ NAV: Final = (
     NavItem("/", "总览"),
     NavItem("/live", "实时检测"),
     NavItem("/systems", "检测和规则"),
+    NavItem(TABS[0].path, "知识库"),
     NavItem("/decisions", "决策"),
     NavItem("/recordings", "录像"),
 )
@@ -1065,6 +1069,9 @@ def create_routes(
         ("/recordings/{source}/{segment}/files/{name}/thumb.jpg", recorded_thumb),
     ):
         app.add_api_route(path, endpoint, methods=["GET"], response_model=None)
+    add_knowledge_routes(
+        app, workbench, config, templates, lambda request: shell(request, workbench.status())
+    )
     app.router.routes.append(Route(MCP_PATH, endpoint=BearerToken(mcp_app, config.token)))
     app.router.routes.append(
         Route(CLEAR_STOP_PATH, endpoint=BearerToken(clear_stop_app(workbench), config.token))

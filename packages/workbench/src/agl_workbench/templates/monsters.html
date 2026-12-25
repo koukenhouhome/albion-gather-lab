@@ -1,0 +1,115 @@
+{% extends "knowledge_base.html" %} {% from "knowledge_macros.html" import checks, hint_list,
+monster_link, picture, proof_link, status %} {% block title %}怪物档案 · 工作台{% endblock %} {%
+block knowledge %}
+<h1>怪物档案</h1>
+<p role="status">
+  已确认 <strong>{{ archive.count("confirmed") }}</strong> 种（v0.3 要求 {{ goal }} 种），候选 {{
+  archive.count("candidate") }} 种，已合并 {{ archive.count("merged") }} 种，一共 {{
+  archive.monsters | length }} 条档案。遭遇 {{ archive.encounters }} 次，其中 {{
+  archive.unidentified }} 次没有归到任何一种。只有“已确认”的，反击规则才会打。
+</p>
+
+<details class="how" data-remember="monsters-how">
+  <summary>档案是怎么自动建出来的</summary>
+  <ol class="steps">
+    {% for step in steps %}
+    <li><strong>{{ loop.index }} {{ step.title }}</strong><span>{{ step.text }}</span></li>
+    {% endfor %}
+  </ol>
+  <ul class="meanings">
+    <li>
+      <span class="status status-confirmed">已确认</span>
+      名称、字数、等级和上限都对得上，也不和别的档案矛盾
+    </li>
+    <li>
+      <span class="status status-candidate">候选</span> 缺任何一条；不写猜的内容，下次读准会自动补上
+    </li>
+    <li><span class="status status-merged">已合并</span> 后来发现和另一种是同一种，默认不显示</li>
+  </ul>
+  <p class="note">
+    全自动，不用人工录入。完整规则见
+    <a href="{{ docs }}/modules/monster-archive.md">docs/modules/monster-archive.md</a
+    >；其他游戏知识见 <a href="{{ docs }}/game">docs/game/</a>。
+  </p>
+</details>
+
+<section class="suspicious">
+  <h2>可能有问题的</h2>
+  {% if archive.hints %} {{ hint_list(archive.hints) }} {% else %}
+  <p class="note">
+    没有。名称只差一两个字、头像相同、上限有好几组、遇到多次仍没确认的，会列在这里。
+  </p>
+  {% endif %}
+</section>
+
+{% if archive.count("merged") %}
+<p>
+  {% if show_merged %}<a href="/knowledge/monsters">隐藏已合并的</a>{% else %}<a
+    href="/knowledge/monsters?merged=1"
+    >也显示已合并的 {{ archive.count("merged") }} 种</a
+  >{% endif %}
+</p>
+{% endif %} {% if rows %}
+<table class="decisions monsters">
+  <thead>
+    <tr>
+      <th>头像</th>
+      <th>画面上的名称</th>
+      <th>识别结果</th>
+      <th>等级</th>
+      <th>HP / MP 上限</th>
+      <th>状态</th>
+      <th>遭遇</th>
+      <th>第一次见到</th>
+      <th>最后见到</th>
+    </tr>
+  </thead>
+  {% for monster, seen in rows %}
+  <tbody class="{{ monster.status }}" id="monster-{{ monster.monster_id }}">
+    <tr>
+      <td>{{ picture(monster.portrait, "portrait", monster.title ~ "的头像") }}</td>
+      <td>{{ picture(monster.name_image, "name-picture", "画面上的名称") }}</td>
+      <th scope="row">
+        <a href="/knowledge/monsters/{{ monster.monster_id }}">{{ monster.name or "没读准" }}</a>
+        {% if monster.name is none %}
+        <div class="note">
+          {% if monster.read_as %}读到的是“{{ monster.read_as }}”{% else %}什么都没读到{% endif %}
+        </div>
+        {% endif %}
+      </th>
+      <td>{{ monster.tier_text }}</td>
+      <td class="num">
+        {% for hp, mp in monster.maxima %}
+        <div>{{ hp }} / {{ mp }}</div>
+        {% endfor %}
+      </td>
+      <td>
+        {{ status(monster) }}{% if monster.status == "merged" %}
+        <div>到 {{ monster_link(archive.find(monster.merged_into)) }}</div>
+        {% endif %}
+      </td>
+      <td>
+        {{ monster.encounters | length }} 次{% if monster.encounters %}，{{ monster.blows_text }}
+        <div class="note">{{ monster.maps | join("、") or "地图不知道" }}</div>
+        {% endif %}
+      </td>
+      <td class="num when">
+        {{ proof_link(seen and seen[0], monster.first_seen.strftime("%Y-%m-%d %H:%M")) }}
+      </td>
+      <td class="num when">
+        {{ proof_link(seen and seen[1], monster.last_seen.strftime("%Y-%m-%d %H:%M")) }}
+      </td>
+    </tr>
+    {% if monster.status == "candidate" %}
+    <tr>
+      <td colspan="9">{{ checks(monster) }}</td>
+    </tr>
+    {% endif %}
+  </tbody>
+  {% endfor %}
+</table>
+{% else %}
+<p class="note">
+  还没有档案。工作台开着的时候遇到怪，会自己加进来；旧录像用命令行导入（docs/modules/monster-archive.md）。
+</p>
+{% endif %} {% endblock %}
