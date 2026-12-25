@@ -48,7 +48,7 @@ MANY_VERSIONS: Final = 3
 MANY_MEETINGS: Final = 3
 """A candidate met so often should have been confirmed."""
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
-_ROMAN: Final = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII")
+ROMAN: Final = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII")
 _ORDER: Final = {"confirmed": 0, "candidate": 1, "merged": 2}
 
 STATUSES: Final = {"confirmed": "已确认", "candidate": "候选", "merged": "已合并"}
@@ -164,7 +164,7 @@ class Monster:
     def tier_text(self) -> str:
         if self.tier is None:
             return "等级不知道"
-        return _ROMAN[self.tier - 1]
+        return ROMAN[self.tier - 1]
 
     @property
     def status_text(self) -> str:
@@ -223,6 +223,14 @@ class Archive:
 
     def find(self, monster_id: int | None) -> Monster | None:
         return next((m for m in self.monsters if m.monster_id == monster_id), None)
+
+    def kept(self, monster: Monster) -> Monster:
+        """The record this one was merged into, however often that was merged again."""
+        seen: set[int] = set()
+        while monster.merged_into is not None and monster.monster_id not in seen:
+            seen.add(monster.monster_id)
+            monster = self.find(monster.merged_into) or monster
+        return monster
 
     def merged_from(self, monster_id: int) -> list[Monster]:
         return [m for m in self.monsters if m.merged_into == monster_id]

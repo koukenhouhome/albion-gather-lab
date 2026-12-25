@@ -151,7 +151,7 @@ def test_every_map_is_listed_with_its_pictures(site: Open, zones: Path) -> None:
     assert "自动登记的参考图有 2 张。" in html
     assert html.count("仓库自带") == len(built_in)
     assert "没读出" in row(html, "Silent Marsh")
-    assert "<td>3</td>" in row(html, NEW)
+    assert "<td>III</td>" in row(html, NEW)
 
 
 def test_the_pictures_are_the_kept_ones(site: Open, zones: Path) -> None:
@@ -271,6 +271,29 @@ def test_creatures_met_there_and_when(site: Open, db: DatabaseRig) -> None:
     assert html.index(">Prospector") < html.index(">Fractured") < html.index(">Steppe"), (
         "allowed ones first, then the last seen"
     )
+
+
+def test_a_creature_merged_twice_counts_as_the_one_that_is_kept(
+    zones: Path, db: DatabaseRig
+) -> None:
+    archive = ArchiveRig(db)
+    names = ("偷猎者", "黑斑羚", "美洲狮")
+    looks = LookMaker("r1", MOMENT)
+    archivist = archive.archivist(
+        looks, read_drawn({n: n for n in names}), current_map=lambda: GROUND
+    )
+    for shade, name in enumerate(names, 1):
+        for _ in range(20):
+            archivist.look(looks.target(name, portrait=60 * shade))
+        for _ in range(round(GONE_S * 20) + 1):
+            archivist.look(looks.quiet())
+    archivist.close()
+    assert len(place(listed(zones, db), GROUND).monsters) == 3
+    for old, new in ((1, 2), (2, 3)):
+        db.write(
+            "UPDATE monsters SET status = 'merged', merged_into = ? WHERE monster_id = ?", new, old
+        )
+    assert [m.monster_id for m in place(listed(zones, db), GROUND).monsters] == [3]
 
 
 # --- 5: the character -----------------------------------------------------------------------------

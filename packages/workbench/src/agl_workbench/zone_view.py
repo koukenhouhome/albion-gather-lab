@@ -27,7 +27,7 @@ from agl_agent.zone import (
     load_line_picture,
     misread_of,
 )
-from agl_workbench.archive.view import Archive, MapRow, Monster
+from agl_workbench.archive.view import ROMAN, Archive, MapRow, Monster
 from agl_workbench.zone_files import ZoneRecord, zone_id_of
 
 _FORGET: Final = "停掉工作台，删掉 zones 里那一对文件（PNG 和 JSON），再启动"
@@ -68,6 +68,11 @@ class Place:
     row: MapRow | None
     monsters: tuple[Monster, ...]
     """Those met there; a merged one counts as the one it was merged into."""
+
+    @property
+    def tier_text(self) -> str:
+        """As the game writes it, to compare with the picture."""
+        return "没读出" if self.tier is None else ROMAN[self.tier - 1]
 
     @property
     def learned(self) -> bool:
@@ -182,7 +187,7 @@ def _met_at(archive: Archive, name: str) -> tuple[Monster, ...]:
     met: dict[int, Monster] = {}
     for monster in archive.monsters:
         if name in monster.maps:
-            kept = archive.find(monster.merged_into) or monster
+            kept = archive.kept(monster)
             met[kept.monster_id] = kept
     return tuple(met.values())
 

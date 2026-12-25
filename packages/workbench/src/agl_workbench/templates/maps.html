@@ -80,7 +80,7 @@
         {% else %}<span class="note">没有参考图</span>{% endfor %}
       </td>
       <th scope="row">{{ place.name }}</th>
-      <td>{{ place.tier or "没读出" }}</td>
+      <td>{{ place.tier_text }}</td>
       <td>
         {% if place.allowed %}<span class="status status-confirmed">允许</span>{% else %}<span
           class="status status-merged"
