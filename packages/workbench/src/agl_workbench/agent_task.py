@@ -41,7 +41,6 @@ from agl_agent.state.chat import ChatCheck, chat_line
 from agl_contracts import (
     Action,
     ActionIntent,
-    AuditOutcome,
     ClientPoint,
     DecisionKind,
     FightKey,
@@ -54,6 +53,7 @@ from agl_contracts import (
     SessionClock,
 )
 from agl_io.capture import Frame
+from agl_io.input import ExecutionResult, Reason
 from agl_workbench.agent_host import AgentLostInput, AgentPort, AgentStopping
 from agl_workbench.keys import key_named
 from agl_workbench.self_defence import KEY_FRAME_AGE_S, SelfDefenceRefusedError, locked
@@ -199,7 +199,7 @@ class WorkbenchIO(DefenceIO):
         )
         if not self._workbench.game_in_front():
             self._port.focus_game()
-        return self._execute(intent_id, frame, MouseClick(at=at))
+        return self._execute(intent_id, frame, MouseClick(at=at)).ok
 
     def target(self, frame: Frame, reading: HudReading) -> TargetVerdict:
         return self._workbench.target_verdict(frame, reading)
@@ -241,21 +241,25 @@ class WorkbenchIO(DefenceIO):
         )
         scan = FIGHT_KEYS[key]
         hold = KeyHold(scan_code=scan.scan_code, extended=scan.extended, duration_ms=KEY_MS)
-        sent = self._execute(
+        result = self._execute(
             intent_id,
             frame,
             hold,
             max_frame_age_s=KEY_FRAME_AGE_S,
             last_look=lambda: self._guard_at_work() or still(self.look()),
         )
-        self._nothing_stuck()
-        return sent
+        # The down went out and the up did not. The input layer may have managed it since: writing
+        # the audit record can take longer than its next try.
+        stuck = result.reason is Reason.SEND_FAILED and result.steps_done > 0
+        self._nothing_stuck(result.detail if stuck else None)
+        return result.ok
 
-    def _nothing_stuck(self) -> None:
-        """Raises `AgentLostInput` when a key is stuck, or the lease is gone for another reason."""
+    def _nothing_stuck(self, failed: str | None = None) -> None:
+        """Raises `AgentLostInput` when a key is stuck, or was (`failed` says how), or the lease is
+        gone for another reason."""
         lease = self._port.lease
         if lease is not None:
-            self._workbench.require_released(lease)
+            self._workbench.require_released(lease, failed)
         self._port.wait(0)
 
     def _guard_at_work(self) -> str | None:
@@ -270,8 +274,8 @@ class WorkbenchIO(DefenceIO):
         *,
         max_frame_age_s: float | None = None,
         last_look: Callable[[], str | None] | None = None,
-    ) -> bool:
-        """Send an action whose decision is on record; False when the input layer refused it."""
+    ) -> ExecutionResult:
+        """Send an action whose decision is on record."""
         intent = ActionIntent(
             intent_id=intent_id,
             ts=self.clock.stamp(),
@@ -281,7 +285,7 @@ class WorkbenchIO(DefenceIO):
         )
         result = self._port.execute(intent, max_frame_age_s=max_frame_age_s, last_look=last_look)
         self._workbench.save_agent_frames([frame])  # after the input: no delay before it
-        return result.outcome is AuditOutcome.EXECUTED
+        return result
 
     def record(
         self,

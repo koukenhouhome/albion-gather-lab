@@ -753,3 +753,33 @@ def test_a_no_of_the_last_look_leaves_no_key_behind(ready: WorkbenchRig) -> None
     assert ready.input.events == []
     assert (status.held_keys, status.held_buttons, status.pending_release) == (0, 0, None)
     assert ready.controller.holds_lease(lease)  # a refusal is no fault: the rules go on
+
+
+@pytest.mark.usefixtures("released")
+def test_a_key_released_only_at_the_second_try_ends_the_run_too(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit record takes so long that the next try has worked before anybody can look."""
+    port, _ = agent_lease(ready, defended=True)
+    io = WorkbenchIO(ready.workbench, port, self_defence=True)
+    ready.push(pixels=fighting())
+    ready.workbench.guard_once()
+    look = io.look()
+    stuck_after(ready, monkeypatch, 1)
+    append = ready.audit.append
+
+    def slow(record: InputAudit) -> None:
+        append(record)
+        if record.kind is AuditKind.ACTION:
+            monkeypatch.undo()
+            ready.input.fail = False
+            ready.clock.advance(0.3)
+            ready.controller.poll()
+
+    monkeypatch.setattr(ready.audit, "append", slow)
+    monkeypatch.setattr(self_defence, "RELEASED", True)
+    with pytest.raises(AgentLostInput, match="could not be released") as lost:
+        io.press(look, FightKey.SKILL_Q, "strike", "attack_q: test", "it hurts", yes)
+    assert lost.value.reason == Reason.RELEASE_PENDING.value
+    assert ready.controller.status().pending_release is None
+    assert downs(ready) == 1

@@ -779,18 +779,20 @@ class Workbench:
         self._controller.revoke_lease(Actor.SYSTEM, why, reason=Reason.GUARD_ERROR, lease=lease)
         return why
 
-    def require_released(self, lease: Lease) -> None:
-        """Around an attack key (Issues #140 and #165): with a key that could not be released, takes
-        the lease away, so the agent hands back at once, even if the next try lets the key go. The
-        input layer keeps trying whoever holds the lease."""
+    def require_released(self, lease: Lease, failed: str | None = None) -> None:
+        """Around an attack key (Issues #140 and #165): with a key that cannot be released, or could
+        not at first (`failed` is the error), takes the lease away, so the agent hands back at
+        once, even if the next try lets the key go. The input layer keeps trying whoever holds the
+        lease."""
         pending = self._controller.status().pending_release
-        if pending is None:
-            return
         stuck = _pending_release(pending)
-        names = "" if stuck is None else ", ".join(stuck.keys)
+        if stuck is not None:
+            failed = f"{', '.join(stuck.keys)}: {stuck.error}"
+        if failed is None:
+            return
         self._controller.revoke_lease(
             Actor.SYSTEM,
-            f"{names} could not be released: {pending.error}"[:_MAX_DETAIL],
+            f"a key could not be released: {failed}"[:_MAX_DETAIL],
             reason=Reason.RELEASE_PENDING,
             lease=lease,
         )
