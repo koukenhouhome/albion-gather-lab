@@ -4,14 +4,14 @@
 //
 //   node scripts/repo-status.mjs
 //
-// Read-only: `git fetch --prune` updates the remote-tracking refs, nothing else changes. Git runs
+// Read-only: `git fetch` updates the remote-tracking refs and brings commits, nothing else changes. Git runs
 // with --no-optional-locks, so looking at a worktree does not touch its index while another
 // session works there, and the trial merge writes its objects to a temporary folder.
 //
 // A query that fails must not look like "there is none": its value is null and `notFound` says
 // what is missing and why. Everything else is still printed. A field that is left out means none.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -102,6 +102,24 @@ function mustGit(cwd, args) {
   const result = git(cwd, args);
   if (result.status !== 0) throw new Error(`git ${args.join(' ')} 失败：${result.stderr}`);
   return result.stdout.trim();
+}
+
+/**
+ * Makes sure the last commit of a merged pull request is here. After "Update branch" it is a merge
+ * commit made on GitHub, and GitHub deletes the branch on merge, so a plain fetch never brings it;
+ * comparing with it would fail with "bad object", as if the repository were damaged (#156).
+ * @param {string} primary
+ * @param {{ number: number, headRefOid: string }} pr
+ */
+function fetchPrHead(primary, pr) {
+  if (git(primary, ['cat-file', '-e', `${pr.headRefOid}^{commit}`]).status === 0) return;
+  const ref = `pull/${pr.number}/head`;
+  const fetched = git(primary, ['fetch', '--quiet', '--no-write-fetch-head', 'origin', ref]);
+  if (fetched.status !== 0) {
+    throw new Error(
+      `本地没有 PR #${pr.number} 的最新提交（合并前点过“Update branch”时正常，仓库没有损坏），取回也失败了：git fetch origin ${ref}：${fetched.stderr}`,
+    );
+  }
 }
 
 /** @param {string} text the output of a Git command with -z */
@@ -505,14 +523,19 @@ export function collectStatus({ cwd, github, sleep = sleepSync, now = new Date()
         : undefined;
       const pr = openPrs?.find((each) => each.headRefName === branch);
       const local = ask(`工作树 ${path} 的状态`, () => {
+        // A half-deleted worktree without its .git file would answer for the checkout around it.
+        if (existsSync(path) && !existsSync(join(path, '.git'))) {
+          throw new Error('.git 文件不在了，目录可能只删到一半');
+        }
         const uncommitted = lineCount(mustGit(path, ['status', '--porcelain']));
         // A merged branch is deleted on GitHub, so its commits are compared with the pull request.
         const pushed = mergedPr ? [mergedPr.headRefOid] : [];
-        const unpushed = ask(`工作树 ${path} 未推送的提交`, () =>
-          Number(
+        const unpushed = ask(`工作树 ${path} 未推送的提交`, () => {
+          if (mergedPr) fetchPrHead(primary, mergedPr);
+          return Number(
             mustGit(path, ['rev-list', '--count', 'HEAD', '--not', '--remotes=origin', ...pushed]),
-          ),
-        );
+          );
+        });
         const changed = [
           ...zeroSeparated(
             mustGit(path, [

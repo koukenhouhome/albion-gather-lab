@@ -39,3 +39,6 @@ node_modules/
 .env
 .env.*
 .claude/settings.local.json
+
+# The worktrees of the issues, one folder each (scripts/workspace.mjs, Issue #156)
+.claude/worktrees/
