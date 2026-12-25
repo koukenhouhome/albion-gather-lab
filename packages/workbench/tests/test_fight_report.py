@@ -56,7 +56,10 @@ def run(
 ) -> list[FightRecord]:
     """The rules on a recorded fight's readings."""
     shadow = FightShadow(
-        name, target=lambda _: verdict, map_allowed=lambda: map_allowed, params=params
+        name,
+        target=lambda _frame, _reading: verdict,
+        map_allowed=lambda: map_allowed,
+        params=params,
     )
     records: list[FightRecord] = []
     with (DATA / f"{name}.csv").open(encoding="utf-8", newline="") as handle:

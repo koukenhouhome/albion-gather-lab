@@ -2,12 +2,11 @@
 
 import datetime
 import threading
-from functools import partial
 from pathlib import Path
 
 import pytest
 
-from agl_agent.policy import FightMode, FightRule, TargetVerdict
+from agl_agent.policy import FightMode, FightRule, TargetCheck, TargetVerdict
 from agl_agent.state.combat.testing import Skills, draw_hud
 from agl_contracts import (
     AuditKind,
@@ -19,12 +18,12 @@ from agl_contracts import (
     TargetStanding,
     read_jsonl,
 )
-from agl_io.capture import Pixels
-from agl_workbench import service
+from agl_io.capture import Frame, Pixels
 from agl_workbench.evidence import frame_path
 from agl_workbench.fight_shadow import FightLog, FightRecord, FightShadow, path_for
 from agl_workbench.live import LiveMonitor
 from agl_workbench.reconcile import reconcile
+from agl_workbench.service import Workbench
 from agl_workbench.testing import RUN_ID, WorkbenchRig, ready_to_act
 
 LOOK_S = 0.05
@@ -32,16 +31,28 @@ SCAVENGER = TargetVerdict(TargetStanding.CONFIRMED, "瘦削的拾荒者")
 NOW = datetime.datetime(2026, 12, 25, 20, 0, tzinfo=datetime.UTC)
 
 
-def known(_: HudReading) -> TargetVerdict:
+def known(_frame: Frame | None, _reading: HudReading) -> TargetVerdict:
     return SCAVENGER
+
+
+def answer(monkeypatch: pytest.MonkeyPatch, target: TargetCheck) -> None:
+    """Replace the archive's and the map's answers in every workbench made after this."""
+
+    def verdict(_: Workbench, frame: Frame | None, reading: HudReading) -> TargetVerdict:
+        return target(frame, reading)
+
+    def allowed(_: Workbench) -> bool:
+        return True
+
+    monkeypatch.setattr(Workbench, "_target_verdict", verdict)
+    monkeypatch.setattr(Workbench, "_map_allowed", allowed)
 
 
 @pytest.fixture
 def answered(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> WorkbenchRig:
     """A workbench whose shadow mode knows the target and is on an allowed map: the rules want to
     attack with everything they have."""
-    shadow = partial(FightShadow, target=known, map_allowed=lambda: True)
-    monkeypatch.setattr(service, "FightShadow", shadow)
+    answer(monkeypatch, known)
     return WorkbenchRig(tmp_path)
 
 
@@ -176,11 +187,10 @@ def test_the_page_says_what_it_would_do_and_that_it_does_not(answered: Workbench
 def test_a_failing_answer_shows_and_the_fast_look_goes_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def broken(_: HudReading) -> TargetVerdict:
+    def broken(_frame: Frame | None, _reading: HudReading) -> TargetVerdict:
         raise RuntimeError("the archive is gone")
 
-    shadow = partial(FightShadow, target=broken, map_allowed=lambda: True)
-    monkeypatch.setattr(service, "FightShadow", shadow)
+    answer(monkeypatch, broken)
     rig = WorkbenchRig(tmp_path)
     rig.see_game()
     fight(rig)

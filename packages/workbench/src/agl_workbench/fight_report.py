@@ -54,6 +54,7 @@ from agl_contracts import (
     iter_jsonl,
 )
 from agl_contracts.assets import DATA_ROOT_ENV
+from agl_io.capture import Frame
 from agl_workbench.fight_shadow import FightRecord, FightShadow, path_for
 
 FRAMES_INDEX: Final = "frames.csv"
@@ -195,7 +196,7 @@ def replay(
     run_id = segment.replace("/", "-")
     watcher = CombatWatcher(run_id)
 
-    def target(_: HudReading) -> TargetVerdict:
+    def target(_frame: Frame | None, _reading: HudReading) -> TargetVerdict:
         return TargetVerdict(standing)
 
     shadow = FightShadow(run_id, target=target, map_allowed=lambda: map_allowed, params=params)

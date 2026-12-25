@@ -41,6 +41,7 @@ from typing import Final
 
 from agl_agent.policy.motion import WorldPoint
 from agl_contracts import FightKey, Gauge, HudReading, Situation, TargetReading, TargetStanding
+from agl_io.capture import Frame
 
 
 class FightRule(StrEnum):
@@ -72,14 +73,15 @@ class TargetVerdict:
 
 UNKNOWN_TARGET: Final = TargetVerdict(TargetStanding.UNKNOWN)
 
-type TargetCheck = Callable[[HudReading], TargetVerdict]
-"""Asks the archive (#127) about the target of a reading. Called about 20 times a second in a fight:
+type TargetCheck = Callable[[Frame | None, HudReading], TargetVerdict]
+"""Asks the archive (#127) about the target of a reading; the frame it was read from is None when a
+recorded reading is judged without its picture. Called about 20 times a second in a fight:
 it answers from memory at once, `UNKNOWN` while the name is still being read."""
 type MapCheck = Callable[[], bool]
 """Whether fighting back is allowed on the current map (#92): False when it is not known."""
 
 
-def nothing_confirmed(_: HudReading) -> TargetVerdict:
+def nothing_confirmed(_frame: Frame | None, _reading: HudReading) -> TargetVerdict:
     """The `TargetCheck` without an archive."""
     return UNKNOWN_TARGET
 

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, replace
 import pytest
 
 from agl_agent.policy import (
+    UNKNOWN_TARGET,
     Errand,
     FightMachine,
     FightMode,
@@ -14,7 +15,6 @@ from agl_agent.policy import (
     FightSight,
     TargetVerdict,
     WorldPoint,
-    nothing_confirmed,
     nowhere_allowed,
 )
 from agl_contracts import (
@@ -135,7 +135,7 @@ def test_the_start_remembers_what_gathering_was_doing(game: Game) -> None:
 
 
 def test_the_name_may_take_a_moment(game: Game) -> None:
-    game.archive = nothing_confirmed(HudReadingStub)
+    game.archive = UNKNOWN_TARGET
     assert [note.rule for note in game.watch(1.0)] == [FightRule.WAIT_TARGET]
     assert game.machine.mode is FightMode.IDENTIFY
     game.archive = POACHER
@@ -269,7 +269,7 @@ def test_a_candidate_is_left_alone_at_once(game: Game) -> None:
 
 
 def test_a_target_nobody_recognises_stops_after_two_seconds(game: Game) -> None:
-    game.archive = nothing_confirmed(HudReadingStub)
+    game.archive = UNKNOWN_TARGET
     game.watch(2.05)
     assert game.stop is None
     game.watch(0.1)
@@ -374,7 +374,7 @@ def test_a_target_frame_that_blinks_does_not_start_anything_again(game: Game) ->
 
 def test_the_next_attacker_is_checked_and_timed_on_its_own(game: Game) -> None:
     game.watch(20.0)
-    game.target, game.archive = (1302, 1302), nothing_confirmed(HudReadingStub)
+    game.target, game.archive = (1302, 1302), UNKNOWN_TARGET
     assert all(note.key is None for note in game.watch(1.0))
     game.archive = TargetVerdict(TargetStanding.CONFIRMED, "残酷的割喉者")
     assert [note.rule for note in game.look()] == [FightRule.FIGHT_START, FightRule.ATTACK_Q]

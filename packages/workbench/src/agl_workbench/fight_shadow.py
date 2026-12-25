@@ -226,7 +226,7 @@ class FightShadow:
     ) -> tuple[FightRecord, ...]:
         """One look; returns what was written down."""
         bar = self._bar.look(frame, reading)
-        records = self.judge(reading, bar, wall)
+        records = self.judge(reading, bar, wall, frame)
         if not records:
             return ()
         if self._log is not None:
@@ -239,9 +239,13 @@ class FightShadow:
         return records
 
     def judge(
-        self, reading: HudReading, bar: SkillBarLook, wall: datetime.datetime
+        self,
+        reading: HudReading,
+        bar: SkillBarLook,
+        wall: datetime.datetime,
+        frame: Frame | None = None,
     ) -> tuple[FightRecord, ...]:
-        """The rules and the player's acts on one look, without its picture."""
+        """The rules and the player's acts on one look; a recorded one may come without `frame`."""
         machine = self._machine
         fighting = machine.mode is not FightMode.IDLE
         acts = self._acts.look(reading)
@@ -252,7 +256,7 @@ class FightShadow:
         if fighting or reading.situation is Situation.FIGHTING:
             allowed = self._map_allowed()
             if reading.target is not None:
-                verdict = self._target(reading)
+                verdict = self._target(frame, reading)
         notes = machine.step(FightSight(reading, verdict, allowed, bar.q_ready, bar.busy))
         if not fighting and machine.mode is FightMode.IDLE:
             return ()
