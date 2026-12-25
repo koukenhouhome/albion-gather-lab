@@ -25,7 +25,7 @@ uv run python -m agl_workbench
 - 总览（状态页）：<http://127.0.0.1:18765>（见下面“网页”）
 - 实时检测页面：<http://127.0.0.1:18765/live>（见下面“实时检测页面”）
 - 录像列表页：<http://127.0.0.1:18765/recordings>（见下面“录像列表页面”）
-- 在 Claude 桌面应用的浏览器面板里：`.claude/launch.json` 有两项，`workbench` 启动工作台并打开页面，`workbench-running` 只打开已经在运行的工作台。
+- 在 Claude 桌面应用的浏览器面板里：`.claude/launch.json` 有两项，`workbench` 启动工作台并打开页面，`workbench-running` 只打开已经在运行的工作台。`workbench` 这一项已经带上文字识别的依赖组 `ocr`，`/play` 用的也是它（Issue #127）；在终端里手动启动时仍要自己加 `--group ocr`。它不带 `detect`：要运行规则 agent 时，在终端里手动启动并加上 `--group detect`。
 - 要录像或让 Claude 操作游戏时，在会话里调用 `/play`（`.claude/skills/play/SKILL.md`）：Claude 查工作台、没运行就在浏览器面板启动并打开状态页，再查急停和人类输入，等到可以开始；结束时交还租约并放回急停。
 - 同一时间只能运行一个工作台，第二个会报错退出，端口也不能改。整台机器只能有一个输入控制器（ADR 0013）：工作台运行时 `python -m agl_io input-trial` 会被拒绝，反过来也一样，错误里写着占用输入的进程号和程序名。上一个持有者被强行结束过时，工作台启动时会先松开 Windows 认为还按着的键和鼠标键，审计里记一条 `previous_owner_crashed`。
 - agent 在工作台进程里作为托管任务运行（`AgentHost`，ADR 0013），和 Claude 共用急停、租约和审计：agent 持有租约时 Claude 的 `acquire_input` 被拒绝（`lease_held_by_other`）；agent 失去租约（急停、人类输入、过期、被收回）就结束，解除急停后不会自己恢复。启动和停止见下面“规则 agent”。
