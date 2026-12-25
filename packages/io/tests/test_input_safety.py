@@ -73,8 +73,10 @@ def test_defaults_match_the_decisions() -> None:
         lambda: SafetyConfig(burst=31),
         lambda: SafetyConfig(lease_s=301.0),
         lambda: SafetyConfig(max_hold_s=11.0),
+        lambda: SafetyConfig(release_retry_s=1.1),
+        lambda: SafetyConfig(release_timeout_s=11.0),
     ],
-    ids=["rate", "burst", "lease", "hold"],
+    ids=["rate", "burst", "lease", "hold", "release_retry", "release_timeout"],
 )
 def test_config_cannot_raise_the_limits(build: Callable[[], SafetyConfig]) -> None:
     with pytest.raises(ValueError, match="must be in"):
@@ -661,8 +663,10 @@ def test_failed_send_aborts_and_releases(rig: InputRig) -> None:
     result = rig.controller.execute(rig.intent(KeyTap(scan_code=0x39)), lease)
 
     assert (result.outcome, result.reason) == (AuditOutcome.ABORTED, Reason.SEND_FAILED)
-    assert rig.controller.status().held_keys == 0
-    assert "failed to release" in rig.audits(AuditKind.RELEASE)[-1].detail
+    assert rig.controller.status().held_keys == 1  # still down, and said so (Issue #165)
+    failed = rig.audits(AuditKind.RELEASE)[-1]
+    assert failed.outcome is AuditOutcome.FAILED
+    assert "failed to release key 0x2a" in failed.detail
 
 
 def test_watchdog_releases_a_key_held_too_long(rig: InputRig) -> None:

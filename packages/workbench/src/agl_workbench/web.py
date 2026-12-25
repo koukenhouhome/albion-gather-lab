@@ -116,8 +116,11 @@ from agl_workbench.status import (
     GameStatus,
     InputStatus,
     LeaseEndStatus,
+    PendingReleaseStatus,
     WorkbenchStatus,
     ZoneStatus,
+    stuck_names,
+    stuck_text,
 )
 from agl_workbench.systems import SystemsMonitor
 
@@ -212,6 +215,8 @@ def _stop_lamp(control: InputStatus) -> Lamp:
         return Lamp("急停", "alert", "按键监视没有运行，Pause 键无效，请重启工作台")
     if control.emergency_stopped:
         return Lamp("急停", "alert", _stopped_text(control))
+    if control.pending_release is not None:
+        return Lamp("急停", "alert", stuck_text(control.pending_release))
     return Lamp("急停", "on", "没有急停，按 Pause 可以急停")
 
 
@@ -222,6 +227,7 @@ _CAUSES: Final = {
     "user/hotkey": "你按了 Pause",
     "system/injected_hotkey": "程序注入的 Pause",
     "system/monitor_unresponsive": "按键监视没有反应",
+    "system/release_failed": "有键一直松不开",
 }
 
 
@@ -241,12 +247,31 @@ def _consent_clear_text(control: InputStatus) -> str | None:
     return f"急停由 Claude 经你同意解除（{last.ago_s:.0f} 秒前，同意原文：{last.consent}）"
 
 
+_RELEASE_REASONS: Final = {
+    "requested": "交还或收回租约",
+    "send_failed": "发送失败",
+    "game_not_foreground": "游戏不在前台",
+    "hold_timeout": "按住太久",
+    "previous_owner_crashed": "上次运行没有正常退出",
+}
+
+
+def _pending_text(pending: PendingReleaseStatus) -> str:
+    """The diagnosis row: what is stuck, since when, and why it had to be released (#165)."""
+    why = _RELEASE_REASONS.get(pending.reason) or _REASONS.get(pending.reason, pending.reason)
+    return (
+        f"{stuck_names(pending)} 还按着，松不开。松开的原因：{why}，"
+        f"已经 {pending.for_s:.0f} 秒，试了 {pending.tries} 次：{pending.error}"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Strip:
     """The safety strip at the top of every page (Issue #77)."""
 
     stopped: bool
-    """The stop is on, or the key monitor is down so the stop key goes unseen: the strip is red."""
+    """The stop is on, the key monitor is down so the stop key goes unseen, or a key cannot be
+    released (Issue #165): the strip is red."""
     stop: str
     lease: str
     capture: str
@@ -270,6 +295,8 @@ def strip(status: WorkbenchStatus, path: str) -> Strip:
     else:
         cleared = _consent_clear_text(control)
         stop = "没有急停" if cleared is None else f"没有急停，{cleared}"
+    if control.pending_release is not None:
+        stop = f"{stuck_text(control.pending_release)}。{stop}"
     if control.lease_holder is None:
         lease = "没有人持有"
     else:
@@ -286,7 +313,9 @@ def strip(status: WorkbenchStatus, path: str) -> Strip:
     )
     focus, focus_failed = _focus_text(control.last_focus)
     return Strip(
-        stopped=control.emergency_stopped or not control.monitor_alive,
+        stopped=control.emergency_stopped
+        or not control.monitor_alive
+        or control.pending_release is not None,
         stop=stop,
         lease=lease,
         capture=capture,
@@ -345,6 +374,17 @@ def diagnosis(
     unread = storage.frames_measured_ago_s is not None and frames is None
     check_disk = "看数据目录所在的磁盘有没有接好、能不能打开"
     return [
+        Row(
+            "按住的键",
+            "没有松不开的"
+            if control.pending_release is None
+            else _pending_text(control.pending_release),
+            alert=control.pending_release is not None,
+            fix=""
+            if control.pending_release is None
+            else f"自己按一下 {stuck_names(control.pending_release)}，松手后它就松开了。"
+            "松开之前不接受新的输入",
+        ),
         Row("人类输入", "这次运行还没有" if human is None else f"{human:.0f} 秒前"),
         _guard_row(control),
         Row(

@@ -598,8 +598,8 @@ params = ["input.human_quiet_s"]
 
 [limits.lease]
 name = "租约"
-about = "同一时间只有一方能发输入，不用就会到期"
-params = ["input.lease_s", "input.max_hold_s", "input.echo_timeout_s"]
+about = "同一时间只有一方能发输入，不用就会到期；按住的键松不开时一直补发，期间不给租约，太久就急停"
+params = ["input.lease_s", "input.max_hold_s", "input.release_retry_s", "input.release_timeout_s", "input.echo_timeout_s"]
 
 [limits.fresh]
 name = "画面够新"
@@ -708,6 +708,8 @@ target_region_px = ["比对目标周围的边长", "像素"]
 target_change_threshold = ["那块画面的平均变化最多（0–255）", ""]
 max_hold_s = ["一个键最长按住", "秒"]
 echo_timeout_s = ["发出的输入多久看不到回音就急停", "秒"]
+release_retry_s = ["松开没发出去时，每隔多久补发", "秒"]
+release_timeout_s = ["一直松不开多久就急停", "秒"]
 cursor_settle_s = ["鼠标最多用多久到位", "秒"]
 focus_settle_s = ["切到前台，每种方法最多等", "秒"]
 consent_quiet_s = ["经你同意解除急停前，要安静", "秒"]

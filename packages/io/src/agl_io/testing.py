@@ -238,9 +238,15 @@ class FakeMonitor:
     def alive(self) -> bool:
         return self.alive_flag
 
-    def human(self, *, keyboard: bool = False, injected: bool = False) -> None:
+    def human(
+        self,
+        *,
+        keyboard: bool = False,
+        injected: bool = False,
+        event: RawKey | RawButton | None = None,
+    ) -> None:
         assert self.listener is not None
-        self.listener.human_input(keyboard, injected)
+        self.listener.human_input(keyboard, injected, event)
 
     def press_hotkey(self, *, injected: bool = False) -> None:
         assert self.listener is not None
@@ -261,6 +267,8 @@ class FakeInput:
     _stale_reads: int = 0
     _old_cursor: ScreenPoint | None = None
     fail: bool = False
+    """Every send raises, after letting the first `accepts` events of the batch through."""
+    accepts: int = 0
     clock: FakeClock | None = None
     sent_ns: list[int] = field(default_factory=list[int])
     """When each batch was sent, if a clock is linked."""
@@ -273,7 +281,10 @@ class FakeInput:
 
     def send(self, events: tuple[RawInput, ...]) -> None:
         if self.fail:
-            raise InputSendError(0, len(events), "(fake failure)")
+            taken = events[: self.accepts]
+            if taken:
+                self.batches.append(taken)
+            raise InputSendError(len(taken), len(events), "(fake failure)")
         self.batches.append(events)
         if self.clock is not None:
             self.sent_ns.append(self.clock.now_ns())
@@ -373,9 +384,11 @@ class FakeOwnership:
         self.machine.owner = self.machine.marker = self.me
         return crashed
 
-    def release(self) -> None:
+    def release(self, *, clean: bool = True) -> None:
         if self.machine.owner == self.me:
-            self.machine.owner = self.machine.marker = None
+            self.machine.owner = None
+            if clean:
+                self.machine.marker = None
 
     def die(self) -> None:
         """The process is killed: Windows frees the mutex, the marker stays."""

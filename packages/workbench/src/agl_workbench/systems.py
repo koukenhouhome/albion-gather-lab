@@ -40,7 +40,7 @@ from agl_workbench.live import STALE_READING_S, gauge_text
 from agl_workbench.nodes_seen import NodesSeen
 from agl_workbench.self_defence import locked
 from agl_workbench.service import Workbench
-from agl_workbench.status import GUARD_SILENT_S, WorkbenchStatus
+from agl_workbench.status import GUARD_SILENT_S, WorkbenchStatus, stuck_text
 from agl_workbench.triggers import RuleHistory, Trigger
 
 PEEK_AGE_S: Final = 1.5
@@ -369,6 +369,8 @@ class SystemsMonitor:
         control = status.input
         if not control.monitor_alive:
             stop = Now("停止键无效", "alert", "按键监视没有运行，请重启工作台")
+        elif control.pending_release is not None:
+            stop = Now("有键松不开", "alert", stuck_text(control.pending_release))
         elif control.emergency_stopped:
             stop = Now("停着", "alert")
         else:
