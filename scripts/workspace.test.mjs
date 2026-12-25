@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -18,6 +19,8 @@ import { fileURLToPath } from 'node:url';
 import { after, afterEach, before, beforeEach, describe, it as nodeIt, mock } from 'node:test';
 import {
   DONE_MARKER,
+  LOCK_PREFIX,
+  RESIDUE_ITEMS,
   WORK_DIRS,
   WorkspaceError,
   behindReport,
@@ -40,8 +43,10 @@ import {
   done,
   listWorktrees,
   primaryRoot,
+  legacyWorktreePath,
   leftoverReport,
   removeLeftovers,
+  residue,
   start,
   worktreePath,
 } from './workspace.mjs';
@@ -103,7 +108,7 @@ function commitFile(cwd, name) {
 }
 
 // A primary checkout on main with one commit, pushed to a bare "origin" next to it. Built once and
-// copied for each test; the remote URL is relative, so every copy points at its own origin.
+// copied for each test.
 /** @type {string} */
 let template;
 before(() => {
@@ -115,10 +120,26 @@ before(() => {
   git(repo, 'config', 'user.email', 'test@example.com');
   git(repo, 'config', 'commit.gpgsign', 'false');
   git(repo, 'remote', 'add', 'origin', '../remote.git');
+  // Like the real repository's: worktrees, dependencies and scratch folders are ignored.
+  writeFileSync(
+    join(repo, '.gitignore'),
+    '.claude/worktrees/\nnode_modules/\n.venv/\n.work/\n*.pyd\n',
+  );
+  git(repo, 'add', '.gitignore');
   commitFile(repo, 'README.md');
   git(repo, 'push', '--quiet', '-u', 'origin', 'main');
 });
 after(() => rmSync(template, { recursive: true, force: true }));
+
+/**
+ * Points a copied repository at the copied "origin" next to it. A relative URL would not do: Git
+ * resolves it from the worktree it runs in, and worktrees are at different depths (#156).
+ */
+function useOwnOrigin() {
+  const config = join(primary, '.git', 'config');
+  const url = join(root, 'remote.git').replaceAll('\\', '/');
+  writeFileSync(config, readFileSync(config, 'utf8').replace('../remote.git', url));
+}
 
 beforeEach(() => {
   // Git reports real paths, and the macOS temp folder sits behind a symlink (/var -> /private/var).
@@ -126,8 +147,12 @@ beforeEach(() => {
   cpSync(template, root, { recursive: true });
   primary = join(root, 'repo');
   remote = join(root, 'remote.git');
+  useOwnOrigin();
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+/** @param {string} issue */
+const nested = (issue) => join(primary, '.claude', 'worktrees', issue);
 
 const startIssue = (issue = '7', slug = 'example') =>
   start({ cwd: primary, issue, type: 'chore', slug });
@@ -160,8 +185,9 @@ describe('names and paths', () => {
     assert.throws(() => branchName(issue, type, slug), WorkspaceError);
   });
 
-  it('puts the worktree next to the primary checkout', () => {
-    assert.strictEqual(worktreePath(join(root, 'repo'), '41'), join(root, 'repo-41'));
+  it('puts the worktree into .claude/worktrees of the primary checkout (#156)', () => {
+    assert.strictEqual(worktreePath(primary, '41'), join(primary, '.claude', 'worktrees', '41'));
+    assert.strictEqual(legacyWorktreePath(primary, '41'), join(root, 'repo-41'));
   });
 
   it('finds the primary checkout from inside a worktree', () => {
@@ -176,7 +202,7 @@ describe('names and paths', () => {
 describe('start', () => {
   it('creates the branch and the worktree from origin/main, without an upstream', () => {
     const { path, branch } = startIssue();
-    assert.strictEqual(path, join(root, 'repo-7'));
+    assert.strictEqual(path, nested('7'));
     assert.strictEqual(branch, 'chore/7-example');
     assert.strictEqual(git(path, 'symbolic-ref', '--short', 'HEAD'), 'chore/7-example');
     assert.strictEqual(git(path, 'rev-parse', 'HEAD'), git(primary, 'rev-parse', 'origin/main'));
@@ -196,15 +222,38 @@ describe('start', () => {
   });
 
   it('refuses when the directory exists, and creates no branch', () => {
-    mkdirSync(join(root, 'repo-7'));
-    assert.throws(() => startIssue(), /目录已经存在/);
+    for (const place of [nested('7'), join(root, 'repo-7')]) {
+      mkdirSync(place, { recursive: true });
+      assert.throws(() => startIssue(), /目录已经存在/);
+      assert.strictEqual(exists(primary, 'refs/heads/chore/7-example'), false);
+      rmSync(place, { recursive: true });
+    }
+  });
+
+  it('locks the worktree and keeps the primary checkout clean (#156 标准 3、6)', () => {
+    const { path } = startIssue();
+    const entry = listWorktrees(primary).find(({ branch }) => branch === 'chore/7-example');
+    assert.ok(entry?.lock?.startsWith(LOCK_PREFIX));
+    assert.strictEqual(git(primary, 'status', '--porcelain'), '');
+    assert.throws(() => git(primary, 'worktree', 'remove', path), /locked/);
+  });
+
+  it('refuses when the primary checkout does not ignore the worktrees yet, or they are a link', () => {
+    writeFileSync(join(primary, '.gitignore'), 'node_modules/\n');
+    assert.throws(() => startIssue(), /还没有忽略 \.claude\/worktrees/);
+    git(primary, 'checkout', '--quiet', '.gitignore');
+    mkdirSync(join(root, 'elsewhere'));
+    mkdirSync(join(primary, '.claude'));
+    symlinkSync(join(root, 'elsewhere'), join(primary, '.claude', 'worktrees'), 'junction');
+    assert.throws(() => startIssue(), /是链接/);
     assert.strictEqual(exists(primary, 'refs/heads/chore/7-example'), false);
+    assert.deepStrictEqual(readdirSync(join(root, 'elsewhere')), []);
   });
 
   it('refuses when the issue already has a branch, and creates no directory', () => {
     git(primary, 'branch', 'fix/7-earlier-attempt');
     assert.throws(() => startIssue(), /已经有分支 fix\/7-earlier-attempt/);
-    assert.strictEqual(existsSync(join(root, 'repo-7')), false);
+    assert.strictEqual(existsSync(nested('7')), false);
   });
 
   it('ignores a remote branch that no longer exists on the remote', () => {
@@ -235,7 +284,7 @@ describe('start', () => {
       type: 'fix',
       slug: 'other',
     });
-    assert.strictEqual(second.path, join(root, 'repo-8'));
+    assert.strictEqual(second.path, nested('8'));
   });
 });
 
@@ -273,12 +322,13 @@ describe('several issues in one worktree (#115)', () => {
   const share = () =>
     start({ cwd: primary, issue: '80', type: 'feat', slug: 'example', others: ['79', '81'] });
   const nothingCreated = (/** @type {string} */ issue) =>
-    !existsSync(join(root, `repo-${issue}`)) && !git(primary, 'branch', '--list', `*/${issue}-*`);
+    !existsSync(nested(issue)) && !git(primary, 'branch', '--list', `*/${issue}-*`);
 
   it('lists the issues in the branch setting, readable from every worktree, gone with the branch', () => {
     const { path, branch } = share();
     assert.deepStrictEqual(issuesOfBranch(path, branch), [80, 79, 81]);
     assert.deepStrictEqual(issuesOfBranch(primary, branch), [80, 79, 81]);
+    git(primary, 'worktree', 'unlock', path);
     git(primary, 'worktree', 'remove', path);
     git(primary, 'branch', '--quiet', '-D', branch);
     assert.deepStrictEqual(issuesOfBranch(primary, branch), [80]);
@@ -438,8 +488,6 @@ describe('done', () => {
   });
 
   it('removes the worktree together with the ignored screenshots and drafts in .work', () => {
-    // The repository's .gitignore has .work/; the test repository ignores it the same way.
-    writeFileSync(join(primary, '.git', 'info', 'exclude'), '.work/\n');
     const issue = pushedIssue();
     writeFileSync(join(issue.path, '.work', 'evidence', 'after', 'popup.png'), 'png\n');
     writeFileSync(join(issue.path, '.work', 'drafts', 'pr-body.md'), 'draft\n');
@@ -525,7 +573,6 @@ describe('done', () => {
     // leaving every junction and its parent directories behind (Wakarito #44).
     /** @param {string} target the directory the link in node_modules/@demo/core points at */
     function issueWithLink(target = 'inside') {
-      writeFileSync(join(primary, '.git', 'info', 'exclude'), 'node_modules/\n');
       const { path, branch } = startIssue();
       mkdirSync(join(path, 'packages', 'core'), { recursive: true });
       const tip = commitFile(path, 'packages/core/index.txt');
@@ -572,7 +619,7 @@ describe('done', () => {
   });
 
   it('removes the empty directory of a worktree that is already gone (#119 标准 4)', () => {
-    const path = join(root, 'repo-7');
+    const path = nested('7');
     mkdirSync(join(path, '.venv', 'Lib'), { recursive: true });
     assert.throws(() => done({ cwd: path, issue: '7', mergedPrs: notMerged }));
     advanceRemoteMain();
@@ -584,7 +631,7 @@ describe('done', () => {
   });
 
   it('refuses a directory without worktree and branch that still holds a file (#119 标准 4)', () => {
-    const path = join(root, 'repo-7');
+    const path = nested('7');
     mkdirSync(join(path, 'sub'), { recursive: true });
     writeFileSync(join(path, 'sub', 'note.txt'), 'keep\n');
     assert.throws(
@@ -623,7 +670,9 @@ describe('done', () => {
       removeWorktree,
       delayMs: 0,
     });
-    assert.strictEqual(result.resumed, true);
+    // The first run finished it, so there was no earlier one to go on from (#156).
+    assert.strictEqual(result.resumed, false);
+    assert.deepStrictEqual(result.residue, []);
     assert.strictEqual(removeWorktree.mock.callCount(), 1);
     assert.strictEqual(existsSync(issue.path), false);
     assert.strictEqual(exists(primary, `refs/heads/${issue.branch}`), false);
@@ -632,6 +681,7 @@ describe('done', () => {
 
   it('can be run again after it stopped half way, and still checks the commits (#16 标准 10)', () => {
     const issue = pushedIssue();
+    git(primary, 'worktree', 'unlock', issue.path);
     halfRemove(issue.path);
     assert.ok(listWorktrees(primary).every((entry) => entry.path !== issue.path));
     // A commit the pull request never got: refused, nothing deleted.
@@ -690,10 +740,226 @@ describe('done', () => {
           attempts: 3,
           delayMs: 0,
         }),
-      /删除工作树失败，分支和目录都还在[\s\S]*重新运行 done/,
+      /删除工作树失败，分支和工作树的登记都还在[\s\S]*重新运行 done/,
     );
     assert.strictEqual(removeWorktree.mock.callCount(), 3);
     assert.ok(stillThere(issue));
+  });
+
+  describe('the place of the worktree and a clean finish (#156)', () => {
+    /** Puts files where npm ci and uv sync put theirs. @param {string} path */
+    function installed(path) {
+      for (const dir of ['.venv', 'node_modules']) {
+        mkdirSync(join(path, dir, 'pkg'), { recursive: true });
+        writeFileSync(join(path, dir, 'pkg', 'module.pyd'), 'binary\n');
+      }
+    }
+    const lockOf = (/** @type {string} */ branch) =>
+      listWorktrees(primary).find((entry) => entry.branch === branch)?.lock;
+    const untouched = (/** @type {{ path: string, branch: string }} */ issue) =>
+      stillThere(issue) &&
+      ['.venv', 'node_modules'].every((dir) =>
+        existsSync(join(issue.path, dir, 'pkg', 'module.pyd')),
+      ) &&
+      lockOf(issue.branch)?.startsWith(LOCK_PREFIX) === true;
+    /** @param {{ tip: string }} issue @param {object} [options] */
+    const finish = (issue, options = {}) =>
+      done({ cwd: primary, issue: '7', mergedPrs: merged(issue.tip), delayMs: 0, ...options });
+    const clean = (/** @type {{ path: string, branch: string }} */ issue) => {
+      assert.strictEqual(existsSync(issue.path), false);
+      assert.strictEqual(exists(primary, `refs/heads/${issue.branch}`), false);
+      assert.strictEqual(listWorktrees(primary).length, 1);
+      const admin = join(primary, '.git', 'worktrees');
+      assert.deepStrictEqual(existsSync(admin) ? readdirSync(admin) : [], []);
+      assert.ok(!git(primary, 'config', '--list').includes(`branch.${issue.branch}.`));
+    };
+
+    it('finishes at once and leaves nothing (标准 4、10)', () => {
+      const issue = pushedIssue();
+      installed(issue.path);
+      const result = finish(issue);
+      assert.strictEqual(result.resumed, false);
+      assert.deepStrictEqual(result.residue, []);
+      clean(issue);
+    });
+
+    it('still checks and finishes a worktree next to the primary checkout (标准 4)', () => {
+      const path = join(root, 'repo-7');
+      const branch = 'chore/7-example';
+      git(primary, 'worktree', 'add', '--quiet', '--no-track', '-b', branch, path, 'origin/main');
+      const tip = commitFile(path, 'feature.txt');
+      installed(path);
+      assert.strictEqual(check({ cwd: path, issue: '7' }).ok, true);
+      assert.throws(() => startIssue(), /目录已经存在/);
+      const result = finish({ tip });
+      assert.strictEqual(result.path, path);
+      assert.deepStrictEqual(result.residue, []);
+      clean({ path, branch });
+    });
+
+    it('deletes and unlocks nothing when a check fails (标准 4、12)', () => {
+      const issue = pushedIssue();
+      installed(issue.path);
+      publishPullHead(issue.tip);
+      assert.throws(() => finish(issue, { mergedPrs: notMerged }), /还没有已合并的 PR/);
+      assert.ok(untouched(issue));
+      writeFileSync(join(issue.path, 'draft.txt'), 'x\n');
+      assert.throws(() => finish(issue), /1 个未提交的改动/);
+      assert.ok(untouched(issue));
+      commitFile(issue.path, 'draft.txt');
+      assert.throws(() => finish(issue), /合并之后还有新的提交/);
+      assert.ok(untouched(issue));
+    });
+
+    it('leaves a lock alone that start did not make', () => {
+      const issue = pushedIssue();
+      git(primary, 'worktree', 'unlock', issue.path);
+      git(primary, 'worktree', 'lock', '--reason', 'keep for the demo', issue.path);
+      assert.throws(() => finish(issue), /不是 start 加的锁（原因：keep for the demo）/);
+      assert.strictEqual(lockOf(issue.branch), 'keep for the demo');
+      assert.ok(stillThere(issue));
+    });
+
+    it('refuses a worktree without its .git file instead of asking the checkout around it', () => {
+      const issue = pushedIssue();
+      writeFileSync(join(issue.path, 'draft.txt'), 'not committed\n');
+      rmSync(join(issue.path, '.git'));
+      assert.throws(() => finish(issue), /\.git 文件不在了/);
+      assert.ok(existsSync(join(issue.path, 'draft.txt')));
+    });
+
+    it('refuses a worktree directory that became a link, and touches no target', () => {
+      const issue = pushedIssue();
+      const elsewhere = join(root, 'elsewhere');
+      renameSync(issue.path, elsewhere);
+      symlinkSync(elsewhere, issue.path, 'junction');
+      assert.throws(() => finish(issue), /是链接/);
+      assert.ok(existsSync(join(elsewhere, 'feature.txt')));
+    });
+
+    it('removes a dependency folder that is a link without touching its target', () => {
+      const issue = pushedIssue();
+      const shared = join(root, 'shared-venv');
+      mkdirSync(shared);
+      writeFileSync(join(shared, 'keep.txt'), 'keep\n');
+      symlinkSync(shared, join(issue.path, '.venv'), 'junction');
+      // Git's `.venv/` pattern matches only real directories, so the link must be ignored by name.
+      writeFileSync(join(primary, '.git', 'info', 'exclude'), '.venv\n');
+      assert.deepStrictEqual(finish(issue).residue, []);
+      clean(issue);
+      assert.ok(existsSync(join(shared, 'keep.txt')));
+    });
+
+    // Criterion 11: each stop is followed by a normal run, which has to finish the job.
+    const boom = () => {
+      throw new Error('simulated: the process was killed');
+    };
+    /** @type {[string, () => object][]} */
+    const stops = [
+      ['after unlocking', () => ({ remove: boom })],
+      ['after deleting the dependencies', () => ({ removeWorktree: boom })],
+      [
+        'after git worktree remove',
+        () => ({
+          removeWorktree: (/** @type {string} */ cwd, /** @type {string} */ path) => {
+            git(cwd, 'worktree', 'remove', path);
+            return boom();
+          },
+        }),
+      ],
+      [
+        'while Git was deleting files',
+        () => ({
+          removeWorktree: (/** @type {string} */ _cwd, /** @type {string} */ path) => {
+            rmSync(join(path, 'feature.txt'));
+            return boom();
+          },
+        }),
+      ],
+      [
+        'while Git was deleting files, .git first',
+        () => ({
+          removeWorktree: (/** @type {string} */ _cwd, /** @type {string} */ path) => {
+            rmSync(join(path, '.git'));
+            return boom();
+          },
+        }),
+      ],
+      [
+        'when Git gave up and a file was held',
+        () => ({
+          removeWorktree: (/** @type {string} */ _cwd, /** @type {string} */ path) => {
+            halfRemove(path);
+            return { ok: false, stderr: 'Invalid argument' };
+          },
+          remove: (/** @type {string} */ path, /** @type {object} */ options) => {
+            if (existsSync(join(path, 'feature.txt')) || path.endsWith('feature.txt')) boom();
+            rmSync(path, options);
+          },
+        }),
+      ],
+    ];
+    for (const [when, options] of stops) {
+      it(`goes on after a stop ${when} (标准 11)`, () => {
+        const issue = pushedIssue();
+        installed(issue.path);
+        assert.throws(() => finish(issue, options()));
+        assert.ok(exists(primary, `refs/heads/${issue.branch}`));
+        const result = finish(issue);
+        assert.strictEqual(result.resumed, true);
+        assert.deepStrictEqual(result.residue, []);
+        clean(issue);
+      });
+    }
+
+    it('does not take new work for the traces of a stopped run', () => {
+      const issue = pushedIssue();
+      assert.throws(() => finish(issue, { removeWorktree: boom }));
+      rmSync(join(issue.path, 'README.md'));
+      writeFileSync(join(issue.path, 'new.txt'), 'new work\n');
+      assert.throws(() => finish(issue), /2 个未提交的改动/);
+      assert.ok(existsSync(join(issue.path, 'new.txt')));
+      // Also without the .git file: the answer must not come from the checkout around it.
+      rmSync(join(issue.path, '.git'));
+      assert.throws(() => finish(issue), /2 个未提交的改动/);
+      assert.ok(existsSync(join(issue.path, 'new.txt')));
+    });
+
+    it('finds the registration when Git writes relative paths', () => {
+      git(primary, 'config', 'worktree.useRelativePaths', 'true');
+      const { path } = startIssue();
+      const left = residue(primary, { path, branch: null, admin: undefined });
+      assert.ok(left.some((item) => item.startsWith('登记')));
+    });
+
+    it('reports the finished cleanup when origin cannot be reached', () => {
+      const issue = pushedIssue();
+      git(primary, 'remote', 'set-url', 'origin', join(root, 'unreachable.git'));
+      const result = finish(issue);
+      assert.strictEqual(result.synced, false);
+      assert.deepStrictEqual(result.residue, []);
+      clean(issue);
+    });
+
+    it('names everything that is left, whatever the commands reported (标准 10)', () => {
+      const { path, branch } = startIssue();
+      const admin = join(primary, '.git', 'worktrees', '7');
+      mkdirSync(trashPath(primary));
+      writeFileSync(join(trashPath(primary), 'held.pyd'), 'x\n');
+      const left = residue(primary, { path, branch, admin });
+      assert.strictEqual(left.length, RESIDUE_ITEMS.length);
+      for (const [index, start] of [
+        `目录 ${path}`,
+        `本地分支 ${branch}`,
+        'git worktree list 里还有',
+        `登记（和锁）${admin}`,
+        '回收目录',
+      ].entries()) {
+        assert.ok(left[index]?.startsWith(start), left[index]);
+      }
+      // Found by the path it points at, without knowing its name.
+      assert.strictEqual(residue(primary, { path, branch, admin: undefined }).length, 5);
+    });
   });
 
   it('dry run reports everything and changes nothing (#16 标准 1)', () => {
@@ -943,7 +1209,7 @@ describe('start with checks (#82)', () => {
       }),
       /GitHub 账号不一致：当前是 someone-else，CLAUDE_GH_USER 是 me。没有改动任何东西/,
     );
-    assert.strictEqual(existsSync(join(root, 'repo-7')), false);
+    assert.strictEqual(existsSync(nested('7')), false);
     assert.strictEqual(exists(primary, 'refs/heads/chore/7-x'), false);
     assert.strictEqual(github.assign.mock.callCount(), 0);
   });
@@ -1024,7 +1290,7 @@ describe('start with checks (#82)', () => {
       expectedUser: 'me',
       run: ok,
     });
-    assert.strictEqual(result.path, join(root, 'repo-7'));
+    assert.strictEqual(result.path, nested('7'));
     assert.strictEqual(github.assign.mock.callCount(), 1);
     assert.deepStrictEqual(
       result.timings.map((timing) => timing.step),
@@ -1047,7 +1313,7 @@ describe('start with checks (#82)', () => {
       startWithChecks({ ...options, expectedUser: 'me', others: ['79', '81'] }),
       /#79 已关闭[\s\S]*#81 带有 status:blocked/,
     );
-    assert.strictEqual(existsSync(join(root, 'repo-80')), false);
+    assert.strictEqual(existsSync(nested('80')), false);
     assert.strictEqual(exists(primary, 'refs/heads/feat/80-x'), false);
     assert.strictEqual(github.assign.mock.callCount(), 0);
   });
@@ -1244,7 +1510,7 @@ describe('command line', () => {
     assert.strictEqual(result.code, 1);
     assert.strictEqual(
       result.stderr.trim(),
-      `Issue #7：没有找到 Issue #7 的工作树：${join(root, 'repo-7')}`,
+      `Issue #7：没有找到 Issue #7 的工作树：${nested('7')}`,
     );
   });
 
