@@ -11,7 +11,8 @@
 //     a skipped test proves nothing.
 //
 // Do not run it at the same time as `npm run verify` in the same worktree: that one's `uv sync`
-// removes the optional groups from the shared .venv.
+// removes the optional groups from the shared .venv. Run only one at a time on the machine: the
+// baseline evaluation rebuilds a label cache inside AGL_DATA_ROOT, which all worktrees share.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';

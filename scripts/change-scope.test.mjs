@@ -1,8 +1,20 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { describe, it } from 'node:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { LEVELS, RULES, classify, explain, isDocsPath, ruleOf, scopeOf } from './change-scope.mjs';
+import {
+  LEVELS,
+  RULES,
+  changedFiles,
+  classify,
+  explain,
+  isDocsPath,
+  ruleOf,
+  scopeOf,
+} from './change-scope.mjs';
 
 /**
  * At least one path per pattern of every rule, and what looks similar but is not covered by it.
@@ -126,6 +138,29 @@ describe('explain', () => {
   it('counts the files of a long list instead of printing them all', () => {
     const files = Array.from({ length: 12 }, (_, index) => `docs/${index}.md`);
     assert.match(explain(classify(files)), /另外 2 个/);
+  });
+});
+
+describe('changedFiles', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'agl-scope-'));
+  after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (/** @type {string[]} */ ...args) => {
+    const identity = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];
+    const result = spawnSync('git', [...identity, ...args], { cwd: repo, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+
+  it('keeps a non-ASCII name readable, so its rule still applies', () => {
+    const path = 'packages/io/src/agl_io/input/按键.py';
+    git('init', '--quiet');
+    git('commit', '--quiet', '--allow-empty', '-m', 'base');
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
+    writeFileSync(join(repo, path), '');
+    git('add', '-A');
+    git('commit', '--quiet', '-m', 'change');
+    const files = changedFiles('HEAD~1', 'HEAD', repo);
+    assert.deepEqual(files, [path]);
+    assert.equal(scopeOf(files), 'full');
   });
 });
 

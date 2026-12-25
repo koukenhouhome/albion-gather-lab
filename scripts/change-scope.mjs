@@ -176,16 +176,20 @@ export function explain({ level, groups }) {
 /**
  * @param {string} base
  * @param {string} head
+ * @param {string} [cwd]
  * @returns {string[]}
  */
-function changedFiles(base, head) {
-  const result = spawnSync('git', ['diff', '--name-only', '--no-renames', `${base}...${head}`], {
-    encoding: 'utf8',
-  });
+export function changedFiles(base, head, cwd) {
+  // -z: without it git quotes and escapes a name with non-ASCII characters, and no rule matches it.
+  const result = spawnSync(
+    'git',
+    ['diff', '--name-only', '--no-renames', '-z', `${base}...${head}`],
+    { cwd, encoding: 'utf8' },
+  );
   if (result.status !== 0) {
     throw new Error(`git diff ${base}...${head} failed: ${result.stderr.trim()}`);
   }
-  return result.stdout.split('\n');
+  return result.stdout.split('\0').filter(Boolean);
 }
 
 function main() {

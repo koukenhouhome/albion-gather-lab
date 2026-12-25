@@ -47,7 +47,7 @@ disable-model-invocation: true
 6. 验证，全部通过后再继续；失败就先修复、提交，再重跑：
    - **标准**：`npm run verify:static`（钩子、格式、工作流、ruff、pyright、import-linter）、改到的包的 pytest（`uv run --locked pytest packages/<包> -m "not slow" --ignore-glob="*_real.py"`）、改了脚本、模板或本技能时加 `npm test`；全套 pytest 留给 CI。
    - **完整**：`npm run verify`（上面的全部，加全套 pytest），再加 E2E：像用户一样真实运行一遍，不需要游戏的由 Claude 代跑。
-   - **两级都要**：最后运行 `npm run test:real`（真实画面测试，约 2 分钟，CI 上全部跳过）。不要和 `verify` 同时跑：`verify` 里的 `uv sync` 会卸掉它要的依赖组。什么时候可以写“不适用”、失败和本次改动无关时怎么办，见 `docs/WORKFLOW.md`。
+   - **两级都要**：最后运行 `npm run test:real`（真实画面测试，约 2 分钟，CI 上全部跳过）。不要和 `verify` 同时跑：`verify` 里的 `uv sync` 会卸掉它要的依赖组；整台机器同一时间只跑一个。什么时候可以写“不适用”、失败和本次改动无关时怎么办，见 `docs/WORKFLOW.md`。
    - **只改 Markdown**（#108 并入 #109）：本会话里这个级别的验证通过过，并且 `git diff --name-only <验证通过时的提交>..HEAD` 列出的文件全部是 `.md`、都不在 `docs/models/` 下（第 2 步合并过时，合并带进的文件也会出现在这份列表里，同样要满足），运行 `npm run verify:docs && npm test` 代替。理由：pytest 只读 `docs/models/` 的模型卡（`tests/test_asset_manifest.py`），`npm test` 读 PR 模板和本技能（`scripts/check-pr.test.mjs`）。有其他文件、`docs/models/` 下的文件，或者拿不准时，照这个级别重跑。
    - 写进 PR 的“自动检查”：验证通过时的提交号、之后改了哪些文件、跑了什么命令和结果。
 
@@ -56,7 +56,7 @@ disable-model-invocation: true
 - 运行 `npm run verify:docs`（钩子检查、Prettier、actionlint、Markdown 里 Python 代码块的格式），通过后再继续。
 - **交叉引用检查**：列出改动的条目（ADR 编号和标题、小节标题、文件名、验收标准编号、术语），逐个用 `git grep -n "<词>"` 查其他文档、技能和 `CLAUDE.md` 里的引用，确认没有失效、没有说法矛盾，需要时一起改。记下查了哪些词、在哪里找到、怎么处理。
 
-**从简**（`docs/WORKFLOW.md` 第 2 节“验证分级”）：第 2 步照做，第 3–6 步换成：运行 `npm run verify:static` 和改动碰到的测试文件，不跑 `/code-review`。界面有变化时仍按第 3 节截图；第 4 节写短正文。
+**从简**（`docs/WORKFLOW.md` 第 2 节“验证分级”）：第 2 步照做，第 3–6 步换成：运行 `npm run verify:static` 和改动碰到的测试文件，不跑 `/code-review`；改了 `*_real.py`，或者是用户从“标准”降下来、又碰到 `packages/` 或 `assets/` 的，仍然跑 `npm run test:real`。界面有变化时仍按第 3 节截图；第 4 节写短正文。
 
 ## 2. 提交
 

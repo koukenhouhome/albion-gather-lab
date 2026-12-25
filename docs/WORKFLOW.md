@@ -173,9 +173,9 @@ Claude 用 `/start <编号>` 执行；用户说“开始处理 #编号”时也�
 | 完整     | 按键、窗口、截屏后端、租约、守卫、急停；数据库；会删除数据的代码；会删除或拦截东西的脚本和钩子；CI | “标准”的全部，其中静态检查和 pytest 换成完整的 `npm run verify`；再加 E2E（End-to-End，端到端测试：像用户一样真实运行一遍），不需要游戏的由 Claude 代跑 | 完整模板；“自动检查”再写 E2E 的步骤和结果 |
 
 - **改到的包的 pytest**：`uv run --locked pytest packages/<包> -m "not slow" --ignore-glob="*_real.py"`（真实画面测试由 `test:real` 跑，不重复）。改了 `contracts` 或 `io` 时，用到它的上层包也算改到。
-- **从简级改到的测试**：只跑改动碰到的测试文件；改页面时跑 `packages/workbench/tests/test_pages.py`，改模型卡时跑 `tests/test_asset_manifest.py`，改模板时跑 `npm test`。
+- **从简级改到的测试**：只跑改动碰到的测试文件；改页面时跑 `packages/workbench/tests/test_pages.py`，改模型卡时跑 `tests/test_asset_manifest.py`，改模板时跑 `npm test`。改动里有 `*_real.py`，或者用户把碰到 `packages/`、`assets/` 的“标准”降成“从简”时，仍然跑 `npm run test:real`：省掉的是审查，CI 测不到的那部分不能省。
 - **真实画面测试**：`npm run test:real` 按文件名找出全部 `*_real.py`，装上 `pyproject.toml` 里有的 `detect`、`ocr` 依赖组，每个文件一个 pytest，同时跑 3 个。没有设置 `AGL_DATA_ROOT`、目录不存在，或者有测试被跳过，都算失败并写明缺什么。2026-12-25 在 kou-01 上：10 个文件、904 个测试，124 秒（录像在机械硬盘上）。
-  - 不要和同一个工作树里的 `verify` 同时跑：`verify` 里的 `uv sync` 会卸掉 `detect`、`ocr` 组。不同的工作树可以同时跑。
+  - 不要和同一个工作树里的 `verify` 同时跑：`verify` 里的 `uv sync` 会卸掉 `detect`、`ocr` 组。整台机器同一时间也只跑一个 `test:real`：基线评估会删除并重建 `AGL_DATA_ROOT` 里共用的标签缓存（`baseline_eval/runner.py`），两个工作树同时跑会互相干扰。
   - 改动没有碰 `packages/`、`assets/`、`pyproject.toml`、`uv.lock` 时可以不跑，“自动检查”写“真实画面测试：不适用（原因）”。
   - 失败和本次改动无关（`main` 上同样失败）时，先在 `main` 的提交上确认，再写进“未验证”，不在这个 PR 里顺手修。
 - **跳过的测试看得见**：任何一次 pytest（本机的 `verify`、CI 的 `python` 任务）结束时，都有一段 “real-frame tests skipped”，写跳过了几个真实画面测试和原因（根目录的 `conftest.py`）。
