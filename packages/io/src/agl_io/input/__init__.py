@@ -32,6 +32,7 @@ from agl_io.input.controller import (
     Lease,
     LeaseDeniedError,
     LeaseEnd,
+    PendingRelease,
     Reason,
     StopCause,
 )
@@ -88,6 +89,7 @@ __all__ = [
     "LeaseEnd",
     "MemoryAudit",
     "MonotonicClock",
+    "PendingRelease",
     "PinnedFrames",
     "RawButton",
     "RawInput",

@@ -1,4 +1,4 @@
-{% set active = status.recording.active %} {% set last = status.recording.last %}
+{% set active = status.recording.active %}
 <!-- prettier-ignore -->
 <div id="recording-state" class="recording-state{% if active %} recording-active{% endif %}"{% if oob %} hx-swap-oob="true"{% endif %}>
   {% if active %}
@@ -16,9 +16,7 @@
     <dt>帧率</dt>
     <dd>{{ active.fps }} 帧/秒</dd>
   </dl>
-  {% elif last %}
-  <p class="note">没有在录。上一段：{{ recording }}</p>
   {% else %}
-  <p class="note">没有在录。</p>
+  <p class="note">{{ recording }}</p>
   {% endif %}
 </div>

@@ -48,6 +48,9 @@ def waiting_for(control: InputStatus, quiet_s: float, *, quiet_only: bool = Fals
             else "press Pause"
         )
         return f"the emergency stop is on (from {control.stop_cause}): {how}"
+    stuck = control.pending_release
+    if stuck is not None and not quiet_only:
+        return f"{', '.join(stuck.keys)} is stuck down: press it once yourself"
     human = control.since_human_input_s
     if human is not None and human < quiet_s:
         return f"hands off the keyboard and mouse ({human:.1f} s since the last input)"

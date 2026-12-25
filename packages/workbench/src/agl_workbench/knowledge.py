@@ -3,8 +3,9 @@
 Its pages extend `knowledge_base.html`, which shows `TABS`. A new page adds its tab here and its
 route in `add_knowledge_routes`; the other pages stay as they are.
 
-Everything here only reads. `archive.view` reads the database; `FrameFinder` finds the picture of
-the moment a record is about, among the saved frames and the recordings.
+Everything here only reads. `archive.view` reads the database and `zone_view` the pictures of the
+maps (Issue #158); `FrameFinder` finds the picture of the moment a record is about, among the saved
+frames and the recordings.
 """
 
 import re
@@ -18,12 +19,15 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.templating import Jinja2Templates
 
+from agl_agent.zone import CONFIRM_LOOKS, LEARN_SCENES
 from agl_workbench.archive.view import (
     GOAL,
     ArchiveUnreadableError,
     Monster,
     picture_file,
     read_archive,
+    read_characters,
+    read_maps,
     read_names,
     readable_files,
     steps,
@@ -34,8 +38,11 @@ from agl_workbench.recorder import RECORDING_FILE, RecordingManifest
 from agl_workbench.recordings import read_frames
 from agl_workbench.service import Workbench
 from agl_workbench.status import Segment
+from agl_workbench.zone_view import map_list, picture_png, read_pictures
 
 MONSTERS_PATH: Final = "/knowledge/monsters"
+MAPS_PATH: Final = "/knowledge/maps"
+CHARACTER_PATH: Final = "/knowledge/character"
 DOCS_URL: Final = "https://github.com/koukenhouhome/albion-gather-lab/blob/main/docs"
 """Linked to, never loaded: our pages request nothing from outside (ADR 0011, decision 3)."""
 _NUMBER: Final = re.compile(r"[0-9]{1,12}")
@@ -49,7 +56,11 @@ class Tab:
     label: str
 
 
-TABS: Final = (Tab(MONSTERS_PATH, "怪物"),)
+TABS: Final = (
+    Tab(MONSTERS_PATH, "怪物"),
+    Tab(MAPS_PATH, "地图"),
+    Tab(CHARACTER_PATH, "自己的角色"),
+)
 """The pages that exist, in order; the first is where the top navigation leads."""
 
 
@@ -168,6 +179,12 @@ def _recorded(directory: Path) -> _Recorded:
     )
 
 
+def stop_health(max_hp: int, share: float) -> int:
+    """The most health at which the counterattack rules stop; they compare in the same way
+    (`agl_agent.policy.fight`)."""
+    return next(hp for hp in range(max_hp, -1, -1) if hp / max_hp < share)
+
+
 def add_knowledge_routes(
     app: FastAPI,
     workbench: Workbench,
@@ -246,6 +263,50 @@ def add_knowledge_routes(
         }
         return templates.TemplateResponse(request, "monster.html", context)
 
+    def maps_page(request: Request) -> Response:
+        """Without the database the pictures and the list of allowed maps are still shown."""
+        archive, rows, problem = None, None, None
+        try:
+            files = readable_files(workbench.database)
+            archive, rows = read_archive(files), read_maps(files)
+        except ArchiveUnreadableError as error:
+            problem = str(error)
+        frames = finder()
+        kept = read_pictures(config.zones_dir)
+        context = knowledge(request, MAPS_PATH) | {
+            "database_problem": problem,
+            "maps": map_list(kept, rows, archive),
+            "proofs": {
+                picture.zone_id: frames.find(picture.record.run_id, picture.record.frame_id)
+                for picture in kept.pictures
+                if picture.record is not None
+            },
+            "confirm_looks": CONFIRM_LOOKS,
+            "learn_scenes": LEARN_SCENES,
+        }
+        return templates.TemplateResponse(request, "maps.html", context)
+
+    def character_page(request: Request) -> Response:
+        context = knowledge(request, CHARACTER_PATH)
+        try:
+            characters = read_characters(readable_files(workbench.database))
+        except ArchiveUnreadableError as error:
+            context |= {"unreadable": str(error)}
+            return templates.TemplateResponse(request, "character.html", context)
+        share = workbench.settings.fight.min_health
+        context |= {
+            "characters": characters,
+            "share": share,
+            "stop_health": stop_health,
+        }
+        return templates.TemplateResponse(request, "character.html", context)
+
+    def zone_picture(zone_id: str) -> Response:
+        png = picture_png(config.zones_dir, zone_id)
+        if png is None:
+            return Response("no such picture", status_code=404, media_type="text/plain")
+        return Response(png, media_type="image/png", headers={"cache-control": "no-cache"})
+
     def picture(sha256: str) -> Response:
         try:
             path = picture_file(readable_files(workbench.database), sha256)
@@ -259,5 +320,8 @@ def add_knowledge_routes(
         (MONSTERS_PATH, monsters_page),
         (f"{MONSTERS_PATH}/{{monster_id}}", monster_page),
         ("/knowledge/images/{sha256}", picture),
+        (MAPS_PATH, maps_page),
+        ("/knowledge/zones/{zone_id}", zone_picture),
+        (CHARACTER_PATH, character_page),
     ):
         app.add_api_route(path, endpoint, methods=["GET"], response_model=None)

@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agl_workbench import service, web
+from agl_workbench.overview import Row
 from agl_workbench.recorder import DEFAULT_MIN_FREE_GB
 from agl_workbench.service import STORAGE_MEASURE_S
 from agl_workbench.testing import RUN_ID, WorkbenchRig, call_mcp, ready_to_act
@@ -21,7 +22,7 @@ STATIC = Path(web.__file__).parent / "static"
 NOON = datetime.datetime(2026, 12, 23, 12, 0, 0)
 
 
-def rows(rig: WorkbenchRig) -> dict[str, web.Row]:
+def rows(rig: WorkbenchRig) -> dict[str, Row]:
     status = rig.workbench.status()
     return {row.name: row for row in diagnosis(status, NOON, DEFAULT_MIN_FREE_GB)}
 
@@ -105,8 +106,8 @@ def test_every_polled_area_has_its_own_id(client: TestClient, path: str) -> None
     areas = re.findall(r'<div\s+id="([^"]+)"\s+class="poll"', html)
     assert "strip" in areas
     assert len(areas) == len(set(areas))
-    # Recordings (#81) and creatures (#155) change seldom, so only the strip is polled there.
-    assert len(areas) >= (1 if path in ("/recordings", "/knowledge/monsters") else 2)
+    # Creatures (#155) change seldom, so only the strip is polled there.
+    assert len(areas) >= (1 if path == "/knowledge/monsters" else 2)
 
 
 # --- criterion 4: two columns on wide screens ---------------------------------------------------
@@ -115,7 +116,9 @@ def test_every_polled_area_has_its_own_id(client: TestClient, path: str) -> None
 def test_the_overview_has_two_columns_on_wide_screens(client: TestClient) -> None:
     html = client.get("/").text
     assert '<main class="overview">' in html
-    assert html.count('<section class="column') == 2
+    left, *right = re.findall(r'<section class="column([^"]*)"', html)
+    assert left == " situation"  # it spans the rows of the other two, on the right
+    assert right == ["", " recording"]
     css = (STATIC / "workbench.css").read_text("utf-8")
     assert "@media (min-width: 1100px)" in css
 
@@ -159,7 +162,7 @@ def test_the_page_shows_the_diagnosis(rig: WorkbenchRig, client: TestClient) -> 
 def test_an_audit_log_that_cannot_be_written_is_shown(
     rig: WorkbenchRig, client: TestClient
 ) -> None:
-    assert rows(rig)["审计日志"] == web.Row("审计日志", "能写")
+    assert (rows(rig)["审计日志"].text, rows(rig)["审计日志"].alert) == ("能写", False)
     rig.audit.fail = True
     row = rows(rig)["审计日志"]
     assert row.alert
@@ -186,7 +189,8 @@ def test_storage_is_measured_once_a_minute(rig: WorkbenchRig, client: TestClient
 
     assert not rows(rig)["剩余磁盘"].alert
     rig.free_bytes = 10 * 10**9  # below what a recording needs to start
-    assert rows(rig)["剩余磁盘"] == web.Row("剩余磁盘", "10.0 GB", alert=True)
+    low = rows(rig)["剩余磁盘"]
+    assert (low.text, low.alert) == ("10.0 GB", True)
     result = call_mcp(client, "tools/call", {"name": "get_status", "arguments": {}})
     assert result["structuredContent"]["storage"]["disk_free_bytes"] == 10 * 10**9
 
@@ -222,3 +226,58 @@ def test_a_slow_measurement_never_holds_up_the_status(
     assert measuring is not None
     measuring.join(5)
     assert rig.workbench.status().storage.frames_bytes == 42
+
+
+# --- a key that cannot be released (Issue #165) --------------------------------------------------
+
+
+def hold_w_and_fail_to_release(rig: WorkbenchRig, client: TestClient) -> None:
+    lease = ready_to_act(rig)
+    call_mcp(
+        client,
+        "tools/call",
+        {
+            "name": "act",
+            "arguments": {
+                "action": {"action_type": "key_down", "key": "w"},
+                "snapshot_id": lease,
+                "decision": "walk",
+                "reason": "test",
+            },
+        },
+    )
+    rig.input.fail = True
+    rig.workbench.release_input()
+
+
+def test_a_stuck_key_is_red_and_named_until_it_is_released(
+    rig: WorkbenchRig, client: TestClient
+) -> None:
+    assert rows(rig)["按住的键"] == Row("按住的键", "没有松不开的")
+    hold_w_and_fail_to_release(rig, client)
+
+    row = rows(rig)["按住的键"]
+    assert row.alert
+    assert row.text.startswith("W 还按着，松不开。松开的原因：交还或收回租约，")
+    assert "自己按一下 W" in row.fix
+    strip = client.get("/status/strip").text
+    assert "strip-items stopped" in strip
+    assert "请自己按一下 W。没有急停" in strip
+    assert "请自己按一下 W" in client.get("/status").text
+    assert "有键松不开" in client.get("/systems").text
+    result = call_mcp(client, "tools/call", {"name": "get_status", "arguments": {}})
+    pending = result["structuredContent"]["input"]["pending_release"]
+    assert (pending["keys"], pending["reason"]) == (["w"], "requested")
+    refused = call_mcp(client, "tools/call", {"name": "acquire_input", "arguments": {}})
+    assert refused["isError"]
+    assert "release_pending" in refused["content"][0]["text"]
+    assert "pressing it once themselves" in refused["content"][0]["text"]
+
+    rig.clock.advance(10)
+    strip = client.get("/status/strip").text
+    assert "请自己按一下 W。已急停（有键一直松不开），按 Pause 解除" in strip
+
+    rig.input.fail = False
+    rig.clock.advance(0.3)
+    assert rows(rig)["按住的键"].text == "没有松不开的"
+    assert rig.workbench.status().input.pending_release is None

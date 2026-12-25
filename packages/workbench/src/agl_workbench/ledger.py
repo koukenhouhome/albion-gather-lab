@@ -198,12 +198,7 @@ class Row:
     @property
     def wall(self) -> datetime.datetime | None:
         """Estimated local time: the run's start plus the time since (about a second off)."""
-        if self.record is None:
-            return None
-        start = run_started(self.record.snapshot.run_id)
-        if start is None:
-            return None
-        return start + datetime.timedelta(microseconds=self.record.ts.session_ns // 1000)
+        return None if self.record is None else decided_at(self.record)
 
     @property
     def clip(self) -> SavedFile | None:
@@ -233,6 +228,14 @@ class Ledger:
     notes: tuple[str, ...] = field(default=())
 
 
+def decided_at(record: DecisionRecord) -> datetime.datetime | None:
+    """Estimated local time of a decision; None when its run id does not say when it started."""
+    start = run_started(record.snapshot.run_id)
+    if start is None:
+        return None
+    return start + datetime.timedelta(microseconds=record.ts.session_ns // 1000)
+
+
 class LedgerReader:
     """Reads both logs under one data root through a shared `RecordCache`."""
 
@@ -249,6 +252,13 @@ class LedgerReader:
             self._cache.read(self._audit.path_for(day)),
             self._cache.read(decisions.path_for(self._decisions_dir, day)),
         )
+
+    def last_decision(self, day: datetime.date, decider: Issuer) -> DecisionRecord | None:
+        """The newest decision of one party on one day. Raises like `ledger`."""
+        for record in reversed(self._cache.read(decisions.path_for(self._decisions_dir, day))):
+            if isinstance(record, DecisionRecord) and record.decider is decider:
+                return record
+        return None
 
     def ledger(self, filters: Filters) -> Ledger:
         """The rows of the decisions page. Raises `ValueError`/`OSError` like `reconcile`."""

@@ -142,6 +142,70 @@ h2 {
   font-size: 1rem;
 }
 
+/* What needs the user, at the top of the overview (Issue #154): quiet while there is nothing. */
+.problems {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 6px solid var(--alert);
+  border-radius: 8px;
+}
+
+.problems.none {
+  border-left-color: var(--on);
+}
+
+.problems:not(.none):not(:has(.alert-text)) {
+  border-left-color: var(--near);
+}
+
+.problems h2,
+.problems p {
+  margin: 0;
+}
+
+.problems ul {
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.problems li {
+  padding: 0.25rem 0;
+  overflow-wrap: anywhere;
+}
+
+.problems .fix {
+  display: block;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.hint-text {
+  color: var(--near);
+  font-weight: 600;
+}
+
+/* Parts of the overview that are refreshed with #status are as old as it is. */
+main:has(#status.stale) :is(.problems, .agent-state, .recording-state, #diagnosis, #service) {
+  opacity: 0.45;
+}
+
+.fold-away summary {
+  padding: 0.5rem 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.overview > .fold-away {
+  border-top: 1px solid var(--line);
+}
+
+.overview > .columns {
+  margin-bottom: 1rem;
+}
+
 /* The overview: two columns on wide screens, one on narrow ones. */
 .columns {
   display: grid;
@@ -159,6 +223,13 @@ h2 {
 
   .columns {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    row-gap: 1.5rem;
+  }
+
+  /* The lamps on the left; the agent and the recording one above the other on the right. */
+  .situation {
+    grid-row: span 2;
   }
 }
 
@@ -615,7 +686,8 @@ main:has(#show-regions:not(:checked)) .regions {
   gap: 0.75rem;
 }
 
-.recording h2 {
+.recording h2,
+#agent-title {
   margin: 0 0 0.25rem;
   font-size: 1.25rem;
 }
@@ -646,14 +718,6 @@ main:has(#show-regions:not(:checked)) .regions {
   padding: 0.25rem 0.5rem;
 }
 
-.recording fieldset {
-  display: grid;
-  gap: 0.5rem;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
 /* One button at a time (Issue #77): start while nothing records, stop while something does. The
    recording's state is polled into #recording-state; the form itself is never swapped, so what
    was typed stays. */
@@ -675,6 +739,11 @@ main:has(#show-regions:not(:checked)) .regions {
   width: 100%;
 }
 
+.wide > .recording {
+  max-width: 40rem;
+}
+
+#agent-result:empty,
 #recording-result:empty {
   display: none;
 }
@@ -1178,6 +1247,13 @@ main.knowledge {
   display: block;
   height: 44px;
   border-radius: 4px;
+}
+
+/* The line under the minimap (Issue #158), twice as large as in the game. */
+.zone-picture {
+  display: block;
+  width: 540px;
+  height: 50px;
 }
 
 .no-picture {

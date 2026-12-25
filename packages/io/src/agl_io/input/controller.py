@@ -26,6 +26,17 @@ Threads: the monitor's hook thread only queues signals (`_Listener`); they are a
 controller's lock by the executing thread or by the watchdog thread, never on the hook thread, so
 a hook callback never waits for input to be sent.
 
+Releases that fail (Issue #165): what has to come up stays on a list (`_Pending`) until its up
+event was accepted. The watchdog sends it again every `release_retry_s`; neither the rate limits,
+the foreground check nor the emergency stop hold that back, since it only ever lets go of what
+this controller pressed. Meanwhile the status keeps counting it as held, and no lease is granted
+and no action runs (`release_pending`). After `release_timeout_s` the stop trips; retrying goes on.
+A key the user presses or lets go themselves meanwhile is theirs: it leaves the list, so a late up
+never cuts into what they do. Whether the key is up is not asked of Windows: with the secure
+desktop in front `GetAsyncKeyState` reports every key as up. `close` keeps trying for
+`_CLOSE_RETRY_S`; if that fails it gives input back uncleanly, so the next controller to start
+releases what is still down.
+
 Audit failures: a grant or an action whose record cannot be written raises `OSError` to its caller
 (the action was already sent: its record holds the result). Records of safety changes (releases,
 lease ends, the emergency stop) never raise: the change happens anyway, and the failure is only
@@ -125,6 +136,7 @@ from agl_io.input.system import (
     InputMonitor,
     InputOwner,
     InputOwnership,
+    InputSendError,
     InputSystem,
     MonotonicClock,
     RawButton,
@@ -141,6 +153,8 @@ _WATCHDOG_INTERVAL_S: Final = 0.05
 _AFTER_FRAME_TIMEOUT_S: Final = 0.2
 _POLL_NS: Final = 1_000_000
 _FOCUS_POLL_NS: Final = 10_000_000
+_CLOSE_RETRY_S: Final = 1.0
+"""How long `close` keeps trying to release what could not be released (Issue #165)."""
 
 
 class Reason(StrEnum):
@@ -192,6 +206,11 @@ class Reason(StrEnum):
     NO_CONSENT = "no_consent"
     NOT_STOPPED = "not_stopped"
     NOT_CLEARABLE = "not_clearable"
+    # Releases that could not be sent (Issue #165).
+    RELEASE_PENDING = "release_pending"
+    RELEASE_RETRIED = "release_retried"
+    RELEASE_FAILED = "release_failed"
+    USER_TOOK_OVER = "user_took_over"
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,12 +328,28 @@ class LeaseEnd:
 
 
 @dataclass(frozen=True, slots=True)
+class PendingRelease:
+    """Keys and buttons still down because their release could not be sent (Issue #165)."""
+
+    keys: tuple[Key, ...]
+    buttons: tuple[MouseButton, ...]
+    reason: Reason
+    """Why they had to be released."""
+    error: str
+    """What the last try failed with."""
+    for_s: float
+    """How long ago the first try was."""
+    tries: int
+
+
+@dataclass(frozen=True, slots=True)
 class ControllerStatus:
     emergency_stopped: bool
     lease_holder: Issuer | None
     lease_left_s: float | None
     monitor_alive: bool
     held_keys: int
+    """Keys down, those whose release could not be sent yet included; buttons likewise."""
     held_buttons: int
     since_human_input_s: float | None
     last_lease_end: LeaseEnd | None = None
@@ -326,6 +361,26 @@ class ControllerStatus:
     last_consent_clear: ConsentClear | None = None
     """How the stop was last cleared, if with consent; None after the physical key cleared it."""
     since_consent_clear_s: float | None = None
+    pending_release: PendingRelease | None = None
+    """What could not be released yet; no lease and no input while there is something."""
+
+
+@dataclass(slots=True)
+class _Pending:
+    """Up events to send until the system accepts them (Issue #165)."""
+
+    ups: dict[RawKey | RawButton, int]
+    """Each up event and when its key or button was pressed."""
+    reason: Reason
+    actor: Actor
+    since_ns: int
+    note: str = ""
+    """Starts the detail of its audit records."""
+    tries: int = 0
+    next_ns: int = 0
+    error: str = ""
+    tripped: bool = False
+    """The stop was tripped for it: once, so the user's key can clear that stop."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,6 +388,7 @@ class _Signal:
     kind: Literal["human", "hotkey", "echo"]
     at_ns: int
     injected: bool = False
+    event: RawKey | RawButton | None = None
 
 
 @dataclass(slots=True)
@@ -359,8 +415,10 @@ class _Listener:
         self._wakes = wakes
         self._clock = clock
 
-    def human_input(self, keyboard: bool, injected: bool) -> None:
-        self._put(_Signal("human", self._clock.now_ns(), injected))
+    def human_input(
+        self, keyboard: bool, injected: bool, event: RawKey | RawButton | None = None
+    ) -> None:
+        self._put(_Signal("human", self._clock.now_ns(), injected, event))
 
     def hotkey(self, injected: bool) -> None:
         self._put(_Signal("hotkey", self._clock.now_ns(), injected))
@@ -429,6 +487,9 @@ class InputController:
         self._last_human_ns: int | None = None
         self._held_keys: dict[Key, int] = {}
         self._held_buttons: dict[MouseButton, int] = {}
+        self._held_before: frozenset[Key | MouseButton] = frozenset()
+        """What was held when the running op began (see `_forget_unsent`)."""
+        self._pending: _Pending | None = None
         self._echo_since_ns: int | None = None
         self._hwnd: int | None = None
         self._watchdog: threading.Thread | None = None
@@ -462,7 +523,9 @@ class InputController:
             self._watchdog.start()
 
     def close(self) -> None:
-        """Release everything held, drop the lease, stop the watchdog and the monitor."""
+        """Release everything held, drop the lease, stop the watchdog and the monitor.
+
+        What cannot be released within `_CLOSE_RETRY_S` is left to the next controller."""
         with self._lock:
             if self._closed:
                 return
@@ -473,11 +536,39 @@ class InputController:
             self._lease = None
         if self._watchdog is not None and self._watchdog is not threading.current_thread():
             self._watchdog.join(timeout=2)
+        released = self._finish_releases()  # before the monitor stops: it sees the user's keys
         self._monitor.stop()
         atexit.unregister(self.close)
         if self._ownership is not None and self._owned:
             self._owned = False
-            self._ownership.release()
+            self._ownership.release(clean=released)
+
+    def _finish_releases(self) -> bool:
+        """Keep trying to release what is still down for `_CLOSE_RETRY_S`; whether it worked."""
+        deadline = self._clock.now_ns() + round(_CLOSE_RETRY_S * _S)
+        while True:
+            with self._lock:
+                self._drain()
+                pending = self._pending
+                if pending is None:
+                    return True
+                now = self._clock.now_ns()
+                if now >= pending.next_ns:
+                    self._try_release(pending, now)
+                    if self._pending is None:
+                        return True
+                if now >= deadline:
+                    self._note(
+                        AuditKind.RELEASE,
+                        AuditOutcome.FAILED,
+                        Actor.SYSTEM,
+                        reason=Reason.CLOSED,
+                        detail=f"closed with {_names(pending.ups)} still down after "
+                        f"{pending.tries} tries: {pending.error}; the next start releases it",
+                    )
+                    return False
+                wait_until = min(deadline, pending.next_ns)
+            self._clock.sleep_until(wait_until, self._never)
 
     def __enter__(self) -> Self:
         self.start()
@@ -503,13 +594,15 @@ class InputController:
             now = self._clock.now_ns()
             self._tick(now)
             lease = self._lease
+            pending = None if self._pending is None else _pending_status(self._pending, now)
             return ControllerStatus(
                 emergency_stopped=self._stopped,
                 lease_holder=None if lease is None else lease.lease.holder,
                 lease_left_s=None if lease is None else (lease.expires_ns - now) / _S,
                 monitor_alive=self._monitor.alive,
-                held_keys=len(self._held_keys),
-                held_buttons=len(self._held_buttons),
+                held_keys=len(self._held_keys) + (0 if pending is None else len(pending.keys)),
+                held_buttons=len(self._held_buttons)
+                + (0 if pending is None else len(pending.buttons)),
                 since_human_input_s=(
                     None if self._last_human_ns is None else (now - self._last_human_ns) / _S
                 ),
@@ -523,6 +616,7 @@ class InputController:
                 since_consent_clear_s=(
                     None if self._consent_clear is None else (now - self._consent_clear.at_ns) / _S
                 ),
+                pending_release=pending,
             )
 
     def audit_problem(self) -> str | None:
@@ -962,6 +1056,7 @@ class InputController:
             )
         if self._lease is not None and self._lease.lease.holder is not issuer:
             raise _Refusal(Reason.LEASE_HELD, f"held by {self._lease.lease.holder}")
+        self._check_nothing_pending()
 
     def _check_running(self, intent: ActionIntent, lease: Lease) -> None:
         """The checks that can change while an action runs."""
@@ -970,7 +1065,8 @@ class InputController:
             raise _Refusal(Reason.ISSUER_MISMATCH, f"lease of {lease.holder}")
 
     def _check_lease(self, lease: Lease) -> None:
-        """Open, not stopped, monitor running, and `lease` is the lease held now."""
+        """Open, not stopped, monitor running, `lease` is the lease held now, and nothing is left
+        down by a failed release."""
         if self._closed:
             raise _Refusal(Reason.CLOSED)
         if self._stopped:
@@ -982,6 +1078,16 @@ class InputController:
             if revoked is not None and revoked[0] == lease:
                 raise _Refusal(revoked[1], f"the lease was revoked: {revoked[2]}")
             raise _Refusal(Reason.NO_LEASE, "the lease was revoked, released or expired")
+        self._check_nothing_pending()
+
+    def _check_nothing_pending(self) -> None:
+        pending = self._pending
+        if pending is not None:
+            raise _Refusal(
+                Reason.RELEASE_PENDING,
+                f"{_names(pending.ups)} still down: the release could not be sent "
+                f"({pending.error}); it is sent again until it works",
+            )
 
     def _preflight(self, intent: ActionIntent, lease: Lease, ops: list[Op], now: int) -> None:
         self._check_running(intent, lease)
@@ -1118,6 +1224,7 @@ class InputController:
             if not self._cap.admits([now], now):
                 raise _Refusal(Reason.HARD_RATE_LIMIT, "more than 30 actions in one second")
             self._cap.record(now)
+        self._held_before = frozenset((*self._held_keys, *self._held_buttons))
         self._perform(op.kind, geometry, now)
 
     def _perform(self, kind: OpKind, geometry: ClientGeometry, now: int) -> None:
@@ -1198,60 +1305,160 @@ class InputController:
         try:
             self._system.send(events)
         except Exception as exc:
+            if isinstance(exc, InputSendError):
+                self._forget_unsent(events, exc.sent)
             raise _Refusal(Reason.SEND_FAILED, str(exc)) from exc
 
+    def _forget_unsent(self, events: tuple[RawInput, ...], sent: int) -> None:
+        """After only the first `sent` events went through: a press that did not is not held (its
+        release could let go of a key the user holds), and a release that did is done."""
+        for index, event in enumerate(events):
+            if not isinstance(event, RawKey | RawButton) or event.down != (index >= sent):
+                continue
+            if isinstance(event, RawKey):
+                key = Key(scan_code=event.scan_code, extended=event.extended)
+                if not (event.down and key in self._held_before):
+                    self._held_keys.pop(key, None)
+            elif not (event.down and event.button in self._held_before):
+                self._held_buttons.pop(event.button, None)
+
     def _release_all(self, reason: Reason, actor: Actor) -> None:
-        """Send key-up and button-up for everything held. Never raises."""
+        """Send key-up and button-up for everything held. Never raises.
+
+        What cannot be sent stays pending and the watchdog sends it again (Issue #165)."""
         if not self._held_keys and not self._held_buttons:
             return
         held_keys = sorted(self._held_keys, key=self._held_keys.__getitem__, reverse=True)
-        events: tuple[RawInput, ...] = (
-            *(_raw(key, False) for key in held_keys),
-            *(RawButton(button, False) for button in self._held_buttons),
-        )
-        what = ", ".join(
-            [f"key {key.scan_code:#x}" for key in held_keys]
-            + [f"{button} button" for button in self._held_buttons]
-        )
+        ups: dict[RawKey | RawButton, int] = {
+            _raw(key, False): self._held_keys[key] for key in held_keys
+        }
+        ups |= {RawButton(button, False): at for button, at in self._held_buttons.items()}
+        now = self._clock.now_ns()
+        if self._pending is None:
+            self._pending = _Pending(ups, reason, actor, now)
+        else:
+            self._pending.ups |= ups
         self._held_keys.clear()
         self._held_buttons.clear()
+        self._try_release(self._pending, now)
+
+    def _try_release(self, pending: _Pending, now: int) -> None:
+        """Send the pending up events; keep those that did not go through. Never raises.
+
+        Recorded: the first failure, whatever went through, and nothing for further failures (a
+        locked screen would fill the log)."""
+        ups = tuple(pending.ups)
+        first = pending.tries == 0
+        pending.tries += 1
+        pending.next_ns = now + round(self._config.release_retry_s * _S)
+        sent = len(ups)
         try:
-            self._system.send(events)
-            outcome = f"released {what}"
+            self._system.send(ups)
         except Exception as exc:
-            outcome = f"failed to release {what}: {exc}"
-        self._note(AuditKind.RELEASE, AuditOutcome.RELEASED, actor, reason=reason, detail=outcome)
+            sent = exc.sent if isinstance(exc, InputSendError) else 0
+            pending.error = str(exc)
+        for up in ups[:sent]:
+            del pending.ups[up]
+        if not pending.ups:
+            self._pending = None
+        if sent:
+            after = f" after {(now - pending.since_ns) / _S:.2f} s, try {pending.tries}"
+            self._note(
+                AuditKind.RELEASE,
+                AuditOutcome.RELEASED,
+                pending.actor,
+                reason=pending.reason if first else Reason.RELEASE_RETRIED,
+                detail=f"{pending.note}released {_names(ups[:sent])}" + ("" if first else after),
+            )
+        if first and pending.ups:
+            self._note(
+                AuditKind.RELEASE,
+                AuditOutcome.FAILED,
+                pending.actor,
+                reason=pending.reason,
+                detail=f"{pending.note}failed to release {_names(pending.ups)}: {pending.error}; "
+                "trying again until it works",
+            )
+
+    def _retry_release(self, now: int) -> None:
+        """The watchdog's part: try again when it is time, and trip the stop after too long."""
+        pending = self._pending
+        if pending is None or self._closed:  # once closed, `close` itself does the last tries
+            return
+        if now >= pending.next_ns:
+            self._try_release(pending, now)
+        timeout_s = self._config.release_timeout_s
+        if self._pending is None or pending.tripped or now - pending.since_ns < timeout_s * _S:
+            return
+        pending.tripped = True
+        self._trip(
+            Actor.SYSTEM,
+            Reason.RELEASE_FAILED,
+            f"could not release {_names(pending.ups)} for {timeout_s:g} s ({pending.error}); "
+            "the user can press and let go of it",
+        )
+
+    def _yield_to_user(self, event: RawKey | RawButton, at_ns: int) -> None:
+        """The user pressed or let go of `event`'s key: if its release is pending, drop it. Their
+        own key-up lets it go, and ours would cut into what they do now."""
+        pending = self._pending
+        up = (
+            RawKey(event.scan_code, event.extended, False)
+            if isinstance(event, RawKey)
+            else RawButton(event.button, False)
+        )
+        if pending is None or at_ns < pending.ups.get(up, at_ns + 1):
+            return  # not pending, or an event from before we pressed it
+        del pending.ups[up]
+        if not pending.ups:
+            self._pending = None
+        self._note(
+            AuditKind.RELEASE,
+            AuditOutcome.RELEASED,
+            Actor.USER,
+            reason=Reason.USER_TOOK_OVER,
+            detail=f"the user {'pressed' if event.down else 'let go of'} {_names((up,))} "
+            "themselves; not releasing it any more",
+        )
 
     def _release_stuck(self, crashed: InputOwner) -> None:
-        """Send an up for every key and button the system reports down. Never raises.
+        """Send an up for every key and button the system reports down, again and again if it
+        cannot be sent (Issue #165). Never raises.
 
         The previous owner died without releasing; whatever it held stays down in Windows until
         someone sends the up. Keys the user holds at this moment get an up too: harmless next
         to a key stuck down while the game is in the foreground."""
+        note = f"{crashed} did not exit cleanly; "
+        actor, reason = Actor.SYSTEM, Reason.PREVIOUS_OWNER_CRASHED
+        now = self._clock.now_ns()
         try:
             pressed = self._system.pressed()
-            ups = tuple(
-                RawKey(e.scan_code, e.extended, False)
-                if isinstance(e, RawKey)
-                else RawButton(e.button, False)
-                for e in pressed
-            )
-            if ups:
-                self._system.send(ups)
-            what = ", ".join(
-                f"key {e.scan_code:#x}" if isinstance(e, RawKey) else f"{e.button} button"
-                for e in pressed
-            )
-            outcome = f"released {what}" if what else "nothing was down"
         except Exception as exc:
-            outcome = f"failed to release what was down: {exc}"
-        self._note(
-            AuditKind.RELEASE,
-            AuditOutcome.RELEASED,
-            Actor.SYSTEM,
-            reason=Reason.PREVIOUS_OWNER_CRASHED,
-            detail=f"{crashed} did not exit cleanly; {outcome}",
-        )
+            self._note(
+                AuditKind.RELEASE,
+                AuditOutcome.FAILED,
+                actor,
+                reason=reason,
+                detail=f"{note}could not read what was down: {exc}",
+            )
+            return
+        ups: dict[RawKey | RawButton, int] = {
+            RawKey(e.scan_code, e.extended, False)
+            if isinstance(e, RawKey)
+            else RawButton(e.button, False): now
+            for e in pressed
+        }
+        if ups:
+            self._pending = _Pending(ups, reason, actor, now, note)
+            self._try_release(self._pending, now)
+        else:
+            self._note(
+                AuditKind.RELEASE,
+                AuditOutcome.RELEASED,
+                actor,
+                reason=reason,
+                detail=f"{note}nothing was down",
+            )
 
     # --- state changes -----------------------------------------------------------------------
 
@@ -1365,6 +1572,8 @@ class InputController:
                                 "injected by another program" if signal.injected else "",
                                 at_ns=signal.at_ns,
                             )
+                    if signal.event is not None and not signal.injected:
+                        self._yield_to_user(signal.event, signal.at_ns)
 
     def _on_hotkey(self, injected: bool) -> None:
         if not self._stopped:
@@ -1395,7 +1604,9 @@ class InputController:
             )
 
     def _tick(self, now: int) -> None:
-        """Watchdog checks: lease expiry, held too long, monitor alive and echoing."""
+        """Watchdog checks: failed releases, lease expiry, held too long, monitor alive and
+        echoing."""
+        self._retry_release(now)
         if self._lease is not None and now >= self._lease.expires_ns:
             self._end_lease(AuditOutcome.EXPIRED, Actor.SYSTEM, Reason.LEASE_EXPIRED, "")
         if self._lease is not None and not self._monitor.alive:
@@ -1516,3 +1727,27 @@ def _clear_detail(what: str, cause: StopCause | None, consent: str, reason: str)
 
 def _raw(key: Key, down: bool) -> RawKey:
     return RawKey(key.scan_code, key.extended, down)
+
+
+def _names(events: Iterable[RawKey | RawButton]) -> str:
+    return ", ".join(
+        f"key {e.scan_code:#x}" + (" (extended)" if e.extended else "")
+        if isinstance(e, RawKey)
+        else f"{e.button} button"
+        for e in events
+    )
+
+
+def _pending_status(pending: _Pending, now: int) -> PendingRelease:
+    return PendingRelease(
+        keys=tuple(
+            Key(scan_code=e.scan_code, extended=e.extended)
+            for e in pending.ups
+            if isinstance(e, RawKey)
+        ),
+        buttons=tuple(e.button for e in pending.ups if isinstance(e, RawButton)),
+        reason=pending.reason,
+        error=pending.error,
+        for_s=(now - pending.since_ns) / _S,
+        tries=pending.tries,
+    )
