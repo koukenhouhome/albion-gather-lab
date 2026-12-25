@@ -223,6 +223,11 @@ class FightShadow:
         self._last: FightDecision | None = None
         self._problem: str | None = None
 
+    @property
+    def params(self) -> FightParams:
+        """The settings the rules run with."""
+        return self._machine.params
+
     def look(self, frame: Frame, reading: HudReading, wall: datetime.datetime) -> None:
         """Take in the fast look's newest reading. Never raises: watching must not break the look
         the live page shows."""

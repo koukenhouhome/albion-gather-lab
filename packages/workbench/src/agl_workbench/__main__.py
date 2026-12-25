@@ -10,7 +10,7 @@ from functools import partial
 import uvicorn
 
 from agl_agent.ocr import load_recognizer
-from agl_io.input import AuditLog
+from agl_io.input import AuditLog, SafetyConfig
 from agl_io.input.win32 import open_input_controller
 from agl_io.window import default_system
 from agl_workbench.config import HOST, ConfigError, WorkbenchConfig, config_from_env
@@ -47,8 +47,9 @@ def bind(port: int) -> socket.socket:
 def open_workbench(config: WorkbenchConfig) -> Workbench:
     """The real workbench: Win32 windows, WGC capture, input hooks, audit and decision logs."""
     eyes = Eyes(default_system())
+    safety = SafetyConfig()
     controller = open_input_controller(
-        eyes, audit=AuditLog(config.audit_dir), owner_marker=config.owner_marker
+        eyes, config=safety, audit=AuditLog(config.audit_dir), owner_marker=config.owner_marker
     )
     detector, no_detector = node_detector(config.data_root)
     if detector is None:
@@ -67,6 +68,7 @@ def open_workbench(config: WorkbenchConfig) -> Workbench:
         commit=commit,
         detector=detector,
         no_detector=no_detector,
+        safety=safety,
         database=Database(DatabaseFiles(config.database_dir), config.backup_root, commit=commit),
         recognizer=partial(load_recognizer, config.data_root),
     )

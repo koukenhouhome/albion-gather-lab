@@ -102,6 +102,7 @@ from agl_workbench.status import (
     WorkbenchStatus,
     ZoneStatus,
 )
+from agl_workbench.systems import SystemsMonitor
 
 MCP_PATH: Final = "/mcp"
 CLEAR_STOP_PATH: Final = "/control/clear-stop"
@@ -128,6 +129,7 @@ class NavItem:
 NAV: Final = (
     NavItem("/", "总览"),
     NavItem("/live", "实时检测"),
+    NavItem("/systems", "检测和规则"),
     NavItem("/decisions", "决策"),
     NavItem("/recordings", "录像"),
 )
@@ -542,6 +544,7 @@ def create_routes(
     page_token = secrets.token_urlsafe(32)
     """The synchronizer token of this start; a page from an earlier start has a stale one."""
     live = LiveMonitor(workbench, wall=wall, background=workbench.background)
+    systems = SystemsMonitor(workbench, config.decisions_dir, config.fights_dir, wall=wall)
     flags = FlagStore(config.flags_dir, workbench.run_id, workbench.recorder.targets)
     ledger_reader = LedgerReader(config.data_root)
     thumbnails = Thumbnails()
@@ -737,6 +740,18 @@ def create_routes(
 
     def live_fragment(request: Request) -> Response:
         return templates.TemplateResponse(request, "live_state.html", {"view": live.view()})
+
+    def systems_context(status: WorkbenchStatus) -> dict[str, Any]:
+        return {"view": systems.view(status, _zone_row(status.zone).text), "frame_url": frame_url}
+
+    def systems_page(request: Request) -> Response:
+        status = workbench.status()
+        context = {**shell(request, status), **systems_context(status)}
+        return templates.TemplateResponse(request, "systems.html", context)
+
+    def systems_fragment(request: Request) -> Response:
+        context = systems_context(workbench.status())
+        return templates.TemplateResponse(request, "systems_state.html", context)
 
     def live_thumb(frame: int | None = None) -> Response:
         thumb = live.thumbnail(frame)
@@ -1025,6 +1040,8 @@ def create_routes(
     app.add_api_route("/agent/stop", stop_agent, methods=["POST"], response_model=None)
     app.add_api_route("/live", live_page, methods=["GET"], response_model=None)
     app.add_api_route("/live/state", live_fragment, methods=["GET"], response_model=None)
+    app.add_api_route("/systems", systems_page, methods=["GET"], response_model=None)
+    app.add_api_route("/systems/state", systems_fragment, methods=["GET"], response_model=None)
     app.add_api_route("/live/thumb.jpg", live_thumb, methods=["GET"], response_model=None)
     app.add_api_route("/live/flag/open", open_flag, methods=["POST"], response_model=None)
     app.add_api_route("/live/flag/cancel", cancel_flag, methods=["POST"], response_model=None)
