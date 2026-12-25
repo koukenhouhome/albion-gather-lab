@@ -110,6 +110,8 @@ FAULTS: dict[str, tuple[str, str, dict[str, Any], str]] = {
         {"available": False, "unavailable_reason": "cannot read the manifest"},
         "重启工作台",
     ),
+    "guard": ("守卫", "input", {"guard_looked_ago_s": 5.0}, "重启工作台"),
+    "guard never": ("守卫", "service", {"uptime_s": 1.5}, "重启工作台"),
     "monitor": ("按键监视", "input", {"monitor_alive": False}, "重启工作台"),
     "no frames": ("截屏", "capture", {"fps": 0.0}, "重启工作台"),
     "capture": (
@@ -130,6 +132,7 @@ def test_nothing_is_on_top_while_all_is_well(rig: WorkbenchRig) -> None:
     assert [row.name for row in folded] == [
         "按住的键",
         "人类输入",
+        "守卫",
         "上次收回租约",
         "急停解除",
         "画面存档",
@@ -288,7 +291,8 @@ def test_nothing_of_the_old_overview_is_lost(rig: WorkbenchRig, client: TestClie
         *("游戏画面", "显示缩放", "最新一帧", "代码版本", "已运行"),
     ):
         assert re.search(rf">\s*{name}\s*<|>{name}：", html), name
-    assert "急停只能由你按键盘上的 Pause 键解除" in html
+    assert "急停随时可以按键盘上的 Pause 键解除" in html
+    assert "经你同意由 Claude 解除" in html  # Issue #101
     recordings = client.get("/recordings").text
     for name in ("target", "note", "session", "source", "fps", "max_minutes"):
         assert re.search(rf'<(input|select)[^>]*name="{name}"', recordings), name

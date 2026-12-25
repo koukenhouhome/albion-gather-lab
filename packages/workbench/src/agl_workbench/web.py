@@ -103,6 +103,7 @@ from agl_workbench.recordings import (
     thumbnail_page,
 )
 from agl_workbench.security import BearerToken, LocalOnly
+from agl_workbench.self_defence import SelfDefenceRefusedError, locked
 from agl_workbench.service import AgentUnavailableError, Workbench
 from agl_workbench.status import (
     NO_BACKUP_ROOT,
@@ -117,6 +118,7 @@ from agl_workbench.status import (
     PendingReleaseStatus,
     WorkbenchStatus,
     ZoneStatus,
+    guard_silent,
     stuck_names,
     stuck_text,
 )
@@ -350,6 +352,7 @@ _REASONS: Final = {
     "emergency_stop": "急停",
     "lease_expired": "租约到期",
     "monitor_down": "按键监视停止",
+    "release_pending": "有键松不开",
 }
 
 
@@ -384,6 +387,7 @@ def diagnosis(
             "松开之前不接受新的输入",
         ),
         Row("人类输入", "这次运行还没有" if human is None else f"{human:.0f} 秒前"),
+        _guard_row(status),
         Row(
             "上次收回租约",
             _lease_end_text(end, wall),
@@ -434,6 +438,20 @@ def diagnosis(
         text_row(status),
         detector_row(status),
     ]
+
+
+def _guard_row(status: WorkbenchStatus) -> Row:
+    """Whether the guard is at work (Issue #140): without it no fight ends a lease."""
+    if (why := guard_silent(status)) is not None:
+        return Row(
+            "守卫",
+            f"没有在工作，{why}：被怪攻击时没有人收回租约",
+            alert=True,
+            fix="重启工作台。之前不要启动 agent，也不要让 Claude 操作游戏",
+        )
+    if status.input.guard_looked_ago_s is None:
+        return Row("守卫", "刚启动，还没有检查过")
+    return Row("守卫", "正在工作")
 
 
 def _archive_row(archive: ArchiveStatus | None) -> Row:
@@ -568,7 +586,12 @@ AGENT_MODES: Final = {
     "gather": "采集中",
     "wait": "等画面稳定",
     "finished": "已交还",
+    "hold": "看到目标，先停下",
+    "fight": "自卫反击中",
+    "settle": "打完了，等画面稳定",
 }
+SELF_DEFENCE_LOCKED: Final = "自卫反击还不能打开，要先在游戏里录像核对（#142），再由你同意"
+SELF_DEFENCE_NOT_HERE: Final = "这里不能打开自卫反击：当前地图不在允许清单里，或者认不出来"
 
 
 def agent_text(status: WorkbenchStatus) -> str:
@@ -584,6 +607,8 @@ def agent_text(status: WorkbenchStatus) -> str:
     if agent.running and agent.mode:
         text += f"，{AGENT_MODES.get(agent.mode, agent.mode)}"
     text += f"，采完 {agent.nodes_done} 个"
+    if agent.self_defence:
+        text += f"，自卫已打开，战斗 {agent.fights} 次"
     if agent.elapsed_s is not None:
         text += f"，{agent.elapsed_s:.0f} 秒"
     return text
@@ -723,6 +748,7 @@ def create_routes(
             **shell(request, status),
             **status_context(status),
             **form_context(),
+            "self_defence_locked": SELF_DEFENCE_LOCKED,
         }
         return templates.TemplateResponse(request, "index.html", context)
 
@@ -815,11 +841,20 @@ def create_routes(
     async def start_agent(request: Request) -> Response:
         if (refusal := refused_write(request)) is not None:
             return refusal
+        body = await request.body()
+        if len(body) > _MAX_FORM_BYTES:
+            return answer(request, "拒绝：表单太大", 413)
+        form = dict(parse_qsl(body.decode("utf-8", errors="replace")))
+        self_defence = form.get("self_defence") == "on"
         try:
-            await run_in_threadpool(workbench.start_agent)
+            await run_in_threadpool(workbench.start_agent, self_defence)
+        except SelfDefenceRefusedError as error:
+            why = SELF_DEFENCE_LOCKED if locked() else SELF_DEFENCE_NOT_HERE
+            return answer(request, f"没有启动：{why}（{error}）", 409)
         except (AgentUnavailableError, AgentBusyError) as error:
             return answer(request, f"没有启动：{error}", 409)
-        return answer(request, "已启动：agent 会自己申请租约，开始找矿")
+        mode = "，被怪攻击时会还手" if self_defence else ""
+        return answer(request, f"已启动：agent 会自己申请租约，开始找矿{mode}")
 
     def stop_agent(request: Request) -> Response:
         # Like the stop button: stopping is always safe, so no page token is needed.
