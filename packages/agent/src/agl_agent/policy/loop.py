@@ -22,7 +22,8 @@ from typing import Final, Protocol
 from agl_agent.nodes import NodeDetector, observe_frame
 from agl_agent.policy.ground import likeness
 from agl_agent.policy.machine import Click, GatherMachine, GatherParams, Note, Sight, Step
-from agl_agent.policy.motion import PanEstimator, Shift
+from agl_agent.policy.motion import FRAME_SIZE, PanEstimator, Shift
+from agl_agent.state.combat import mounted
 from agl_agent.watchdog import transition_cause
 from agl_contracts import (
     ClientPoint,
@@ -164,7 +165,9 @@ def gather_step(
     shift: Shift | None,
 ) -> Step:
     """One step of the gathering rules on `look`, carried out."""
-    sight = Sight(look.snapshot, nodes, new_frame, shift)
+    frame = look.frame
+    on_mount = frame is not None and frame.pixels.shape[1::-1] == FRAME_SIZE and mounted(frame)
+    sight = Sight(look.snapshot, nodes, new_frame, shift, mounted=on_mount)
     query = None if look.frame is None else machine.ground_query(sight)
     if look.frame is not None and query is not None:
         sight = replace(sight, ground=likeness(look.frame.pixels, query))
