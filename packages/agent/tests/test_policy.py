@@ -17,6 +17,7 @@ from agl_agent.nodes.testing import FakeNodeDetector
 from agl_agent.policy import (
     Blacklist,
     Click,
+    Errand,
     GatherAgent,
     GatherMachine,
     GatherParams,
@@ -706,6 +707,17 @@ def test_states_that_need_the_user_hand_back_at_once(
     step = d.see(game=game, client=client)
     assert step.finish
     note(step, DecisionKind.HAND_BACK, rule)
+
+
+def test_the_errand_outlives_the_hand_back() -> None:
+    """The fight rules remember where gathering stopped and at which node (#139)."""
+    d = Driver()
+    assert d.machine.errand == Errand(d.machine.position, None)
+    walk_and_gather(d)
+    before = d.machine.errand
+    assert before.target is not None
+    assert d.see(game=ENGAGED).finish
+    assert d.machine.errand == before
 
 
 @pytest.mark.parametrize(

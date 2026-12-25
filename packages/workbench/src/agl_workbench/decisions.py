@@ -37,14 +37,14 @@ class DecisionLog:
         with self._lock:
             self._directory.mkdir(parents=True, exist_ok=True)
             path = self.path_for(datetime.date.today())
-            _check_tail(path)
+            check_tail(path)
             with path.open("ab") as file:
                 file.write(line)
                 file.flush()
                 os.fsync(file.fileno())
 
 
-def _check_tail(path: Path) -> None:
+def check_tail(path: Path) -> None:
     """Refuse to append after a cut-off last line (e.g. a write that failed on a full disk): the
     new record would be glued onto it and neither could be read. A person repairs the file."""
     try:

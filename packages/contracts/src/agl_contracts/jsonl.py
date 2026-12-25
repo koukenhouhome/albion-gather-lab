@@ -7,6 +7,7 @@ from typing import Annotated
 from pydantic import Field, TypeAdapter
 
 from agl_contracts.combat import AvatarBaseline, HitEvent, HudReading
+from agl_contracts.fight import FightAct, FightDecision
 from agl_contracts.nodes import NodeObservations
 from agl_contracts.records import ActionIntent, Event, FrameMeta, InputAudit
 from agl_contracts.state import DecisionRecord, StateSnapshot
@@ -23,6 +24,8 @@ type Record = Annotated[
     | HudReading
     | HitEvent
     | AvatarBaseline
+    | FightDecision
+    | FightAct
     | ZoneReading,
     Field(discriminator="record_type"),
 ]

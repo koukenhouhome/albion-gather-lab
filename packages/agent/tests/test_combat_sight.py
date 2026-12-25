@@ -100,17 +100,21 @@ def test_the_watcher_follows_a_fight_from_frame_to_frame() -> None:
 
 
 @pytest.mark.parametrize(
-    ("image", "state"),
+    ("image", "state", "why"),
     [
-        (draw_hud(target_hp="171/171"), SELECTED),
-        (draw_hud(target_hp="171/171", glow=True), FIGHTING),
-        (draw_hud(glow=True), FIGHTING),
+        (draw_hud(target_hp="171/171"), SELECTED, "a target plate is up without the combat glow"),
+        (
+            draw_hud(target_hp="171/171", glow=True),
+            FIGHTING,
+            "the combat glow and a target plate are up",
+        ),
+        (draw_hud(glow=True), FIGHTING, "the combat glow is up without a target plate"),
     ],
     ids=["selected", "fighting", "fighting-without-target"],
 )
-def test_the_rule_agent_hands_back_whichever_it_is(image: Pixels, state: str) -> None:
+def test_the_rule_agent_hands_back_whichever_it_is(image: Pixels, state: str, why: str) -> None:
     """The combat layer below `engaged` changes nothing for v0.2: selected or fighting, the agent
-    stops and hands back (Issue #134)."""
+    stops and hands back (Issue #134). The reason says which sign it saw (#139)."""
     seen = frame(image)
     result = classify_frame(seen)
     assert result.states[-2:] == (ENGAGED, state)
@@ -129,4 +133,4 @@ def test_the_rule_agent_hands_back_whichever_it_is(image: Pixels, state: str) ->
     (note,) = step.decisions
     assert isinstance(note, Note)
     assert note.kind is DecisionKind.HAND_BACK
-    assert note.reason.startswith(Rule.ENGAGED)
+    assert note.reason.startswith(f"{Rule.ENGAGED}: {why}")

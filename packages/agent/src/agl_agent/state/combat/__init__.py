@@ -1,8 +1,9 @@
-"""Is the player in a fight, how much health is left, and when did a hit land (Issues #134, #135).
+"""Is the player in a fight, how much health is left, when did a hit land, and is Q ready (Issues
+#134, #135, #139).
 
 Part of the agent's public perception interface `agl_agent.state`. The state tree judges one whole
-frame at a time; this looks at the top left corner only, which is quick enough for 20 times a
-second, and remembers earlier looks. Records: `agl_contracts.combat`.
+frame at a time; this looks at the top left corner and the skill bar only, which is quick enough for
+20 times a second, and remembers earlier looks. Records: `agl_contracts.combat`.
 """
 
 from agl_agent.state.combat.avatar import (
@@ -18,6 +19,7 @@ from agl_agent.state.combat.sight import (
     look_at_hud,
     portrait_only,
 )
+from agl_agent.state.combat.skill_bar import SkillBar, SkillBarLook
 from agl_agent.state.combat.tracker import CombatLook, CombatTracker, TrackerParams
 from agl_agent.state.combat.watcher import CombatWatcher, Watched
 
@@ -31,6 +33,8 @@ __all__ = [
     "CombatWatcher",
     "HudSight",
     "KeptBaseline",
+    "SkillBar",
+    "SkillBarLook",
     "TrackerParams",
     "Watched",
     "look_at_hud",

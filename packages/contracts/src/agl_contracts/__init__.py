@@ -1,6 +1,7 @@
 """Shared data contracts: frames, events, action intents, coordinates, timestamps (Issue #4),
 state snapshots and decision records (Issue #44), node observations (Issue #87), what the
-health bars say about a fight (Issues #134 and #135), the zone the player is in (Issue #92).
+health bars say about a fight (Issues #134 and #135), what the counterattack rules would do in one
+(Issue #139), and the zone the player is in (Issue #92).
 
 Bottom layer (ADR 0002): depends only on basic libraries such as Pydantic, never on other agl
 packages.
@@ -25,6 +26,13 @@ from agl_contracts.coords import (
     ScreenPoint,
     client_to_screen,
     screen_to_client,
+)
+from agl_contracts.fight import (
+    FightAct,
+    FightActKind,
+    FightDecision,
+    FightKey,
+    TargetStanding,
 )
 from agl_contracts.jsonl import (
     Record,
@@ -112,6 +120,10 @@ __all__ = [
     "DetectedNode",
     "ElementResult",
     "Event",
+    "FightAct",
+    "FightActKind",
+    "FightDecision",
+    "FightKey",
     "FrameMeta",
     "FrameRef",
     "Gauge",
@@ -146,6 +158,7 @@ __all__ = [
     "StateSnapshot",
     "StepAction",
     "TargetReading",
+    "TargetStanding",
     "TimedStep",
     "Timestamp",
     "ZoneProblem",
