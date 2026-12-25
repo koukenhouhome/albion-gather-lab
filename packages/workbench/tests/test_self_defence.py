@@ -32,6 +32,7 @@ from agl_contracts import (
 )
 from agl_io.capture import Frame, Pixels
 from agl_io.input import AuditLog, Lease, LeaseDeniedError, Reason
+from agl_io.testing import GEOMETRY, make_frame
 from agl_workbench import self_defence
 from agl_workbench.agent_host import AgentOutcome, AgentPort
 from agl_workbench.agent_task import KEY_MS, RuleAgentTask, WorkbenchIO
@@ -43,6 +44,7 @@ from agl_workbench.self_defence import (
     NOT_HERE,
     NOT_RELEASED,
     OVER_S,
+    FightGuard,
     SelfDefenceRefusedError,
 )
 from agl_workbench.testing import BASE_URL, WorkbenchRig, call_mcp
@@ -267,6 +269,51 @@ def test_the_time_starts_again_only_after_the_fight_is_over(ready: WorkbenchRig)
     assert show(ready, fighting(), 5) is None
     assert show(ready, draw_hud(), OVER_S + 1) is None  # over
     assert show(ready, fighting(), 20) is None
+
+
+@pytest.mark.usefixtures("released")
+def test_nothing_within_a_fight_starts_the_guards_time_again(ready: WorkbenchRig) -> None:
+    """A missing target frame, another target, a glow that blinks, a covered HUD, a pause of the
+    looks and another call for the same lease."""
+    _, lease = agent_lease(ready, defended=True)
+    assert show(ready, draw_hud(), 1) is None
+    covered = fighting()
+    covered[20:40, 90:190, :3] = 0
+    for _ in range(5):
+        for picture, seconds in (
+            (fighting(), 1.4),
+            (fighting(target_hp=None), 1),
+            (fighting(target_hp="71/71"), 1),
+            (draw_hud(), 1),
+            (covered, 1),
+        ):
+            assert show(ready, picture, seconds) is None
+        ready.workbench.defend_lease(lease)
+    assert show(ready, fighting(), 5) is Reason.ENGAGED
+    assert "the fight has lasted" in last_end(ready)
+
+
+def test_a_pause_of_the_guards_looks_is_not_the_end_of_a_fight() -> None:
+    guard = FightGuard()
+
+    def look(number: int, second: float, pixels: Pixels, engaged: bool) -> str | None:
+        frame = make_frame(number, round(second * 1e9), GEOMETRY, pixels=pixels)
+        return guard.look(frame, engaged, round(second * 1e9))
+
+    for number in range(1, 5):
+        assert look(number, number / 10, fighting(), True) is None
+    assert look(5, 10, draw_hud(), False) is None  # one quiet look after a pause of 9.6 s
+    assert look(6, 10.1, fighting(), True) is None
+    assert "has lasted" in (look(7, 30.5, fighting(), True) or "")
+
+
+def test_the_guard_sees_a_fight_the_tree_does_not_know() -> None:
+    guard = FightGuard()
+    whys = [
+        guard.look(make_frame(n, n * 10**9, GEOMETRY, pixels=fighting()), False, n * 10**9)
+        for n in range(1, 34)
+    ]
+    assert any(whys)
 
 
 @pytest.mark.usefixtures("released")

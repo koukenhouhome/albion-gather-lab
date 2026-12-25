@@ -94,7 +94,7 @@ class DefenceParams:
     blocked_s: float = 2.0
     harmless_s: float = 4.0
     max_fights: int = 10
-    """Creatures struck back at in one run; the next one ends it."""
+    """Fights in one run, one more for every further creature in one of them; the next ends it."""
     max_refused_keys: int = 3
     effect_s: float = 1.5
     """An attack shows on the target 0.6 to 1.4 s after the key (docs/game/combat.md)."""
@@ -182,15 +182,27 @@ class Defence:
         self.params = params or DefenceParams()
         self.fight = FightMachine(self.params.fight)
         self.fights = 0
-        """Creatures struck back at in this run."""
+        """Fights in this run, also those that ended before anything was struck; every further
+        creature struck back at within one counts as another. Never goes back."""
+        self._struck = False
+        """Somebody was struck back at in this fight."""
         self._mode = DefenceMode.GATHER
         self._since_ns = 0
         """When the present mode began."""
-        self._blocked: tuple[str, int] | None = None
-        """(what is in the way, since)."""
+        self._held_ns: int | None = None
+        """When a target frame without a fight was first seen. A frame that blinks does not start
+        it again: only a fight does, or gathering going on."""
+        self._blocked_ns = {HARMLESS: 0, KEYS: 0}
+        """For how long keys were in vain, by what was in the way. Only a key that goes out, or
+        another fight, starts them again; a look without the glow or without the obstacle does
+        not."""
+        self._blocked_look: tuple[str, int] | None = None
+        """What was in the way at the last look, and when that was; None when nothing was."""
         self._blows: list[_Blow] = []
         self._refused = 0
+        """Key presses refused in a row, also over several fights: only one sent clears it."""
         self._still = 0
+        """New frames at rest in a row; any movement, known or not, starts it again."""
         self.unfinished: WorldPoint | None = None
         """The node gathering was after when it was interrupted."""
 
@@ -201,6 +213,7 @@ class Defence:
     def key_sent(self, press: Press, sight: DefenceSight) -> None:
         """The last key press went out."""
         self._refused = 0
+        self._clear_blocked()
         self.fight.attacked()
         reading = sight.reading
         target = None if reading.target is None else reading.target.hp
@@ -236,6 +249,10 @@ class Defence:
         )
         if self._mode is DefenceMode.HOLD and self.fight.mode is not FightMode.IDLE:
             self._enter(DefenceMode.FIGHT, now)
+            self._held_ns = None
+            self._clear_blocked()
+            self._struck = False
+            self.fights += 1
         match self._mode:
             case DefenceMode.GATHER:
                 return Turn()
@@ -249,8 +266,11 @@ class Defence:
     def _enter(self, mode: DefenceMode, now: int) -> None:
         self._mode = mode
         self._since_ns = now
-        self._blocked = None
         self._still = 0
+
+    def _clear_blocked(self) -> None:
+        self._blocked_ns = {HARMLESS: 0, KEYS: 0}
+        self._blocked_look = None
 
     def _what_blocks(self, sight: DefenceSight) -> str | None:
         cause = transition_cause(sight.snapshot)
@@ -265,15 +285,19 @@ class Defence:
         return None
 
     def _hold(self, sight: DefenceSight, engaged: bool, now: int) -> Turn:
-        if not engaged:
+        if self._held_ns is None:
+            self._held_ns = now
+        # A picture the tree does not know does not show that the target is gone.
+        if not engaged and transition_cause(sight.snapshot) is None:
             self._enter(DefenceMode.SETTLE, now)
             return self._settle(sight, now)
-        held_s = (now - self._since_ns) / 1e9
+        held_s = (now - self._held_ns) / 1e9
         if held_s < self.params.hold_s:
             return Turn(holds=True)
         return self._hand_back(
             DefenceRule.SELECTED_ONLY,
-            f"a target frame for {held_s:.1f} s and no fight; the agent strikes only back",
+            f"a target frame, on and off, for {held_s:.1f} s and no fight; "
+            "the agent only strikes back",
             sight,
         )
 
@@ -282,21 +306,23 @@ class Defence:
     ) -> Turn:
         decisions: list[Note | Press] = list(self._effects(sight, now))
         for note in said:
+            if note.rule is FightRule.FIGHT_START and blocked != HARMLESS:
+                self.fights += self._struck
+                self._struck = True
+        if self.fights > self.params.max_fights:
+            stop = self._hand_back(
+                DefenceRule.TOO_MANY_FIGHTS,
+                f"{self.params.max_fights} fights in this run already",
+                sight,
+            )
+            return replace(stop, decisions=(*decisions, *stop.decisions))
+        for note in said:
             if note.stops:
                 stop = self._hand_back(note.rule, note.why, sight)
                 return replace(stop, decisions=(*decisions, *stop.decisions))
             if note.rule is FightRule.FIGHT_OVER:
                 self._blows.clear()
                 self._enter(DefenceMode.SETTLE, now)
-            if note.rule is FightRule.FIGHT_START and blocked != HARMLESS:
-                self.fights += 1
-                if self.fights > self.params.max_fights:
-                    stop = self._hand_back(
-                        DefenceRule.TOO_MANY_FIGHTS,
-                        f"{self.params.max_fights} creatures struck back at in this run already",
-                        sight,
-                    )
-                    return replace(stop, decisions=(*decisions, *stop.decisions))
             if note.rule is not FightRule.WAIT_EFFECT:  # what came of it gets a note of its own
                 decisions.append(self._decision(note, sight))
         stop = self._stuck(sight, blocked, now)
@@ -312,14 +338,15 @@ class Defence:
                 sight,
             )
         if blocked is None or sight.reading.situation is not Situation.FIGHTING:
-            self._blocked = None
+            self._blocked_look = None
             return None
         # One wait for everything but the harmless creature: what is in the way may change its
         # name from look to look (a cast bar, then the icons' flash).
-        what = HARMLESS if blocked == HARMLESS else "keys"
-        if self._blocked is None or self._blocked[0] != what:
-            self._blocked = (what, now)
-        lasted_s = (now - self._blocked[1]) / 1e9
+        what = HARMLESS if blocked == HARMLESS else KEYS
+        if self._blocked_look is not None and self._blocked_look[0] == what:
+            self._blocked_ns[what] += now - self._blocked_look[1]
+        self._blocked_look = (what, now)
+        lasted_s = self._blocked_ns[what] / 1e9
         limit_s = self.params.harmless_s if what == HARMLESS else self.params.blocked_s
         if lasted_s < limit_s:
             return None
@@ -386,11 +413,12 @@ class Defence:
         else:
             why = f"the picture is {states[-1] if states else 'unknown'}, which gathering handles"
         self._mode = DefenceMode.GATHER
+        self._held_ns = None
         note = self._note(
             sight,
             "go back to gathering",
             f"{DefenceRule.RESUME_GATHERING}: {why}, {waited_s:.1f} s after the fight; "
-            f"{self.fights} creatures struck back at so far",
+            f"{self.fights} fights so far",
             "a node is detected afresh and clicked",
         )
         return Turn(decisions=(note,), resumes=True)
@@ -426,6 +454,8 @@ class Defence:
 
 
 HARMLESS: Final = "the target frame shows a creature that cannot strike"
+KEYS: Final = "keys"
+"""Anything else that stops a key press."""
 
 
 def _harmless(reading: HudReading) -> bool:
@@ -451,6 +481,12 @@ class InterruptedGathering(GatherMachine):
     def __init__(self, started: Timestamp, params: GatherParams | None = None) -> None:
         super().__init__(started, params)
         self._unfinished: WorldPoint | None = None
+
+    @property
+    def errand(self) -> Errand:
+        """As in gathering; until it was looked for, the node from before the last interruption."""
+        errand = super().errand
+        return errand if errand.target is not None else replace(errand, target=self._unfinished)
 
     def stand_by(self, sight: Sight) -> None:
         """Take in a look without a step: the position and the watchdog go on counting."""

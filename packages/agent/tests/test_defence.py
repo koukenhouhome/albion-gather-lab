@@ -26,7 +26,7 @@ from agl_agent.policy import (
     TargetVerdict,
     WorldPoint,
 )
-from agl_agent.policy.defence import DefenceSight, Press, Turn
+from agl_agent.policy.defence import DefenceSight, InterruptedGathering, Press, Turn
 from agl_agent.state import GAME_TREE, Scene
 from agl_agent.state.chat import ChatLine, chat_line
 from agl_agent.state.combat.testing import Skills, draw_hud
@@ -555,3 +555,130 @@ def test_the_press_carries_the_rules_reason(game: Game) -> None:
     press = turn.decisions[-1]
     assert isinstance(press, Press)
     assert press.reason.startswith("attack_q: Q is ready")
+
+
+# --- what starts a timer or a counter again, and what does not ----------------------------------
+
+
+def test_a_blinking_target_frame_does_not_start_the_hold_again(game: Game) -> None:
+    turn = game.look()
+    for number in range(30):
+        game.target = None if number % 3 == 2 else (480, 480)
+        turn = game.look()
+        if turn.finish:
+            break
+    assert turn.finish
+    assert game.handed_back == DefenceRule.SELECTED_ONLY
+
+
+def test_gathering_going_on_starts_the_hold_again(game: Game) -> None:
+    for _ in range(3):
+        game.target = (480, 480)
+        assert not game.watch(1.5).finish
+        game.target = None
+        assert not game.watch(0.5).holds  # at rest: gathering goes on
+
+
+def test_an_unknown_picture_is_not_the_end_of_a_hold(game: Game) -> None:
+    game.target = (480, 480)
+    game.watch(1.0)
+    game.known = False
+    assert game.watch(0.5).holds
+    assert game.defence.mode is DefenceMode.HOLD
+    game.known = True
+    assert game.watch(0.8).finish
+    assert game.handed_back == DefenceRule.SELECTED_ONLY
+
+
+@pytest.mark.parametrize("gap", ["clear", "no glow"])
+def test_a_gap_does_not_start_the_wait_for_the_keys_again(game: Game, gap: str) -> None:
+    """The keys are blocked but for single looks at which there is nothing to strike."""
+    game.archive = TargetVerdict(TargetStanding.CONFIRMED, "偷猎者")
+    game.attacked((0, 480))  # dead: nothing goes out on a clear look
+    game.busy = "a cast bar is up"
+    turn = Turn()
+    for number in range(40):
+        clear = number % 5 == 4
+        game.busy = None if clear and gap == "clear" else "a cast bar is up"
+        game.glow = not (clear and gap == "no glow")
+        turn = game.look()
+        if turn.finish:
+            break
+    assert turn.finish
+    assert game.pressed == []
+    assert game.handed_back == DefenceRule.FIGHT_BLOCKED
+
+
+def test_a_key_that_goes_out_starts_the_wait_again(game: Game) -> None:
+    game.attacked()
+    hp = 480
+    for _ in range(4):
+        game.busy = "a cast bar is up"
+        assert not game.watch(1.5).finish
+        game.busy = None
+        hp -= 20
+        game.target = (hp, 480)
+        game.look()
+    assert len(game.pressed) == 4
+
+
+def test_the_wait_for_a_harmless_creature_survives_a_cast_bar(game: Game) -> None:
+    game.target_energy = 0
+    game.attacked((20, 20))
+    assert not game.watch(3.0).finish
+    game.busy = "a cast bar is up"
+    game.look()
+    game.busy = None
+    assert game.watch(2.0).finish
+    assert game.handed_back == DefenceRule.FIGHT_BLOCKED
+
+
+def test_refused_keys_add_up_over_two_fights(game: Game) -> None:
+    game.accepts = False
+    game.attacked()
+    game.watch(1.0)  # two refused
+    game.quiet()
+    assert not game.watch(3).finish
+    game.attacked()
+    assert game.watch(0.2).finish
+    assert game.handed_back == DefenceRule.KEYS_REFUSED
+
+
+def test_fights_nobody_was_struck_in_count_towards_the_limit(game: Game) -> None:
+    game.archive = TargetVerdict(TargetStanding.UNKNOWN)
+    for _ in range(10):
+        game.attacked()
+        assert not game.watch(1.0).finish
+        game.quiet()
+        assert not game.watch(3).finish
+    assert game.defence.fights == 10
+    game.attacked()
+    assert game.look().finish
+    assert game.handed_back == DefenceRule.TOO_MANY_FIGHTS
+    assert game.pressed == []
+
+
+def test_a_blinking_target_frame_is_no_further_fight(game: Game) -> None:
+    game.attacked()
+    for number in range(20):
+        game.target = None if number % 4 == 3 else (480 - number, 480)
+        game.look()
+    assert game.defence.fights == 1
+
+
+def test_a_pause_without_looks_is_not_the_end_of_a_fight(game: Game) -> None:
+    game.attacked()
+    game.look()
+    game.quiet()
+    game.now += 5  # no frames came
+    game.look()
+    assert game.defence.mode is DefenceMode.FIGHT
+    game.hud = game.known = False  # and what cannot be read does not end it either
+    game.watch(1.5)
+    assert game.defence.mode is DefenceMode.FIGHT
+
+
+def test_a_node_still_to_be_looked_for_survives_another_interruption() -> None:
+    machine = InterruptedGathering(Timestamp(monotonic_ns=0, session_ns=0))
+    machine.resume(NODE)
+    assert machine.errand.target == NODE

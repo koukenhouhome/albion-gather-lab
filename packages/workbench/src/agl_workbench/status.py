@@ -252,7 +252,8 @@ class AgentStatus(_Status):
     self_defence: bool
     """Whether this run may strike back when attacked (Issue #140)."""
     fights: int
-    """Creatures it struck back at in this run."""
+    """Fights in this run, one more for every further creature struck back at in one of them; the
+    run has a limit."""
     self_defence_locked: str | None
     """Why no run can be started with self-defence at all; None once it is released."""
     evidence_problem: str | None

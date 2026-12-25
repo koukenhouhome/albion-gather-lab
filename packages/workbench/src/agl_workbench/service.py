@@ -525,7 +525,9 @@ class Workbench:
             raise SelfDefenceRefusedError(why)
         if lease.holder is not Issuer.AGENT:
             raise SelfDefenceRefusedError("only the agent defends itself")
-        self._defended = (lease, FightGuard())
+        if self._defended is None or self._defended[0] != lease:
+            # Asked again for the same lease, a fight's time must go on.
+            self._defended = (lease, FightGuard())
 
     @property
     def clock(self) -> SessionClock:

@@ -15,6 +15,7 @@ import threading
 from typing import Final
 
 from agl_agent.state.combat import CombatWatcher
+from agl_contracts import Situation
 from agl_io.capture import Frame
 
 RELEASED: Final[bool] = False
@@ -55,11 +56,13 @@ class FightGuard:
         self._lock = threading.Lock()
         self._frame_id = -1
         self._since_ns: int | None = None
-        """When the present fight was first seen; None outside a fight."""
-        self._signs_ns = 0
-        """The last look that did not show the fight as over."""
+        """When the present fight was first seen; None outside a fight. Only the end of the fight
+        clears it: not another target, not a missing target frame, not a pause in the looks."""
+        self._quiet_ns: int | None = None
+        """The first of the looks in a row that show the fight as over. Counted from a look, not
+        from the last sign of the fight: a pause in the looks shows nothing."""
         self._health_ns = 0
-        """The last look with the player's health."""
+        """The last look with the player's health; the fight's first look before there is one."""
 
     def look(self, frame: Frame, engaged: bool, now_ns: int) -> str | None:
         """Take in a frame; why the lease has to go, or None. `engaged` is the state tree's word on
@@ -70,14 +73,22 @@ class FightGuard:
             self._frame_id = frame.meta.frame_id
             wall = datetime.datetime.now().astimezone()
             reading = self._watcher.look(frame, wall).reading
+            # The tree may not know a picture on which the bars still show the fight.
+            signs = (
+                engaged
+                or reading.situation in (Situation.SELECTED, Situation.FIGHTING)
+                or (reading.glow_at is not None and reading.glow_at == reading.ts)
+            )
             if self._since_ns is None:
-                if not engaged:
+                if not signs:
                     return None
                 self._since_ns = self._health_ns = now_ns
-            if engaged or reading.situation is None:  # without the HUD nobody can say it is over
-                self._signs_ns = now_ns
-            elif _s(now_ns - self._signs_ns) >= OVER_S:
-                self._since_ns = None
+            if signs or reading.situation is None:  # without the HUD nobody can say it is over
+                self._quiet_ns = None
+            elif self._quiet_ns is None:
+                self._quiet_ns = now_ns
+            elif _s(now_ns - self._quiet_ns) >= OVER_S:
+                self._since_ns = self._quiet_ns = None
                 return None
             hp = reading.hp
             if hp is not None and hp.current is not None and hp.maximum:
@@ -88,7 +99,7 @@ class FightGuard:
             if blind_s > MAX_UNREADABLE_S:
                 return f"the player's health could not be read for {blind_s:.1f} s"
             lasted_s = _s(now_ns - self._since_ns)
-            if engaged and lasted_s > MAX_FIGHT_S:
+            if self._quiet_ns is None and lasted_s > MAX_FIGHT_S:
                 return f"the fight has lasted {lasted_s:.1f} s, more than {MAX_FIGHT_S:g} s"
             return None
 

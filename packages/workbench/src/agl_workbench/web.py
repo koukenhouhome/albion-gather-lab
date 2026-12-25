@@ -569,7 +569,7 @@ def agent_text(status: WorkbenchStatus) -> str:
         text += f"，{AGENT_MODES.get(agent.mode, agent.mode)}"
     text += f"，采完 {agent.nodes_done} 个"
     if agent.self_defence:
-        text += f"，自卫已打开，反击过 {agent.fights} 只"
+        text += f"，自卫已打开，战斗 {agent.fights} 次"
     if agent.elapsed_s is not None:
         text += f"，{agent.elapsed_s:.0f} 秒"
     return text
