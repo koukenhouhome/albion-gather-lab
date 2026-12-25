@@ -359,7 +359,9 @@ class AuditOutcome(StrEnum):
     CLEARED = "cleared"
     PAUSED = "paused"
     FAILED = "failed"
-    """Tried and did not take effect: Windows kept another window in the foreground (`focus`)."""
+    """Tried and did not take effect: Windows kept another window in the foreground (`focus`), or
+    did not accept a key-up (`release`, Issue #165; before that such a record said `released`
+    with "failed to release" in `detail`)."""
 
 
 class InputAudit(ContractModel):

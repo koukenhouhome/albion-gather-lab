@@ -108,8 +108,13 @@ class WindowFocus(Protocol):
 class InputListener(Protocol):
     """What a monitor reports. Called on the monitor's thread: implementations must be quick."""
 
-    def human_input(self, keyboard: bool, injected: bool) -> None:
-        """An event without our tag arrived (decision 6: injected by others counts too)."""
+    def human_input(
+        self, keyboard: bool, injected: bool, event: RawKey | RawButton | None = None
+    ) -> None:
+        """An event without our tag arrived (decision 6: injected by others counts too).
+
+        `event` is the key or button that went down or up; None for moves and the wheel. The
+        controller needs it to leave a key alone that the user took over (Issue #165)."""
         ...
 
     def hotkey(self, injected: bool) -> None:
@@ -226,6 +231,9 @@ class InputOwnership(Protocol):
         else None. Raises `OSError` when the marker cannot be written."""
         ...
 
-    def release(self) -> None:
-        """Give ownership back cleanly. Harmless when not held."""
+    def release(self, *, clean: bool = True) -> None:
+        """Give ownership back. Harmless when not held.
+
+        Not `clean` when something could not be released (Issue #165): the marker stays, so the
+        next owner releases what is still down, as after a crash."""
         ...

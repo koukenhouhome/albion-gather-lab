@@ -28,7 +28,7 @@ from agl_io.capture import open_frame_source
 from agl_io.input.config import SafetyConfig
 from agl_io.input.controller import ExecutionResult, InputController, Lease, LeaseDeniedError
 from agl_io.input.frames import PinnedFrames
-from agl_io.input.system import InputOwnedError
+from agl_io.input.system import InputOwnedError, RawButton, RawKey
 from agl_io.input.win32 import Win32InputMonitor, open_input_controller
 from agl_io.window import ALBION_EXE, default_system, probe_game
 
@@ -42,7 +42,9 @@ class _Counter:
         with self._lock:
             self.counts[name] += 1
 
-    def human_input(self, keyboard: bool, injected: bool) -> None:
+    def human_input(
+        self, keyboard: bool, injected: bool, event: RawKey | RawButton | None = None
+    ) -> None:
         self._add(f"{'keyboard' if keyboard else 'mouse'}{' (injected)' if injected else ''}")
 
     def hotkey(self, injected: bool) -> None:

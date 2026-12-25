@@ -23,6 +23,7 @@ from agl_workbench.status import (
     ArchiveStatus,
     ConsentClearStatus,
     DatabaseStatus,
+    PendingReleaseStatus,
     WorkbenchStatus,
 )
 from agl_workbench.testing import BASE_URL, WorkbenchRig, ready_to_act
@@ -76,9 +77,11 @@ def sorted_rows(status: WorkbenchStatus, *now: Row) -> tuple[list[Row], list[Row
 
 
 CONSENT = ConsentClearStatus(cause="system/startup", consent="可以", reason="test", ago_s=5)
+STUCK = PendingReleaseStatus(keys=("w",), reason="requested", error="blocked", for_s=1, tries=4)
 OCR_MISSING = "OcrGroupMissingError: onnxruntime is not installed; run through `uv run --group ocr`"
 
 FAULTS: dict[str, tuple[str, str, dict[str, Any], str]] = {
+    "stuck key": ("按住的键", "input", {"pending_release": STUCK}, "自己按一下 W"),
     "consent": ("急停解除", "input", {"last_consent_clear": CONSENT}, "紧急停止"),
     "frames unreadable": ("画面存档", "storage", {"frames_bytes": None}, "磁盘有没有接好"),
     "frames over limit": ("画面存档", "storage", {"frames_bytes": 21 * 10**9}, "KEEP"),
@@ -125,6 +128,7 @@ def test_nothing_is_on_top_while_all_is_well(rig: WorkbenchRig) -> None:
     problems, folded = sorted_rows(fine_status(rig))
     assert problems == []
     assert [row.name for row in folded] == [
+        "按住的键",
         "人类输入",
         "上次收回租约",
         "急停解除",

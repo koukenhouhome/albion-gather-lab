@@ -208,6 +208,10 @@ _HINTS: Final[dict[str, str]] = {
     "input.audit_problem), so no lease and no input until it can. Stop and tell the user the "
     "detail; never edit, move or delete audit files yourself. The user fixes it as "
     "docs/WORKBENCH.md (troubleshooting, audit_unavailable) says and restarts the workbench.",
+    Reason.RELEASE_PENDING: "A key or mouse button is still down because Windows did not "
+    "accept its release (get_status: input.pending_release). The workbench keeps trying; after "
+    "10 s it trips the emergency stop. Tell the user which one: pressing it "
+    "once themselves lets it go.",
     Reason.HUMAN_INPUT: "The user is using the mouse or keyboard: stop and ask the user.",
     Reason.GAME_NOT_FOUND: "The game is not running; ask the user to start it.",
     Reason.GAME_NOT_FOREGROUND: "The workbench tries to bring the game to the front before "

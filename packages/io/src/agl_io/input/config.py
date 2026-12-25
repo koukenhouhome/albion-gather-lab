@@ -63,6 +63,11 @@ class SafetyConfig:
     """The watchdog releases a key or button held longer than this (decision 8)."""
     echo_timeout_s: float = 1.0
     """The hook must see our own input within this time, or the stop trips (decision 8)."""
+    release_retry_s: float = 0.25
+    """How often a release that could not be sent is sent again (Issue #165)."""
+    release_timeout_s: float = 10.0
+    """The stop trips when a release has failed for this long (Issue #165). As long as a key may
+    be held at all; a prompt on the secure desktop, the likeliest cause, is often gone sooner."""
     cursor_settle_s: float = 0.1
     """How long a move may take to reach its target pixel before the action is aborted."""
     focus_settle_s: float = 0.5
@@ -85,6 +90,10 @@ class SafetyConfig:
             raise ValueError("cursor_settle_s must be in (0, 1]")
         if not 0 < self.focus_settle_s <= 2:
             raise ValueError("focus_settle_s must be in (0, 2]")
+        if not 0 < self.release_retry_s <= 1:
+            raise ValueError("release_retry_s must be in (0, 1]")
+        if not 0 < self.release_timeout_s <= 10:
+            raise ValueError("release_timeout_s must be in (0, 10]")
         if self.latest_frame_max_age_s <= 0 or self.echo_timeout_s <= 0:
             raise ValueError("time limits must be positive")
         if not 0 < self.max_hold_s <= MAX_HOLD_MS / 1000:

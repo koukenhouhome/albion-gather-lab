@@ -137,6 +137,7 @@ from agl_io.input import (
     Lease,
     LeaseDeniedError,
     LeaseEnd,
+    PendingRelease,
     Reason,
     SafetyConfig,
 )
@@ -170,6 +171,7 @@ from agl_workbench.hands import (
     FocusToolResult,
     hint_for,
 )
+from agl_workbench.keys import name_of
 from agl_workbench.nodes_seen import NodeWatch
 from agl_workbench.recorder import Recorder, RecordingParams, Via
 from agl_workbench.screenshot import ImageFormat, Region, Screenshot, ScreenshotError, take
@@ -183,6 +185,7 @@ from agl_workbench.status import (
     GameStatus,
     InputStatus,
     LeaseEndStatus,
+    PendingReleaseStatus,
     RecordingStatus,
     Segment,
     ServiceStatus,
@@ -843,6 +846,7 @@ class Workbench:
             last_lease_end=_lease_end(control.last_lease_end, control.since_lease_end_s),
             audit_problem=self._controller.audit_problem(),
             last_focus=self._focus_status(),
+            pending_release=_pending_release(control.pending_release),
         )
 
     def _focus_status(self) -> FocusStatus | None:
@@ -1446,6 +1450,18 @@ def _consent_clear(clear: ConsentClear | None, ago_s: float | None) -> ConsentCl
         consent=clear.consent,
         reason=clear.reason,
         ago_s=round(ago_s or 0.0, 1),
+    )
+
+
+def _pending_release(pending: PendingRelease | None) -> PendingReleaseStatus | None:
+    if pending is None:
+        return None
+    return PendingReleaseStatus(
+        keys=(*map(name_of, pending.keys), *(f"{button} button" for button in pending.buttons)),
+        reason=pending.reason.value,
+        error=pending.error,
+        for_s=round(pending.for_s, 1),
+        tries=pending.tries,
     )
 
 
