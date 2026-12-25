@@ -31,7 +31,7 @@ from agl_contracts import (
     TargetStanding,
 )
 from agl_io.capture import Frame, Pixels
-from agl_io.input import AuditLog, Lease, LeaseDeniedError, Reason
+from agl_io.input import AuditLog, Lease, LeaseDeniedError, RawInput, RawKey, Reason
 from agl_io.testing import GEOMETRY, make_frame
 from agl_workbench import self_defence
 from agl_workbench.agent_host import AgentLostInput, AgentOutcome, AgentPort
@@ -648,3 +648,108 @@ def test_a_pause_between_two_quiet_looks_is_not_the_end_of_a_fight() -> None:
     assert look(15, False) is None  # nobody saw the five seconds between
     assert look(15.1, True) is None
     assert "has lasted" in (look(30.5, True) or "")
+
+
+# --- an attack key that cannot be released (Issue #165) ------------------------------------------
+
+
+def stuck_after(rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch, presses: int) -> None:
+    """Windows takes this many key-downs, and from then on accepts nothing."""
+    send = rig.input.send
+
+    def one_way(events: tuple[RawInput, ...]) -> None:
+        send(events)
+        downs = [e for e in rig.input.events if isinstance(e, RawKey) and e.down]
+        rig.input.fail = len(downs) >= presses
+
+    monkeypatch.setattr(rig.input, "send", one_way)
+
+
+def downs(rig: WorkbenchRig) -> int:
+    return sum(isinstance(e, RawKey) and e.down for e in rig.input.events)
+
+
+@pytest.mark.usefixtures("released")
+@pytest.mark.parametrize("let_go_after_s", [None, 0.25])
+def test_an_attack_key_that_cannot_be_released_ends_the_run(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch, let_go_after_s: float | None
+) -> None:
+    """No second press, and no fighting on when the next try lets the key go."""
+    stuck_after(ready, monkeypatch, 1)
+    defend(ready)
+    play_until(ready, fighting(), lambda: not ready.workbench.agent_status().running)
+    status = ready.workbench.status()
+    assert (status.agent.outcome, status.agent.reason) == ("lost_input", "release_pending")
+    assert status.input.lease_holder is None
+    assert decided(ready)[-1].kind is DecisionKind.HAND_BACK
+    assert "could not be released" in decided(ready)[-1].reason
+    assert downs(ready) == 1
+    (press,) = _keys(ready)
+    assert (press.outcome, press.reason) == (AuditOutcome.ABORTED, "send_failed")
+
+    if let_go_after_s is not None:
+        ready.input.fail = False
+        monkeypatch.undo()
+        ready.clock.advance(let_go_after_s)
+        ready.controller.poll()
+        assert ready.workbench.input_status().pending_release is None
+        assert isinstance(ready.input.events[-1], RawKey)
+        assert not ready.input.events[-1].down
+    show(ready, fighting(), 1)
+    assert downs(ready) == 1
+    assert not ready.workbench.agent_status().running
+
+
+@pytest.mark.usefixtures("released")
+def test_the_pages_say_which_attack_key_is_stuck_and_that_the_guard_works(
+    client: TestClient, ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stuck_after(ready, monkeypatch, 1)
+    defend(ready)
+    play_until(ready, fighting(), lambda: not ready.workbench.agent_status().running)
+    pending = ready.workbench.input_status().pending_release
+    assert pending is not None
+    (name,) = pending.keys
+    assert name in ("q", "space")
+    ready.workbench.guard_once()
+    overview = client.get("/status").text
+    assert f"{name.upper()} 还按着，松不开" in overview
+    assert "有键松不开" in overview  # why the lease ended
+    assert "正在工作" in overview  # the guard
+    assert "有键松不开" in client.get("/systems/state").text
+
+
+@pytest.mark.usefixtures("released")
+def test_no_attack_goes_out_while_another_key_is_stuck(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    port, _ = agent_lease(ready, defended=True)
+    io = WorkbenchIO(ready.workbench, port, self_defence=True)
+    ready.push(pixels=fighting())
+    ready.workbench.guard_once()
+    look = io.look()
+    stuck_after(ready, monkeypatch, 1)
+    with pytest.raises(AgentLostInput) as first:
+        io.press(look, FightKey.SKILL_Q, "strike", "attack_q: test", "it hurts", yes)
+    assert first.value.reason == Reason.RELEASE_PENDING.value
+    recorded = len(ready.decisions.records)
+    with pytest.raises(AgentLostInput):
+        io.press(look, FightKey.SPACE, "strike", "attack_basic: test", "it hurts", yes)
+    assert downs(ready) == 1
+    assert len(ready.decisions.records) == recorded  # not even decided
+
+
+@pytest.mark.usefixtures("released")
+def test_a_no_of_the_last_look_leaves_no_key_behind(ready: WorkbenchRig) -> None:
+    port, lease = agent_lease(ready, defended=True)
+    io = WorkbenchIO(ready.workbench, port, self_defence=True)
+    ready.push(pixels=fighting())
+    ready.workbench.guard_once()
+    sent = io.press(
+        io.look(), FightKey.SKILL_Q, "strike", "attack_q: test", "it hurts", lambda _: "it is over"
+    )
+    status = ready.controller.status()
+    assert not sent
+    assert ready.input.events == []
+    assert (status.held_keys, status.held_buttons, status.pending_release) == (0, 0, None)
+    assert ready.controller.holds_lease(lease)  # a refusal is no fault: the rules go on

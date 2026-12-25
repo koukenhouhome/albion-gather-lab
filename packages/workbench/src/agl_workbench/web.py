@@ -352,6 +352,7 @@ _REASONS: Final = {
     "emergency_stop": "急停",
     "lease_expired": "租约到期",
     "monitor_down": "按键监视停止",
+    "release_pending": "有键松不开",
 }
 
 

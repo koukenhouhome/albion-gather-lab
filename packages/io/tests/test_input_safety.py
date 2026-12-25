@@ -930,3 +930,40 @@ def test_a_last_look_that_took_long_is_checked_again(rig: InputRig) -> None:
     )
 
     assert_rejected(rig, result.reason, Reason.FRAME_STALE)
+
+
+def test_a_no_leaves_nothing_held_and_nothing_pending(rig: InputRig) -> None:
+    rig.controller.execute(
+        rig.intent(KeyHold(scan_code=0x10, duration_ms=50)),
+        rig.lease(),
+        last_look=lambda: "the fight is over",
+    )
+
+    status = rig.controller.status()
+    assert (status.held_keys, status.pending_release) == (0, None)
+    assert rig.outcomes(AuditKind.RELEASE) == []
+
+
+@pytest.mark.parametrize("answer", [None, "the fight is over"])
+def test_a_stuck_key_refuses_whatever_the_last_look_says(rig: InputRig, answer: str | None) -> None:
+    """Issue #165's check comes first, and nothing is added to what waits to be released."""
+    lease = rig.lease()
+    assert rig.run(KeyDown(scan_code=0x11), lease).ok
+    rig.input.fail = True
+    assert not rig.run(KeyUp(scan_code=0x11), lease).ok
+    pending = rig.controller.status().pending_release
+    assert pending is not None
+    batches = len(rig.input.batches)
+
+    result = rig.controller.execute(
+        rig.intent(KeyHold(scan_code=0x10, duration_ms=50)),
+        lease,
+        max_frame_age_s=0.3,
+        last_look=lambda: answer,
+    )
+
+    assert result.reason is Reason.RELEASE_PENDING
+    assert len(rig.input.batches) == batches
+    after = rig.controller.status().pending_release
+    assert after is not None
+    assert after.keys == pending.keys

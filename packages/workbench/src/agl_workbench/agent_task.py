@@ -218,7 +218,8 @@ class WorkbenchIO(DefenceIO):
     ) -> bool:
         """Writing the record may take seconds on a busy disk, so the newest frame is judged once
         more after it, right before the key, and the frame it rests on must be young. The guard
-        must be at work for this lease; if it is not, the lease goes.
+        must be at work for this lease; if it is not, the lease goes. It goes as well when a key
+        cannot be released, before the press or by it: no second one goes out on top of it.
 
         The game is not brought to the front for this: behind another window the input layer
         refuses the key, and after a few of those the agent hands back."""
@@ -228,7 +229,7 @@ class WorkbenchIO(DefenceIO):
         if frame is None or look.snapshot.frame is None:
             return False
         self._guard_at_work()
-        self._port.wait(0)  # says so if that took the lease
+        self._nothing_stuck()
         intent_id = f"agent-{uuid.uuid4().hex[:12]}"
         self._workbench.agent_decision(
             DecisionKind.INPUT,
@@ -240,13 +241,22 @@ class WorkbenchIO(DefenceIO):
         )
         scan = FIGHT_KEYS[key]
         hold = KeyHold(scan_code=scan.scan_code, extended=scan.extended, duration_ms=KEY_MS)
-        return self._execute(
+        sent = self._execute(
             intent_id,
             frame,
             hold,
             max_frame_age_s=KEY_FRAME_AGE_S,
             last_look=lambda: self._guard_at_work() or still(self.look()),
         )
+        self._nothing_stuck()
+        return sent
+
+    def _nothing_stuck(self) -> None:
+        """Raises `AgentLostInput` when a key is stuck, or the lease is gone for another reason."""
+        lease = self._port.lease
+        if lease is not None:
+            self._workbench.require_released(lease)
+        self._port.wait(0)
 
     def _guard_at_work(self) -> str | None:
         lease = self._port.lease
