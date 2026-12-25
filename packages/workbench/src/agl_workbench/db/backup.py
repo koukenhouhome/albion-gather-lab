@@ -146,10 +146,12 @@ class BackupFolder:
         return entry.info
 
     def unchanged_since(self) -> BackupInfo | None:
-        """The newest backup when it holds exactly what the database holds now, else None
-        (Issue #138). A newest backup that is damaged does not count: then a new one is due."""
-        newest = self.newest()
-        if newest is None:
+        """The newest lasting backup when it holds exactly what the database holds now, else None
+        (Issue #138). A daily one does not count, it is deleted some day; neither does a damaged
+        one or one that lacks pictures: then a new one is due."""
+        lasting = (e.info for e in self.entries() if e.info and e.info.reason is not Reason.DAILY)
+        newest = next(lasting, None)
+        if newest is None or newest.images_missing:
             return None
         path = self.root / newest.file
         try:

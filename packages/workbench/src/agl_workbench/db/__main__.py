@@ -81,7 +81,9 @@ def _parser() -> argparse.ArgumentParser:
         "--issue", type=int, nargs="+", default=[], help="with --reason issue; the first names it"
     )
     backup.add_argument(
-        "--if-changed", action="store_true", help="skip when the newest backup has the same content"
+        "--if-changed",
+        action="store_true",
+        help="skip when the newest backup but the daily ones is the same",
     )
     commands.add_parser("list", help="the backups, newest first")
     check = commands.add_parser("check", help="check the database, or one backup, for damage")

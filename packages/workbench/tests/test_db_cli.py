@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 from agl_workbench.db.__main__ import DOCUMENT, main
+from agl_workbench.db.backup import BackupInfo, Reason
+from agl_workbench.db.database import local_now
 from agl_workbench.db.describe import Meaning, generated_part, load_meanings, replace_generated
 from agl_workbench.db.files import WriterLock
 from agl_workbench.db.schema import LocalDatabaseError, load_migrations
@@ -84,6 +86,29 @@ def test_if_changed_does_not_trust_a_damaged_backup(db: DatabaseRig) -> None:
     assert main(["backup"]) == 0
     path = db.folder.root / only_backup(db)
     path.write_bytes(path.read_bytes()[:-1])
+    assert main(["backup", "--if-changed"]) == 0
+    assert len(db.folder.entries()) == 2
+
+
+def test_if_changed_does_not_count_a_daily_backup(db: DatabaseRig) -> None:
+    """Daily backups are deleted after a while; the state at the end of an Issue has to stay."""
+    db.fill()
+    db.folder.create(Reason.DAILY, commit="test", moment=local_now())
+    command = ["backup", "--reason", "issue", "--issue", "81", "--if-changed"]
+    assert main(command) == 0
+    assert len(db.folder.entries()) == 2
+    db.folder.create(Reason.DAILY, commit="test", moment=local_now())
+    assert main(command) == 0
+    assert len(db.folder.entries()) == 3, "the Issue's own backup still counts behind a daily one"
+
+
+def test_if_changed_does_not_count_a_backup_without_all_pictures(db: DatabaseRig) -> None:
+    db.fill()
+    assert main(["backup"]) == 0
+    path = (db.folder.root / only_backup(db)).with_suffix(".json")
+    info = BackupInfo.model_validate_json(path.read_bytes())
+    lacking = info.model_copy(update={"images_missing": ("ab/x.png",)})
+    path.write_text(lacking.model_dump_json(), encoding="utf-8")
     assert main(["backup", "--if-changed"]) == 0
     assert len(db.folder.entries()) == 2
 
