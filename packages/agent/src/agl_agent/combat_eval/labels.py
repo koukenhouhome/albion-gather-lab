@@ -462,6 +462,9 @@ class Needs:
     """What Issue #142 asks the set to contain (criteria 1 to 3, and the table of part 1)."""
 
     sessions: int = 2
+    day_clips: int = 1
+    night_clips: int = 0
+    """Counted, not asked for: the night gets a set of its own (user, 2026-12-26)."""
     samples: int = 20
     figures: int = 200
     selected: int = 5
@@ -503,8 +506,8 @@ def coverage(labels: CombatLabels, needs: Needs | None = None) -> list[tuple[str
     selected = [s for s in first if s.situation is Shown.SELECTED]
     rows = [("sessions", len({c.session for c in labels.clips.values()}), needs.sessions)]
     rows += [
-        (f"{light} clips", sum(c.lighting == light for c in labels.clips.values()), 1)
-        for light in ("day", "night")
+        (f"{light} clips", sum(c.lighting == light for c in labels.clips.values()), needed)
+        for light, needed in (("day", needs.day_clips), ("night", needs.night_clips))
     ]
     rows += [
         (f"{shown} samples", sum(p.stay.situation is shown for p in chosen), needs.samples)
