@@ -17,9 +17,11 @@ import pytest
 from agl_agent.nodes.detector import BgrImage
 from agl_agent.ocr import (
     MODEL_ID,
+    TARGET_NAME_PICTURE,
     RecognizedText,
     TextReader,
     TextRecognizer,
+    check_name,
     load_recognizer,
     target_name_image,
 )
@@ -93,3 +95,22 @@ def test_a_fight_with_three_targets_takes_three_recognitions(data_root: Path) ->
     assert len(seen) > 20
     assert [name for name, _ in groupby(seen)] == ["偷猎者", "纵火者", "土拨鼠", "纵火者"]
     assert recognizer.calls == 3  # the arsonist's second time is answered from memory
+
+
+def test_a_name_is_sure_until_something_covers_a_part_of_it(data_root: Path) -> None:
+    """A tooltip in the plate's own colour is the worst case (Issue #127)."""
+    recognizer = load_recognizer(data_root, MANIFEST)
+    dataset = data_root / load_manifest(MANIFEST).get(DATASET_ID).path
+    with (dataset / "labels.csv").open(encoding="utf-8", newline="") as file:
+        sources = {row["name"]: row["source"] for row in csv.DictReader(file)}
+    assert len(sources) == 9
+    for name, source in sources.items():
+        if not (data_root / source).is_file():
+            pytest.skip(f"{source} is not in {data_root}")
+        picture = TARGET_NAME_PICTURE.cut(load_frame(data_root / source, 0))[..., :3].copy()
+        whole = check_name(recognizer, picture)
+        assert (whole.text, whole.sure) == (name, True)
+        for hidden in (slice(52, None), slice(0, 44)):
+            covered = picture.copy()
+            covered[:, hidden] = (174, 204, 233)
+            assert not check_name(recognizer, covered).sure, name

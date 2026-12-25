@@ -12,7 +12,6 @@ from __future__ import annotations
 import logging
 import threading
 from collections import OrderedDict
-from collections.abc import Callable
 from types import TracebackType
 from typing import Final, Self
 
@@ -20,7 +19,7 @@ import cv2
 import numpy as np
 
 from agl_agent.nodes.detector import BgrImage
-from agl_agent.ocr.recognizer import RecognizedText, TextRecognizer
+from agl_agent.ocr.recognizer import RecognizedText, RecognizerFactory, TextRecognizer
 
 SAME_PICTURE: Final = 40
 """Two pictures of one text differ at most this much in any pixel and channel (0-255).
@@ -32,8 +31,6 @@ MAX_KNOWN: Final = 64
 """Pictures kept; the one not seen for longest goes first."""
 
 _log = logging.getLogger(__name__)
-
-type RecognizerFactory = Callable[[], TextRecognizer]
 
 
 class TextReader:

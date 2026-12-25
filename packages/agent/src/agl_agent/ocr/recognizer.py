@@ -6,6 +6,7 @@ Plain Python: no ONNX Runtime here, so CI tests everything around the recogniser
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -51,3 +52,7 @@ class TextRecognizer(Protocol):
     def model_version(self) -> str: ...
 
     def recognize(self, image: BgrImage) -> RecognizedText: ...
+
+
+type RecognizerFactory = Callable[[], TextRecognizer]
+"""Loads a recogniser; it takes about half a second and may fail."""

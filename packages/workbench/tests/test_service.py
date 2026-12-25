@@ -200,6 +200,7 @@ def test_get_status_returns_every_group(rig: WorkbenchRig, client: TestClient) -
         "recording",
         "storage",
         "database",
+        "archive",
         "zone",
         "service",
     }

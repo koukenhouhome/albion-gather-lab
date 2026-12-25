@@ -42,6 +42,17 @@ PORTRAIT_RECT: Final = ClientRect(
     2 * PORTRAIT_RADIUS + 1,
 )
 """The square round it, which an avatar baseline keeps."""
+_TARGET_PORTRAIT_CENTRE: Final = (300, 44)
+TARGET_PORTRAIT_RECT: Final = ClientRect(
+    _TARGET_PORTRAIT_CENTRE[0] - PORTRAIT_RADIUS,
+    _TARGET_PORTRAIT_CENTRE[1] - PORTRAIT_RADIUS,
+    2 * PORTRAIT_RADIUS + 1,
+    2 * PORTRAIT_RADIUS + 1,
+)
+"""The same square round the target's portrait. It is a drawing, not a view of the creature: at rest
+one kind gives the same pixels in every frame, to within 1 of 255, whatever the scene and the time
+of day (Issue #127, `recordings/i46`, `i60`, `i106`). It turns red when the target is hit, and fades
+back."""
 _REDNESS_RADIUS: Final = 14
 """How far from the middle redness is measured. The glow spreads inwards as it pulses: within 24
 pixels it raises the redness from 16 to 60, close to a fading hit (74); within 14 pixels only from
@@ -134,6 +145,14 @@ def _disc(radius: int) -> NDArray[np.bool_]:
 
 _MIDDLE: Final = _disc(_REDNESS_RADIUS)
 PORTRAIT_DISC: Final = _disc(PORTRAIT_RADIUS)
+
+
+def portrait_only(square: Pixels) -> Pixels:
+    """The BGR pixels of a portrait's square with everything outside the disc black, so that the
+    frame round it, which changes with the glow, takes no part when two are compared."""
+    only = square[..., :3].copy()
+    only[~PORTRAIT_DISC] = 0
+    return only
 
 
 def redness(portrait: Pixels) -> float:

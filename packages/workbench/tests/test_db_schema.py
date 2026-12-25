@@ -28,7 +28,10 @@ from agl_workbench.db.testing import COMMIT, MOMENT, DatabaseRig, png, table_sql
 
 SAMPLES = Path(__file__).parent / "data" / "db"
 NEWEST = len(load_migrations())
-MERGED = {"0001_initial": "e80df64a5c30d8586a8df98bdd435217b0a431a67388b04a8cd94337a68b5c65"}
+MERGED = {
+    "0001_initial": "e80df64a5c30d8586a8df98bdd435217b0a431a67388b04a8cd94337a68b5c65",
+    "0002_monster_archive": "e001bb39e919e4fbc0e45edb96db6683ca134f2a9436cb45e21cfae494f655db",
+}
 """SHA-256 of every merged script. A new script adds a line; a line never changes, because
 databases that have run the old text would silently differ from those that run the new one."""
 
@@ -175,6 +178,8 @@ MONSTER = "INSERT INTO monsters (name, tier, first_seen_at, last_seen_at) VALUES
         ("merged into nothing", "UPDATE monsters SET status = 'merged'"),
         ("merged into itself", "UPDATE monsters SET status = 'merged', merged_into = 1"),
         ("unknown status", "UPDATE monsters SET status = 'maybe'"),
+        ("confirmed without a name", "UPDATE monsters SET status = 'confirmed', name = NULL"),
+        ("confirmed without a level", "UPDATE monsters SET status = 'confirmed', tier = NULL"),
         ("a run that is not there", f"{READING} ('no', 1, 'self', '{T}')"),
         ("the same reading twice", f"{READING} ('r1', 0, 'target', '{T}')"),
         ("text in a number", "UPDATE monster_versions SET max_hp = 'many'"),

@@ -83,6 +83,10 @@ cannot tell.
 The database (Issue #137, ADR 0014): the workbench is the only writer of the local database. It
 hands jobs to `Database.submit`, which never waits and never raises; the database's own thread
 does the rest. It is started last and closed last, so nothing before it depends on it.
+
+The archive (Issue #127): with a database, an `ArchiveMonitor` gets every look of the fast look and
+stores the creatures met, on its own thread. The guard knows nothing of it, and what it reads (names
+included) takes no part in `engaged`.
 """
 
 import contextlib
@@ -101,9 +105,9 @@ from typing import Final
 
 from pydantic import ValidationError
 
+from agl_agent.ocr import RecognizerFactory
 from agl_agent.policy import GatherParams
 from agl_agent.state import ENGAGED, FIGHTING, GAME_TREE, Classification, Scene, has_picture
-from agl_agent.zone import RecognizerFactory
 from agl_contracts import (
     Action,
     ActionIntent,
@@ -130,6 +134,7 @@ from agl_io.input import (
 from agl_io.window import GameProbe
 from agl_workbench.agent_host import AgentHost, AgentOutcome
 from agl_workbench.agent_task import DetectorFactory, RuleAgentTask
+from agl_workbench.archive.monitor import ArchiveMonitor
 from agl_workbench.avatars import AvatarFiles
 from agl_workbench.change import changed_regions
 from agl_workbench.combat import CombatMonitor
@@ -258,8 +263,9 @@ class Workbench:
         brought to the foreground (Issue #39); `detector` loads the agent's node detector, and
         `no_detector` says why there is none (Issue #89); `agent_params` and `agent_tick_s` replace
         the agent's rules' settings and pace in tests; `database` is the local database, started
-        and closed with the workbench (Issue #137); `recognizer` loads the text recogniser for zones
-        without a picture (Issue #92)."""
+        and closed with the workbench (Issue #137); `recognizer` loads the model that reads the
+        names of creatures for the archive, which exists only with a database (Issue #127), and of
+        zones without a picture (Issue #92)."""
         self._eyes = eyes
         self._alert = alert or beep
         self._last_focus: tuple[FocusResult, bool, int] | None = None
@@ -324,11 +330,23 @@ class Workbench:
             background=background,
             disk_free=disk_free,
         )
+        self._archive = (
+            None
+            if database is None
+            else ArchiveMonitor(
+                database,
+                recognizer,
+                run_id=self._run_id,
+                current_map=self._current_map,
+                background=background,
+            )
+        )
         self._combat = CombatMonitor(
             eyes.latest,
             AvatarFiles(avatars_dir),
             run_id=self._run_id,
             save_frame=self._save_unknown_level,
+            watch=None if self._archive is None else self._archive.see,
             now_ns=now_ns,
             background=background,
         )
@@ -379,6 +397,8 @@ class Workbench:
                     params={"agent": self._agent_params or GatherParams()},
                 )
             )
+        if self._archive is not None:
+            self._archive.start()
 
     @property
     def database(self) -> Database | None:
@@ -391,6 +411,12 @@ class Workbench:
         return self._combat
 
     @property
+    def archive(self) -> ArchiveMonitor | None:
+        """The archive of creatures (Issue #127); `identify` says whether a target is confirmed.
+        None without a database: then nothing is confirmed."""
+        return self._archive
+
+    @property
     def zones(self) -> ZoneMonitor:
         """Which zone the player is in, and whether self-defence is allowed there (Issue #92)."""
         return self._zones
@@ -399,6 +425,11 @@ class Workbench:
         """Keep a frame whose zone could not be read, to find out why (Issue #92)."""
         path = self._store.save_frame(frame)
         print(f"zone: a line that cannot be read, frame saved: {path}", flush=True)
+
+    def _current_map(self) -> str | None:
+        """The zone's name for the archive, as `ZoneMonitor` writes it to the table `maps`."""
+        zone = self._zones.current()
+        return None if zone is None else zone.name
 
     def _save_unknown_level(self, frame: Frame) -> None:
         """Keep a frame whose target has a level nobody has cut a picture of yet (Issue #135)."""
@@ -534,6 +565,9 @@ class Workbench:
             # After the controller: letting go of held keys never waits for the fast look.
             with contextlib.suppress(Exception):
                 self._combat.close()
+            with contextlib.suppress(Exception):
+                if self._archive is not None:
+                    self._archive.close()
             with contextlib.suppress(Exception):  # before the database, which it writes to
                 self._zones.close()
             try:
@@ -692,6 +726,7 @@ class Workbench:
             recording=self._recorder.status(),
             storage=self.storage_status(),
             database=None if self._database is None else self._database.status(),
+            archive=None if self._archive is None else self._archive.status(),
             zone=self._zones.status(),
             service=ServiceStatus(
                 commit=self._commit,

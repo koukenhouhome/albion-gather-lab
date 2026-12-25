@@ -18,14 +18,13 @@ A `ZoneReader` keeps no time and starts no thread. Give it one frame at a time, 
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Final
 
 import cv2
 import numpy as np
 
-from agl_agent.ocr import TextRecognizer
+from agl_agent.ocr import RecognizerFactory, TextRecognizer
 from agl_agent.zone.known import KnownZone, KnownZones, ZoneMatch
 from agl_agent.zone.line import NAME_END, NAME_ROWS, Ink, ZoneLine, find_line
 from agl_agent.zone.names import misread_of, read_name
@@ -48,8 +47,6 @@ LEARN_BRIGHT: Final = 150
 map dims the same picture, which is no new evidence."""
 _SCENE_LEVEL: Final = 150.0
 """Scenes are compared at this mean brightness, so that a dimmed one is not taken for another."""
-
-type RecognizerFactory = Callable[[], TextRecognizer]
 
 
 @dataclass(frozen=True, slots=True)

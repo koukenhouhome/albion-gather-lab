@@ -4,7 +4,8 @@ A `HudReading` is one look at the player's and the target's frames in the top le
 numbers on the bars, the target's level, and whether the player is in a fight. A `HitEvent` is one
 loss of the player's health, told from several looks. An `AvatarBaseline` describes one saved
 picture of the player's portrait outside a fight. The workbench makes them about 20 times a second
-from the newest frame and keeps the last ones in memory; storing them is #127.
+from the newest frame and keeps the last ones in memory; its archive stores what it
+needs of them (#127).
 """
 
 from enum import StrEnum

@@ -11,7 +11,8 @@ Telling a hit does not depend on it (`agl_agent.state.combat.tracker`): without 
 red portrait just cannot confirm anything.
 
 The keeper is plain logic. Where the baselines are kept is the caller's business: it passes the
-ones it has when it starts, and saves what `look` returns (files now, the database with #127).
+ones it has when it starts, and saves what `look` returns (files; the
+archive of #127 keeps a copy in the database).
 """
 
 import datetime
@@ -57,6 +58,11 @@ def difference(one: Pixels, other: Pixels) -> float:
     a = one[PORTRAIT_DISC].astype(np.int16)
     b = other[PORTRAIT_DISC].astype(np.int16)
     return float(np.abs(a - b).mean())
+
+
+def same_portrait(one: Pixels, other: Pixels) -> bool:
+    """Whether two cuts of `PORTRAIT_RECT` show the same avatar, neither of them glowing or red."""
+    return difference(one, other) <= SAME_PORTRAIT
 
 
 @dataclass(slots=True)
@@ -107,18 +113,14 @@ class AvatarKeeper:
             self._still = None
             return None
         still = self._still
-        if (
-            still is None
-            or hp < still.hp
-            or difference(sight.portrait, still.portrait) > SAME_PORTRAIT
-        ):
+        if still is None or hp < still.hp or not same_portrait(sight.portrait, still.portrait):
             self._still = _Still(ts.monotonic_ns, sight.portrait, hp)
             return None
         still.hp = hp  # it may only rise
         if ts.monotonic_ns - still.since_ns < STILL_S * 1e9:
             return None
         for kept in ([] if self._current is None else [self._current]) + self._kept[::-1]:
-            if difference(sight.portrait, kept.portrait) <= SAME_PORTRAIT:
+            if same_portrait(sight.portrait, kept.portrait):
                 return self._seen(kept, ts, wall)
         return self._take(sight.portrait, reading, wall)
 

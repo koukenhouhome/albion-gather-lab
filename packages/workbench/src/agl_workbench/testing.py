@@ -6,7 +6,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from agl_agent.nodes.testing import FakeNodeDetector
-from agl_agent.zone import RecognizerFactory
+from agl_agent.ocr import RecognizerFactory
 from agl_contracts import SessionClock
 from agl_io.capture import Pixels
 from agl_io.input import InputController, MemoryAudit

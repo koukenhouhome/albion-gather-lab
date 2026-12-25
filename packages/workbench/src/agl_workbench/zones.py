@@ -21,10 +21,10 @@ import time
 from collections.abc import Callable
 from typing import Final
 
+from agl_agent.ocr import RecognizerFactory
 from agl_agent.zone import (
     KnownZone,
     KnownZones,
-    RecognizerFactory,
     ZoneReader,
     built_in_zones,
     in_allowed_zone,

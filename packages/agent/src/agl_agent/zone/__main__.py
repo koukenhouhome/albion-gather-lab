@@ -20,9 +20,13 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from agl_agent.ocr import OcrGroupMissingError, OcrModelError, load_recognizer
+from agl_agent.ocr import (
+    OcrGroupMissingError,
+    OcrModelError,
+    RecognizerFactory,
+    load_recognizer,
+)
 from agl_agent.zone.evaluate import ZoneDatasetError, format_scores, load_sheets, play
-from agl_agent.zone.reader import RecognizerFactory
 from agl_contracts.assets import (
     DATA_ROOT_ENV,
     MANIFEST_PATH,

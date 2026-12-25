@@ -150,6 +150,24 @@ class DatabaseStatus(_Status):
     """Why the workbench could not back up when it started."""
 
 
+class ArchiveStatus(_Status):
+    """The archive of creatures (Issue #127). Nothing else in the workbench depends on it."""
+
+    confirmed: int
+    candidates: int
+    encounters: int
+    """How many began in this run."""
+    names_problem: str | None
+    """Why names cannot be read, e.g. that the `ocr` group is not installed: new creatures then stay
+    candidates. None while all is well."""
+    pictures_full: bool
+    """The archive keeps no more pictures; its limit is reached."""
+    dropped: int
+    """Looks lost because the archive fell behind."""
+    problem: str | None
+    """The last look that failed; None when none did."""
+
+
 class ZoneStatus(_Status):
     """Which zone the player is in, read off the line under the minimap (Issue #92)."""
 
@@ -244,4 +262,6 @@ class WorkbenchStatus(_Status):
     database: DatabaseStatus | None = None
     """None only in tests: `python -m agl_workbench` always has one."""
     zone: ZoneStatus
+    archive: ArchiveStatus | None = None
+    """None without a database."""
     service: ServiceStatus
