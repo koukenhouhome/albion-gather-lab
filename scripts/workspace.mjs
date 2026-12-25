@@ -1,5 +1,6 @@
 // @ts-check
-// One issue = one branch = one worktree next to the primary checkout (Wakarito ADR 0016, adopted by ADR 0003).
+// One issue = one branch = one worktree under the primary checkout's .claude/worktrees (Wakarito ADR 0016,
+// adopted by ADR 0003; the place: #156).
 // The primary checkout stays on main and is never edited; all work happens in the issue's worktree.
 //
 //   node scripts/workspace.mjs start <issue> <type> <slug> [--with <issue>[,<issue>...]]
@@ -11,21 +12,25 @@
 //   node scripts/workspace.mjs check <issue>
 //        exit 0 only inside that issue's worktree, on its branch
 //   node scripts/workspace.mjs done <issue>... [--dry-run] [--since <commit>]
-//        after the PR is merged: remove the worktree and branch, then fast-forward the primary
-//        checkout. --dry-run only checks and prints JSON; a run that stopped half way can be
-//        repeated and finishes the job (#16)
+//        after the PR is merged: remove the worktree and branch, fast-forward the primary checkout
+//        and verify that nothing is left. --dry-run only checks and prints JSON; a run that
+//        stopped half way can be repeated and finishes the job (#16, #156)
 //
 // For issue 41 of a repository at D:\src\albion-gather-lab, `start 41 chore worktree-guards` creates the
-// branch chore/41-worktree-guards in D:\src\albion-gather-lab-41. Every command works from any worktree.
+// branch chore/41-worktree-guards in D:\src\albion-gather-lab\.claude\worktrees\41. Worktrees created
+// before #156 are siblings (D:\src\albion-gather-lab-41); check and done still know them. Every command
+// works from any worktree.
 import { spawn, spawnSync } from 'node:child_process';
 import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   realpathSync,
   renameSync,
   rmSync,
+  unlinkSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -43,9 +48,10 @@ export const WORK_DIRS = ['evidence/before', 'evidence/after', 'drafts'];
 /**
  * The recycle folder next to the primary checkout (#16, 做法 9). uv installs packages as hard links
  * to its cache, so one `.pyd` is the same file in every worktree's `.venv`; a Python process of
- * another worktree that loaded it keeps it from being deleted from any of them. Windows does allow
- * moving a loaded file, so such files are moved here (same volume, as a sibling of the worktrees)
- * and the folder is emptied on the next `start` or `done`. It is outside every checkout.
+ * another worktree that loaded it keeps Git from deleting any of them. Node can delete the links of
+ * a file loaded elsewhere (#156), but not one loaded through this very path. Windows does allow
+ * moving a loaded file, so such files are moved here (same volume as the worktrees) and the folder
+ * is emptied on the next `start` or `done`. It is outside every checkout.
  */
 export const TRASH_DIR = '.agl-trash';
 
@@ -64,6 +70,24 @@ export const DONE_MARKER = '<!-- done-checks -->';
  * `git branch -D` removes it with the branch. A branch with one issue does not have it.
  */
 export const ISSUES_KEY = 'aglIssues';
+
+/**
+ * The branch setting `done` writes once every check has passed, right before it changes anything
+ * (#156): it tells a run that continues a stopped one from a first run. `git branch -D` removes it.
+ */
+export const DONE_KEY = 'aglDone';
+
+/** Where worktrees live, relative to the primary checkout; ignored by Git (#156). */
+export const WORKTREES_DIR = '.claude/worktrees';
+
+/**
+ * Starts the reason of the lock `start` puts on a worktree, so `done` opens only its own locks.
+ * The lock keeps Claude Code's periodic cleanup of .claude/worktrees away (#156).
+ */
+export const LOCK_PREFIX = 'workspace.mjs:';
+
+/** Another process may let go of a file or a folder a moment later. */
+const RECURSIVE = { recursive: true, maxRetries: 3, retryDelay: 100 };
 
 /** A problem the user can fix; the message is shown as is. */
 export class WorkspaceError extends Error {}
@@ -152,11 +176,57 @@ export function branchName(issue, type, slug) {
 }
 
 /**
+ * Where `start` creates the worktree of an issue: inside .claude/worktrees, the only place a
+ * session may enter without asking the user (#156).
  * @param {string} primary
  * @param {string} issue
  */
 export function worktreePath(primary, issue) {
+  return join(primary, WORKTREES_DIR, validIssue(issue));
+}
+
+/**
+ * Where worktrees were created before #156: next to the primary checkout.
+ * @param {string} primary
+ * @param {string} issue
+ */
+export function legacyWorktreePath(primary, issue) {
   return join(dirname(primary), `${basename(primary)}-${validIssue(issue)}`);
+}
+
+/**
+ * The worktree of an issue, wherever it is: the registered one, else a directory that is still
+ * there, else the place where `start` would create it.
+ * @param {string} primary
+ * @param {string} issue
+ */
+export function findWorktree(primary, issue) {
+  const places = [worktreePath(primary, issue), legacyWorktreePath(primary, issue)];
+  const registered = listWorktrees(primary);
+  return (
+    places.find((place) => registered.some((entry) => samePath(entry.path, place))) ??
+    places.find((place) => existsSync(place)) ??
+    worktreePath(primary, issue)
+  );
+}
+
+/**
+ * Whether a path leads somewhere else through a symbolic link or a junction. Deleting it would
+ * then delete files outside the worktree.
+ * @param {string} base a directory that is trusted, links or not
+ * @param {string} path inside `base`
+ */
+function leadsElsewhere(base, path) {
+  if (!existsSync(path)) return isLink(path);
+  const inside = relative(base, path);
+  if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) return true;
+  const expected = join(realpathSync.native(base), inside);
+  return canonical(path) !== (process.platform === 'win32' ? expected.toLowerCase() : expected);
+}
+
+/** @param {string} path */
+function isLink(path) {
+  return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 }
 
 /** @param {string} primary */
@@ -224,7 +294,7 @@ export function sharedWith(primary, issue) {
     const main = issueOfBranch(branch);
     if (main === undefined || main === Number(issue)) continue;
     if (parseIssues(branch, match?.[2] ?? '').includes(Number(issue))) {
-      return { branch, main, path: worktreePath(primary, String(main)) };
+      return { branch, main, path: findWorktree(primary, String(main)) };
     }
   }
   return undefined;
@@ -240,14 +310,16 @@ const sharedMessage = (issue, { branch, main, path }) =>
 
 /**
  * @param {string} primary
- * @returns {{ path: string, branch: string | undefined }[]}
+ * @returns {{ path: string, branch: string | undefined, lock: string | undefined }[]} `lock` is the
+ *   reason of a locked worktree, possibly empty
  */
 export function listWorktrees(primary) {
   const blocks = mustGit(primary, ['worktree', 'list', '--porcelain']).split(/\n\n+/);
   return blocks.filter(Boolean).map((block) => {
     const path = /^worktree (.+)$/m.exec(block)?.[1] ?? '';
     const branch = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1];
-    return { path: resolve(path), branch };
+    const lock = /^locked ?(.*)$/m.exec(block)?.[1];
+    return { path: resolve(path), branch, lock };
   });
 }
 
@@ -282,10 +354,23 @@ export function start({ cwd, issue, type, slug, others = [] }) {
     ms: timed(() => mustGit(primary, ['fetch', '--quiet', '--prune', 'origin'])),
   });
   const branches = localAndRemoteBranches(primary);
+  // Links first: where a link is no directory to Git, the ignore rule does not match it either.
+  if (leadsElsewhere(primary, join(primary, WORKTREES_DIR))) {
+    throw new WorkspaceError(
+      `${join(primary, WORKTREES_DIR)} 是链接，会通到别的目录，没有改动任何东西`,
+    );
+  }
+  // Otherwise the primary checkout would show the worktree as an untracked change.
+  if (!git(primary, ['check-ignore', '--quiet', `${WORKTREES_DIR}/${issue}`]).ok) {
+    throw new WorkspaceError(
+      `主目录的 .gitignore 还没有忽略 ${WORKTREES_DIR}/，没有改动任何东西。请先在主目录运行 git pull --ff-only`,
+    );
+  }
   for (const each of issues) {
-    const directory = worktreePath(primary, each);
-    if (existsSync(directory)) {
-      throw new WorkspaceError(`目录已经存在，没有改动任何东西：${directory}`);
+    for (const directory of [worktreePath(primary, each), legacyWorktreePath(primary, each)]) {
+      if (existsSync(directory)) {
+        throw new WorkspaceError(`目录已经存在，没有改动任何东西：${directory}`);
+      }
     }
     const taken = branches.find((name) => belongsToIssue(each, name));
     if (taken) {
@@ -305,6 +390,9 @@ export function start({ cwd, issue, type, slug, others = [] }) {
         'add',
         '--quiet',
         '--no-track',
+        '--lock',
+        '--reason',
+        `${LOCK_PREFIX} issue ${issue}, removed by /done`,
         '-b',
         branch,
         path,
@@ -609,7 +697,7 @@ export function check({ cwd, issue }) {
   const top = git(cwd, ['rev-parse', '--show-toplevel']);
   if (!top.ok) return { ok: false, message: `这里不是 Git 仓库：${cwd}` };
   const primary = primaryRoot(cwd);
-  const expected = worktreePath(primary, issue);
+  const expected = findWorktree(primary, issue);
   if (!samePath(top.stdout, expected)) {
     const shared = sharedWith(primary, issue);
     if (shared) {
@@ -692,11 +780,12 @@ function filesUnder(dir) {
  * of it goes. A file that cannot be deleted because another process holds it is moved to the
  * recycle folder when it is under `.venv` or `node_modules` (做法 9); anywhere else it is reported.
  *
- * A link is removed as a link, never through to its target.
+ * A link is removed as a link, never through to its target, also when `path` itself is one.
  * @param {string} path
  * @param {Remove} [remove] injectable for tests, because a file held open by another process
  *   cannot be simulated on every platform
- * @param {{ all?: boolean, trash?: string, move?: Move }} [options]
+ * @param {{ all?: boolean, trash?: string, move?: Move, root?: string }} [options] `root` is the
+ *   worktree when `path` is only a part of it
  * @returns {{ files: string[], trashed: string[], error?: string }} `files` are the files still
  *   inside; `trashed` the ones moved to the recycle folder; `error` is the system's reason when
  *   the directory could not be read or removed, typically because another process (such as an
@@ -705,16 +794,17 @@ function filesUnder(dir) {
 export function removeLeftovers(
   path,
   remove = rmSync,
-  { all = false, trash, move = renameSync } = {},
+  { all = false, trash, move = renameSync, root = path } = {},
 ) {
-  if (!existsSync(path)) return { files: [], trashed: [] };
   /** @type {string[]} */
   const trashed = [];
   try {
+    if (isLink(path)) unlinkSync(path);
+    if (!existsSync(path)) return { files: [], trashed };
     const files = filesUnder(path);
     if (!all && files.length > 0) return { files, trashed };
     try {
-      remove(path, { recursive: true });
+      remove(path, RECURSIVE);
       return { files: [], trashed };
     } catch (error) {
       if (!all || !trash) throw error;
@@ -724,7 +814,7 @@ export function removeLeftovers(
         try {
           remove(file, { recursive: false });
         } catch {
-          const top = relative(path, file).split(sep)[0] ?? '';
+          const top = relative(root, file).split(sep)[0] ?? '';
           if (!TRASHABLE.includes(top)) {
             stuck.push(file);
             continue;
@@ -741,7 +831,7 @@ export function removeLeftovers(
           error: `${stuck.length} 个文件被占用，它们不在 ${TRASHABLE.join('、')} 里，没有移走`,
         };
       }
-      remove(path, { recursive: true });
+      remove(path, RECURSIVE);
       return { files: [], trashed };
     }
   } catch (error) {
@@ -799,9 +889,11 @@ export function sleep(ms) {
  * @param {string} issue
  */
 function locate(primary, issue) {
-  const path = worktreePath(primary, issue);
+  const path = findWorktree(primary, issue);
   const worktree = listWorktrees(primary).find((entry) => samePath(entry.path, path));
-  if (worktree) return { path, registered: true, branch: worktree.branch };
+  if (worktree) {
+    return { path, registered: true, branch: worktree.branch, lock: worktree.lock ?? null };
+  }
   // Not registered any more: a `git worktree remove` that failed half way (#16, 做法 8) leaves the
   // branch, and often the directory too.
   const branches = mustGit(primary, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])
@@ -812,7 +904,7 @@ function locate(primary, issue) {
       `Issue #${issue} 没有登记的工作树，却有 ${branches.length} 个本地分支（${branches.join('、')}），判断不了该删哪个，没有删除任何东西`,
     );
   }
-  return { path, registered: false, branch: branches[0] };
+  return { path, registered: false, branch: branches[0], lock: null };
 }
 
 /**
@@ -828,6 +920,73 @@ function isEmptyShell(path) {
 }
 
 /**
+ * @param {string} primary
+ * @param {string} branch
+ */
+const doneStarted = (primary, branch) =>
+  git(primary, ['config', '--get', `branch.${branch}.${DONE_KEY}`]).ok;
+
+/**
+ * Git's own folder of a worktree, .git/worktrees/<name>, found by the path it points at: the name
+ * is usually, but not always, the worktree's directory name.
+ * @param {string} primary
+ * @param {string} path
+ * @returns {string | undefined}
+ */
+function adminDir(primary, path) {
+  const all = join(primary, '.git', 'worktrees');
+  if (!existsSync(all)) return undefined;
+  return readdirSync(all)
+    .map((name) => join(all, name))
+    .find((dir) => {
+      const link = join(dir, 'gitdir');
+      return (
+        existsSync(link) && samePath(dirname(resolve(dir, readFileSync(link, 'utf8').trim())), path)
+      );
+    });
+}
+
+/** What `residue` looks at, in the words of the report. */
+export const RESIDUE_ITEMS = [
+  '目录',
+  '本地分支',
+  'git worktree list',
+  '.git/worktrees 里的登记和锁',
+  '回收目录',
+];
+
+/**
+ * Looks again at everything `done` should have removed (#156), whatever the commands reported.
+ * @param {string} primary
+ * @param {{ path: string, branch: string | null, admin: string | undefined }} worktree `admin` is
+ *   Git's folder of the worktree as it was before
+ * @returns {string[]} what is left and what to do about it; empty when all is clean
+ */
+export function residue(primary, { path, branch, admin }) {
+  const left = [];
+  if (existsSync(path) || isLink(path)) {
+    left.push(`目录 ${path}：关闭正在使用它的会话和程序后，重新运行 done`);
+  }
+  if (branch && git(primary, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).ok) {
+    left.push(`本地分支 ${branch}：重新运行 done`);
+  }
+  if (listWorktrees(primary).some((entry) => samePath(entry.path, path))) {
+    left.push(`git worktree list 里还有 ${path}：重新运行 done`);
+  }
+  const registration = admin && existsSync(admin) ? admin : adminDir(primary, path);
+  if (registration) {
+    left.push(`登记（和锁）${registration}：确认 ${path} 已经不在后，运行 git worktree prune`);
+  }
+  const trash = trashPath(primary);
+  if (existsSync(trash)) {
+    left.push(
+      `回收目录 ${trash} 里有 ${readdirSync(trash).length} 项还被占用：不影响使用，占用的程序关闭后，下次 start 或 done 会清空`,
+    );
+  }
+  return left;
+}
+
+/**
  * The checks `done` makes before it deletes anything, shared by `--dry-run` and the real run.
  * Refusals are collected, not thrown, so a dry run can show all of them at once.
  * @param {{
@@ -839,7 +998,7 @@ function isEmptyShell(path) {
 export function preflight({ cwd, issue, mergedPrs = findMergedPrs }) {
   validIssue(issue);
   const primary = primaryRoot(cwd);
-  const { path, registered, branch } = locate(primary, issue);
+  const { path, registered, branch, lock } = locate(primary, issue);
   const directory = existsSync(path);
   /** @type {string[]} */
   const problems = [];
@@ -861,7 +1020,31 @@ export function preflight({ cwd, issue, mergedPrs = findMergedPrs }) {
     problems,
     /** Only the empty directory of a worktree that is already gone is left (#119). */
     emptyShell: false,
+    /** The reason of the worktree's lock, null when it is not locked (#156). */
+    lock,
+    /** An earlier run passed the checks and stopped after that (#156). */
+    started: branch !== undefined && doneStarted(primary, branch),
+    /** That run had already begun to delete the worktree's own files (#156). */
+    partial: false,
   };
+  // Nothing that could delete the wrong files goes further, whatever else is wrong.
+  const other = [worktreePath(primary, issue), legacyWorktreePath(primary, issue)].find(
+    (place) => !samePath(place, path) && existsSync(place),
+  );
+  if (other) {
+    problems.push(`Issue #${issue} 有两个目录：${path} 和 ${other}，判断不了该删哪个，请用户确认`);
+    return report;
+  }
+  const base = samePath(path, worktreePath(primary, issue)) ? primary : dirname(primary);
+  if (leadsElsewhere(base, path)) {
+    problems.push(`${path} 是链接，或者经过链接，会通到别的目录，没有删除任何东西`);
+    return report;
+  }
+  if (lock !== null && !lock.startsWith(LOCK_PREFIX)) {
+    problems.push(
+      `工作树 ${path} 被上锁，不是 start 加的锁（原因：${lock || '没有写'}），没有解锁也没有删除。请用户确认后运行 git worktree unlock`,
+    );
+  }
   const shared = !registered && !branch ? sharedWith(primary, issue) : undefined;
   if (shared) {
     problems.push(`${sharedMessage(issue, shared)}。请运行 done ${shared.main}`);
@@ -892,13 +1075,28 @@ export function preflight({ cwd, issue, mergedPrs = findMergedPrs }) {
     );
     return report;
   }
-  if (registered) {
-    // After Git unregistered the worktree there is nothing to ask: `git worktree remove` checked
-    // for changes before it started deleting.
-    const changes = mustGit(path, ['status', '--porcelain']);
-    report.uncommitted = changes ? changes.split('\n').length : 0;
-    if (changes) {
-      problems.push(`工作树里还有 ${report.uncommitted} 个未提交的改动，没有删除：${path}`);
+  // After Git unregistered the worktree there is nothing to ask: `git worktree remove` checked for
+  // changes before it started deleting. A registered one whose directory is gone has none either.
+  if (registered && directory) {
+    const top = git(path, ['rev-parse', '--show-toplevel']);
+    const intact = top.ok && samePath(top.stdout, path);
+    if (!intact && !report.started) {
+      problems.push(
+        `工作树 ${path} 的 .git 文件不在了，不知道为什么，没有删除任何东西。请用户确认`,
+      );
+    } else {
+      // Without its .git file, plain Git run here would answer for the primary checkout around it.
+      const admin = intact ? undefined : adminDir(primary, path);
+      const where = intact ? [] : [`--git-dir=${admin}`, `--work-tree=${path}`];
+      const changes = mustGit(path, [...where, 'status', '--porcelain']);
+      const lines = changes ? changes.split('\n') : [];
+      report.uncommitted = lines.length;
+      // Files missing after a stopped run were deleted by it; they are in the branch's commits.
+      if (report.started && lines.every((line) => /^ ?D /.test(line))) {
+        report.partial = !intact || lines.length > 0;
+      } else if (changes) {
+        problems.push(`工作树里还有 ${report.uncommitted} 个未提交的改动，没有删除：${path}`);
+      }
     }
   }
   const merged = mergedPrs(primary, branch);
@@ -919,9 +1117,13 @@ export function preflight({ cwd, issue, mergedPrs = findMergedPrs }) {
 }
 
 /**
- * After the pull request is merged: removes the issue's worktree and local branch, then
- * fast-forwards the primary checkout. Refuses whenever work could be lost. Running it again after
- * it stopped half way finishes the job (#16, 做法 8).
+ * After the pull request is merged: removes the issue's worktree and local branch, fast-forwards
+ * the primary checkout and looks whether anything is left. Refuses, before it unlocks or deletes
+ * anything, whenever work could be lost. Running it again after it stopped half way finishes the
+ * job (#16, 做法 8; #156).
+ *
+ * The dependencies go first and through Node: Git cannot delete a hard link of a `.pyd` that some
+ * other Python process has loaded, and would give up half way.
  * @param {{
  *   cwd: string,
  *   issue: string,
@@ -946,13 +1148,15 @@ export function preflight({ cwd, issue, mergedPrs = findMergedPrs }) {
  *   leftover: string[],
  *   trashed: string[],
  *   removeError?: string | undefined,
+ *   residue: string[],
  * }} `headSha` is the pull request's head when it was merged; `behind` counts the commits on its
  *   first-parent line that the local branch never pulled (typically the merge commit of
- *   "Update branch"), normally 0. `resumed` says Git had already unregistered the worktree.
+ *   "Update branch"), normally 0. `resumed` says an earlier run had already started.
  *   `before` and `after` are the primary checkout's commit around the fast-forward.
  *   `leftover` lists files that are still in the worktree directory; normally it is empty.
  *   `trashed` lists the held files moved to the recycle folder.
  *   `removeError` is why the directory itself could not be removed (e.g. in use by a process).
+ *   `residue` is what the final look found (see `residue`); normally it is empty.
  *   `branch`, `pr` and `headSha` are null when only an empty directory was left (#119)
  */
 export function done({
@@ -968,6 +1172,12 @@ export function done({
   const report = preflight({ cwd, issue, mergedPrs });
   if (report.problems.length > 0) throw new WorkspaceError(report.problems.join('\n'));
   const { primary, path, branch } = report;
+  const admin = adminDir(primary, path);
+  /** @param {string | null} gone the deleted branch */
+  const finalLook = (gone) => {
+    emptyTrash(primary, remove);
+    return residue(primary, { path, branch: gone, admin });
+  };
   if (report.emptyShell) {
     // Not `all`: a file that appeared since the check stops the removal and is reported.
     const { files, trashed, error } = removeLeftovers(path, remove);
@@ -983,44 +1193,77 @@ export function done({
       leftover: files,
       trashed,
       removeError: error,
+      residue: finalLook(null),
     };
   }
   if (!branch || report.pr === null || report.headSha === null) {
     throw new WorkspaceError(`内部错误：预检查通过，却缺少分支或 PR（Issue #${issue}）`);
   }
 
-  let resumed = !report.registered;
+  // From here on things change. The mark comes first: every later stop leaves it behind.
+  mustGit(primary, ['config', `branch.${branch}.${DONE_KEY}`, 'true']);
+  // A stop leaves the worktree unlocked. That is safe: all its commits are in the pull request.
+  if (report.lock !== null) mustGit(primary, ['worktree', 'unlock', path]);
+
+  const trash = trashPath(primary);
+  /** @type {string[]} */
+  const trashed = [];
+  const isRegistered = () => listWorktrees(primary).some((entry) => samePath(entry.path, path));
+  /** Whether Git no longer looks after the directory, so everything left in it goes. */
+  let abandoned = !report.registered;
   if (report.registered) {
+    // All of these are ignored by Git. After a stopped run the rest of the directory goes the same
+    // way, because `git worktree remove` refuses a worktree with missing files.
+    const targets = report.partial ? [path] : TRASHABLE.map((name) => join(path, name));
+    for (const target of targets) {
+      const cleared = removeLeftovers(target, remove, { all: true, trash, move, root: path });
+      trashed.push(...cleared.trashed);
+      if (existsSync(target)) {
+        throw new WorkspaceError(
+          [
+            `没有删干净：${target}`,
+            ...(cleared.error ? [`系统给出的原因：${cleared.error}`] : []),
+            ...cleared.files.slice(0, 10).map((file) => `  ${file}`),
+            '分支和工作树的登记都还在。请关闭正在使用它的会话和程序后，重新运行 done，会接着做完。',
+          ].join('\n'),
+        );
+      }
+    }
     let removed = removeWorktree(primary, path);
     for (let attempt = 1; !removed.ok && attempt < attempts; attempt += 1) {
-      if (!listWorktrees(primary).some((entry) => samePath(entry.path, path))) break;
+      if (!isRegistered()) break;
       sleep(delayMs);
       removed = removeWorktree(primary, path);
     }
     if (!removed.ok) {
-      if (listWorktrees(primary).some((entry) => samePath(entry.path, path))) {
+      if (isRegistered()) {
         throw new WorkspaceError(
           [
-            `删除工作树失败，分支和目录都还在：${path}`,
+            `删除工作树失败，分支和工作树的登记都还在：${path}`,
             removed.stderr,
             '请先归档以这个目录为工作目录的 Claude 会话，并关闭正在使用它的程序（工作台、终端、编辑器）后，重新运行 done。',
           ].join('\n'),
         );
       }
       // Git gave up half way but already unregistered the worktree: finish the job.
-      resumed = true;
+      abandoned = true;
     }
   }
-  const trash = trashPath(primary);
-  const {
-    files: leftover,
-    trashed,
-    error: removeError,
-  } = removeLeftovers(path, remove, {
-    all: resumed,
-    trash,
-    move,
-  });
+  const rest = removeLeftovers(path, remove, { all: abandoned, trash, move });
+  trashed.push(...rest.trashed);
+  if (abandoned && existsSync(path) && !isEmptyShell(path)) {
+    // Without the branch, the next run could not tell whose files these are, and would refuse.
+    throw new WorkspaceError(
+      [
+        leftoverReport({
+          path,
+          leftover: rest.files,
+          removeError: rest.error ?? '目录里还有文件',
+        }),
+        `分支 ${branch} 还保留着，重新运行 done 会接着做完。`,
+      ].join('\n'),
+    );
+  }
   mustGit(primary, ['branch', '-D', branch]);
 
   return {
@@ -1031,24 +1274,26 @@ export function done({
     behind: report.behind,
     primary,
     ...syncPrimary(primary),
-    resumed,
-    leftover,
+    resumed: report.started || !report.registered,
+    leftover: rest.files,
     trashed,
-    removeError,
+    removeError: rest.error,
+    residue: finalLook(branch),
   };
 }
 
 /**
- * Brings the primary checkout up to date, but only in its normal state: on main and clean.
+ * Brings the primary checkout up to date, but only in its normal state: on main and clean. Being
+ * offline is no error here: the worktree is already gone, and a rerun could not find it.
  * @param {string} primary
  */
 function syncPrimary(primary) {
   const before = mustGit(primary, ['rev-parse', 'HEAD']);
-  mustGit(primary, ['fetch', '--quiet', '--prune', 'origin']);
+  const fetched = git(primary, ['fetch', '--quiet', '--prune', 'origin']).ok;
   const onMain = git(primary, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout === 'main';
   const clean = mustGit(primary, ['status', '--porcelain']) === '';
   const synced =
-    onMain && clean && git(primary, ['merge', '--quiet', '--ff-only', 'origin/main']).ok;
+    fetched && onMain && clean && git(primary, ['merge', '--quiet', '--ff-only', 'origin/main']).ok;
   return { synced, before, after: mustGit(primary, ['rev-parse', 'HEAD']) };
 }
 
@@ -1472,12 +1717,17 @@ function mainDone(cwd, issues, flags, since) {
       console.log(
         result.synced
           ? `主目录已同步到最新的 main：${result.primary}`
-          : `主目录没有同步（不在 main 上、有未提交的改动，或无法快进）：${result.primary}`,
+          : `主目录没有同步（不在 main 上、有未提交的改动、取不到远端的最新提交，或无法快进）：${result.primary}`,
       );
-      if (report) {
-        console.error(report);
-        failed = true;
+      if (report) console.error(report);
+      if (result.residue.length === 0) {
+        console.log(`收尾核对，没有残留：${RESIDUE_ITEMS.join('、')}`);
+      } else {
+        console.error(
+          ['收尾核对，还有残留：', ...result.residue.map((item) => `  ${item}`)].join('\n'),
+        );
       }
+      if (report || result.residue.length > 0) failed = true;
     } catch (error) {
       if (!(error instanceof WorkspaceError)) throw error;
       console.error(`Issue #${issue}：${error.message}`);
@@ -1519,7 +1769,7 @@ async function mainStart(cwd, [issue = '', type = '', slug = ''], flags, others)
       `共用一个工作树和一个 PR：${issueList(result.issues.map((each) => each.issue))}，主编号是 ${issue}`,
     );
   }
-  console.log(`已创建工作树：${result.path}（分支 ${result.branch}），已指派给自己`);
+  console.log(`已创建工作树并上锁：${result.path}（分支 ${result.branch}），已指派给自己`);
   console.log('耗时：');
   for (const { step, ms } of result.timings) console.log(`  ${step}：${seconds(ms)}`);
   console.log(`  合计：${seconds(result.totalMs)}（npm ci 和 uv sync 同时运行）`);

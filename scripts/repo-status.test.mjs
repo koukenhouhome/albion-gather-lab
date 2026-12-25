@@ -72,16 +72,28 @@ before(() => {
   git(repo, 'config', 'user.email', 'test@example.com');
   git(repo, 'config', 'commit.gpgsign', 'false');
   git(repo, 'remote', 'add', 'origin', '../remote.git');
+  commitFile(repo, '.gitignore', '.claude/worktrees/\n');
   commitFile(repo, 'src/live.py', 'one\n');
   commitFile(repo, 'src/other.py');
   git(repo, 'push', '--quiet', '-u', 'origin', 'main');
 });
 after(() => rmSync(template, { recursive: true, force: true }));
 
+/**
+ * Points a copied repository at the copied "origin" next to it. A relative URL would not do: Git
+ * resolves it from the worktree it runs in, and worktrees are at different depths (#156).
+ */
+function useOwnOrigin() {
+  const config = join(primary, '.git', 'config');
+  const url = join(root, 'remote.git').replaceAll('\\', '/');
+  writeFileSync(config, readFileSync(config, 'utf8').replace('../remote.git', url));
+}
+
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-status-test-')));
   cpSync(template, root, { recursive: true });
   primary = join(root, 'repo');
+  useOwnOrigin();
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -279,6 +291,48 @@ describe('collectStatus', () => {
     assert.strictEqual(reopened.worktrees?.[0]?.pr, 21);
   });
 
+  describe('a pull request merged after “Update branch” (#156)', () => {
+    /** A merge commit that exists only on origin, as pull request 20's head. */
+    function updatedOnGitHub() {
+      const { path, branch } = startIssue(7);
+      commitFile(path, 'src/live.py', 'branch\n');
+      git(path, 'push', '--quiet', 'origin', branch);
+      const other = join(root, 'other');
+      git(root, 'clone', '--quiet', 'remote.git', other);
+      git(other, 'config', 'user.name', 'Test');
+      git(other, 'config', 'user.email', 'test@example.com');
+      git(other, 'config', 'commit.gpgsign', 'false');
+      git(other, 'switch', '--quiet', branch);
+      const head = commitFile(other, 'src/updated.py');
+      git(other, 'push', '--quiet', 'origin', 'HEAD:refs/pull/20/head');
+      return { mergedPrs: () => [{ number: 20, headRefName: branch, headRefOid: head }] };
+    }
+
+    it('fetches the commit it compares with', () => {
+      const report = collect(updatedOnGitHub());
+      assert.strictEqual(report.worktrees?.[0]?.unpushed, 0);
+      assert.deepStrictEqual(report.notFound, []);
+    });
+
+    it('says that the repository is not damaged when the commit cannot be fetched', () => {
+      const github = updatedOnGitHub();
+      git(join(root, 'remote.git'), 'update-ref', '-d', 'refs/pull/20/head');
+      const report = collect(github);
+      assert.strictEqual(report.worktrees?.[0]?.unpushed, null);
+      assert.strictEqual(report.notFound.length, 1);
+      assert.match(report.notFound[0]?.reason ?? '', /没有 PR #20 的最新提交.*仓库没有损坏/);
+      assert.doesNotMatch(report.notFound[0]?.reason ?? '', /bad object/);
+    });
+  });
+
+  it('does not report the primary checkout as the state of a half-deleted worktree (#156)', () => {
+    const { path } = startIssue(7);
+    rmSync(join(path, '.git'));
+    const report = collect();
+    assert.strictEqual(report.worktrees?.[0]?.uncommitted, null);
+    assert.match(report.notFound[0]?.reason ?? '', /\.git 文件不在了/);
+  });
+
   it('still describes the other worktrees when one directory is gone', () => {
     const { path } = startIssue(7);
     startIssue(8);
@@ -289,7 +343,7 @@ describe('collectStatus', () => {
       [null, 0],
     );
     assert.strictEqual(report.notFound.length, 1);
-    assert.match(report.notFound[0]?.what ?? '', /repo-7 的状态/);
+    assert.match(report.notFound[0]?.what ?? '', /worktrees[\\/]7 的状态/);
   });
 
   it('gives the state of every issue a dependency names, also closed and unknown ones', () => {

@@ -11,7 +11,7 @@ disable-model-invocation: true
 
 流程和约定以 `docs/WORKFLOW.md` 为准，本技能只说明操作步骤。不要合并 PR，合并由用户执行。
 
-所有命令都在该 Issue 的工作树里运行（`<主目录>-<编号>`，例如 `D:\src\albion-gather-lab-12`）。
+所有命令都在该 Issue 的工作树里运行（`<主目录>\.claude\worktrees\<编号>`，例如 `D:\src\albion-gather-lab\.claude\worktrees\12`；#156 之前建的在 `<主目录>-<编号>`）。
 
 - 通常在这个 Issue 的专属会话里调用 `/pr`：这时当前目录就是工作树，命令不需要先 `cd`。
 - 在主目录会话里调用时（不强制用专属会话），会话的工作目录不会自动跟着变，每条命令都先进入工作树目录。

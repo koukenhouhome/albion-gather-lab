@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
 import {
   describeRole,
@@ -571,6 +572,43 @@ describe('with the real repository', () => {
     assert.strictEqual(description.includes('还没有收尾'), others.length > 0);
     for (const { branch } of others) assert.ok(description.includes(`（${branch}）`));
     assert.doesNotMatch(description, /（main）/);
+  });
+});
+
+describe('a worktree inside the primary checkout (#156 标准 5)', () => {
+  it('is a worktree, while the files around it still belong to the primary checkout', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'hooks-')));
+    try {
+      // The hooks only know the repository they are in, so this one gets its own copy of them.
+      const repo = join(root, 'repo');
+      cpSync(join(REPO, 'scripts'), join(repo, 'scripts'), { recursive: true });
+      writeFileSync(join(repo, '.gitignore'), '.claude/worktrees/\n');
+      const git = (/** @type {string[]} */ ...args) => {
+        const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+        assert.strictEqual(result.status, 0, result.stderr);
+      };
+      git('init', '--quiet', '-b', 'main');
+      git('add', '.');
+      const user = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com'];
+      git(...user, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'init');
+      const worktree = join(repo, '.claude', 'worktrees', '7');
+      git('worktree', 'add', '--quiet', '-b', 'chore/7-x', worktree);
+      const hooks = await import(pathToFileURL(join(repo, 'scripts', 'claude-hooks.mjs')).href);
+
+      const inside = join(worktree, 'scripts', 'workspace.mjs');
+      const outside = join(repo, 'scripts', 'workspace.mjs');
+      for (const cwd of [worktree, repo]) {
+        assert.strictEqual(hooks.refuseEdit(inside, cwd), undefined);
+        assert.match(hooks.refuseEdit(outside, cwd) ?? '', /不能编辑主目录里的文件/);
+      }
+      assert.strictEqual(hooks.refuseEdit(join(worktree, 'new', 'file.md'), repo), undefined);
+      assert.strictEqual(hooks.refuseCommand('git commit -m x', worktree), undefined);
+      assert.match(hooks.refuseCommand('cd ../../.. && git commit -m x', worktree) ?? '', /主目录/);
+      assert.match(hooks.refuseCommand('git commit -m x', repo) ?? '', /主目录/);
+      assert.match(hooks.describeWorkspace(worktree), /Issue #7 的专属会话/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

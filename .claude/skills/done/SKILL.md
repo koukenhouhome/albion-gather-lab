@@ -15,7 +15,7 @@ disable-model-invocation: true
 
 ## 0. 确认是在主目录会话里
 
-先运行 `git rev-parse --show-toplevel`。结果不是主目录、而是某个工作树（`<主目录>-<任意编号>`）时，**停下来**，告诉用户原因，请用户到主目录会话里输入 `/done <编号>`：一个会话不能删除自己所在的目录，第 3 节的命令也要用主目录里最新的脚本。
+先运行 `git rev-parse --show-toplevel`。结果不是主目录、而是某个工作树（`<主目录>\.claude\worktrees\<任意编号>`，旧的在 `<主目录>-<任意编号>`）时，**停下来**，告诉用户原因，请用户到主目录会话里输入 `/done <编号>`：一个会话不能删除自己所在的目录，第 3 节的命令也要用主目录里最新的脚本。
 
 ## 1. 试运行（预检查）
 
@@ -27,9 +27,9 @@ node scripts/workspace.mjs done <编号>... --dry-run
 
 主目录不在 `main` 上或有改动时 `git pull --ff-only` 会失败：停下来告诉用户。
 
-试运行不改任何东西，每个编号输出一份 JSON：`ok`、`problems`（拒绝的原因）、工作树 `path`、`branch`、`registered`（Git 是否还登记着这个工作树；`false` 表示上一次删到一半）、`pr`、`commitsInPr`、`behind`、`uncommitted`、`issueState`、`milestone` 和 `milestoneOpen`（里程碑还剩几个未关闭）、`followUps`（PR 的 `### 后续` 按执行者分好：`claude`、`user`、`issue`、`untagged`，另有 `decisions` 是 `### 决定记录` 的原文）、`doneComment`（上一次 `/done` 留的检查记录）、`holders`（可执行文件或命令行在工作树里的进程）。PR 或工作树有多个 Issue 时另有 `issues`：每个 Issue 的状态、里程碑和 `linked`（PR 有没有关联它）。
+试运行不改任何东西，每个编号输出一份 JSON：`ok`、`problems`（拒绝的原因）、工作树 `path`、`branch`、`registered`（Git 是否还登记着这个工作树；`false` 表示上一次删到一半）、`started`（上一次收尾通过检查后没有做完，这次会接着做）、`lock`（锁的原因）、`pr`、`commitsInPr`、`behind`、`uncommitted`、`issueState`、`milestone` 和 `milestoneOpen`（里程碑还剩几个未关闭）、`followUps`（PR 的 `### 后续` 按执行者分好：`claude`、`user`、`issue`、`untagged`，另有 `decisions` 是 `### 决定记录` 的原文）、`doneComment`（上一次 `/done` 留的检查记录）、`holders`（可执行文件或命令行在工作树里的进程）。PR 或工作树有多个 Issue 时另有 `issues`：每个 Issue 的状态、里程碑和 `linked`（PR 有没有关联它）。
 
-- `ok` 为 `false` 的编号：把 `problems` 原样告诉用户，这个编号**不收尾**（其余编号照常）。脚本拒绝的情况（有未提交的改动、本地有 PR 里没有的提交、PR 没合并、取不到 PR 的最新提交）不放宽，也不绕过：不用 `git worktree remove --force`，不手动删目录，不自己 `git branch -D`。
+- `ok` 为 `false` 的编号：把 `problems` 原样告诉用户，这个编号**不收尾**（其余编号照常）。脚本拒绝的情况（有未提交的改动、本地有 PR 里没有的提交、PR 没合并、取不到 PR 的最新提交、锁不是 `start` 加的、路径经过链接）不放宽，也不绕过：不用 `git worktree remove --force`，不自己解锁，不手动删目录，不自己 `git branch -D`。
 - Issue 还开着（`issueState` 或 `issues` 里的 `state` 不是 `CLOSED`）：告诉用户，不要自己关闭。`linked` 为 `false` 的是清单里有、PR 却没有关联的：可能是中途拆出去的，也可能是漏写了 `Closes`，写进汇报，不阻止收尾。
 
 ## 2. 列出受阻的东西，最多问一次
@@ -92,8 +92,9 @@ node scripts/workspace.mjs done <编号>... --since <第 1 节记下的提交号
 ```
 
 - 脚本对每个编号重新做一遍试运行的检查，通过才删除；一个编号失败不影响后面的编号，最后以退出码 1 结束。
-- `git worktree remove` 失败时脚本短暂重试；Git 已经注销了工作树、目录或分支还在时（上一次删到一半），脚本接着删完残留目录、删除分支、同步主目录，输出里写“接着上一次没做完的收尾”。
-- 被别的进程占用、删不掉的 `.venv`、`node_modules` 里的文件（uv 的硬链接 `.pyd` 常见），脚本移到主目录同级的回收目录 `.agl-trash\`，下次 `start`、`done` 时清空；其他位置的文件删不掉时只报告。
+- 检查通过后的顺序（#156）：解锁 → 用 Node 删 `.venv` 和 `node_modules` → `git worktree remove`（失败时短暂重试）→ 删分支 → 同步主目录 → 核对残留。上一次停在中间时，脚本接着做完，输出里写“接着上一次没做完的收尾”；第一次运行就出现这句话是缺陷，记进收集箱。
+- 正常时最后一行是“收尾核对，没有残留：……”。输出“还有残留”时（退出码 1），按每一项后面写的办法处理，把原文转告用户。
+- 正被这个工作树自己的程序加载、删不掉的 `.venv`、`node_modules` 里的文件，脚本移到主目录同级的回收目录 `.agl-trash\`，下次 `start`、`done` 时清空；其他位置的文件删不掉时只报告。
 - 没有登记的工作树、也没有分支，目录里一个文件都没有时（上一次只剩空文件夹，试运行的 `emptyShell` 为 `true`，`pr` 为 `null`），脚本删掉空文件夹；里面有文件时照旧拒绝（#119）。
 - 目录删不掉时（输出“目录没有删掉”并附原因），把原因转告用户，请用户关闭对应的终端或程序后重新运行 `/done <编号>`；不要自己删。
 - 删除后，主目录位于 `main` 且没有改动时快进到最新的 `origin/main`；否则只提示。
@@ -113,7 +114,7 @@ gh issue view 117 --json state,comments --jq '.state, ([.comments[].body | split
 
 所有编号合在一份汇报里：
 
-- 每个编号：删除了哪个工作树和分支、PR 编号，共用时列出全部 Issue 和各自的状态；`接着上一次没做完的收尾`、移到回收目录的文件、落后于 PR 最新提交（转告：验收时工作树可能没有按 `docs/WORKFLOW.md` 第 4 节第 1 步同步）这些提示原样转告；没有收尾的编号和原因；
+- 每个编号：删除了哪个工作树和分支、收尾核对的结果（没有残留，或残留了什么）、PR 编号，共用时列出全部 Issue 和各自的状态；`接着上一次没做完的收尾`、移到回收目录的文件、落后于 PR 最新提交（转告：验收时工作树可能没有按 `docs/WORKFLOW.md` 第 4 节第 1 步同步）这些提示原样转告；没有收尾的编号和原因；
 - 完成了哪些合并后的检查（PR 评论的链接）；
 - 数据库备份的结果（第 3 节第 3 步的表）；
 - **交给用户的清单**：所有 `[用户]` 条目，以及没有链接的 `[另开 Issue]` 条目；
