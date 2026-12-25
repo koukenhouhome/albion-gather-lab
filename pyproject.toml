@@ -121,6 +121,7 @@ type = "forbidden"
 source_modules = ["agl_workbench"]
 forbidden_modules = [
   "agl_agent.baseline_eval",
+  "agl_agent.combat_eval",
   "agl_agent.state_eval",
   "agl_agent.node_done.__main__",
   "agl_agent.node_done.score",

@@ -39,12 +39,14 @@ from pydantic import JsonValue
 
 from agl_agent.policy import FightMode
 from agl_agent.state import CALIBRATED_SIZE, GAME_TREE, ClientRect, Element, Feature, Layer, Scene
-from agl_contracts import ElementResult, Gauge, HitEvent, LayerResult, Situation
+from agl_agent.zone import ZONE_LINE_RECT
+from agl_contracts import ElementResult, FrameMeta, Gauge, HitEvent, LayerResult, Situation
 from agl_io.capture import Frame, Pixels
 from agl_workbench.combat import LOOK_PERIOD_S, CombatView
 from agl_workbench.fight_shadow import ShadowView
 from agl_workbench.screenshot import JPEG_QUALITY
 from agl_workbench.service import Peek, Workbench
+from agl_workbench.status import ZoneStatus
 
 TIMELINE_S: Final = 600
 """How far back the timeline of state changes reaches."""
@@ -76,6 +78,15 @@ SHADOW_MODES: Final = {
     FightMode.IDENTIFY: "战斗中，正在认目标",
     FightMode.ATTACK: "战斗中，会还手",
     FightMode.STOPPED: "战斗中，已经停手",
+}
+UNKNOWN_ZONE: Final = {
+    "no_picture": "没有新的画面",
+    "not_shown": "画面上没有小地图下方那一行（加载、黑屏，或者被面板挡住）",
+    "confirming": "正在确认",
+    "learning": "没见过的地图，换到不同的背景前多读几次后登记",
+    "not_read": "没见过的地图，名字读不准",
+    "too_alike": "读到的名字和见过的地图只差一两个字母，多半是读错了",
+    "no_ocr": "没见过的地图，文字识别用不了",
 }
 PAUSED: Final = "（没有页面打开，停止记录）"
 """The timeline's entry for the moment the watcher stopped."""
@@ -184,6 +195,17 @@ class HitLine:
 
 
 @dataclass(frozen=True, slots=True)
+class ZoneView:
+    """The line under the minimap: where it is read, and what it says (Issue #142). Its own thread
+    reads it twice a second, so it can be of a frame shortly before or after the thumbnail's."""
+
+    text: str
+    seen: bool
+    """The line is in the picture, whether its name is known or not."""
+    rect: ClientRect = ZONE_LINE_RECT
+
+
+@dataclass(frozen=True, slots=True)
 class LiveView:
     """Everything the live fragment shows."""
 
@@ -203,6 +225,8 @@ class LiveView:
     """Large regions first, so that small ones inside them stay in reach of the mouse."""
     frame_size: tuple[int, int] = CALIBRATED_SIZE
     """The coordinate system of `boxes` (`client_px`)."""
+    zone: ZoneView | None = None
+    """None when the picture has another size than the line's rectangle was measured on."""
     combat: tuple[CombatLine, ...] = ()
     hits: tuple[HitLine, ...] = ()
     """Newest first."""
@@ -298,6 +322,7 @@ class LiveMonitor:
             run_id=self._workbench.run_id,
             changes=changes,
             boxes=self._boxes(peek),
+            zone=None if frame is None else zone_view(self._workbench.zones.status(), frame.meta),
             combat=(
                 *combat_lines(
                     combat,
@@ -500,6 +525,27 @@ class LiveMonitor:
                     value = values[f.name]
                     boxes[f.name] = RegionBox(f.name, f.holds(value), value, f.rects)
         return tuple(sorted(boxes.values(), key=_area, reverse=True))
+
+
+def zone_view(zone: ZoneStatus, meta: FrameMeta) -> ZoneView | None:
+    if (meta.width, meta.height) != CALIBRATED_SIZE:
+        return None
+    seen = zone.problem is None and zone.unknown_because not in ("no_picture", "not_shown")
+    return ZoneView(zone_text(zone), seen)
+
+
+def zone_text(zone: ZoneStatus) -> str:
+    """The zone in words, or why nobody knows it (Issue #92)."""
+    if zone.problem is not None:
+        return f"未知：读取出错（{zone.problem}）"
+    if zone.name is None:
+        why = UNKNOWN_ZONE.get(zone.unknown_because or "", zone.unknown_because)
+        read = f"，这次读到 {zone.text}" if zone.text else ""
+        ocr = f"：{zone.ocr_problem}" if zone.unknown_because == "no_ocr" else ""
+        return f"未知：{why}{ocr}{read}"
+    tier = "等级未知" if zone.tier is None else f"等级 {zone.tier}"
+    allowed = "可以自卫" if zone.allowed else "不能自卫"
+    return f"{zone.name}（{tier}），置信度 {zone.confidence:.2f}，{allowed}"
 
 
 def combat_lines(

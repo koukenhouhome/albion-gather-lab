@@ -72,6 +72,13 @@
 - `state_obs_holdout_v1` 的标注早于 `combat` 层，只写到 `in_game/engaged`：算进 `engaged`，不算进 `selected` 和 `fighting`（#134）；这两种状态的独立测试集由 #142 录制。
 - 测试集不能用来调检测要素。结果见 `docs/trials/2026-12-20-state-holdout-v2.md` 和 `docs/trials/2026-12-22-state-holdout-v3.md`。
 
+## 战斗读数的评测（#142）
+
+`agl_agent.combat_eval` 用标注过的录像检验 `agl_agent.state.combat`：状态、每次挨打、血量和能量数字。命令 `uv run python -m agl_agent.combat_eval`，子命令按使用顺序是 `build`（切片段）、`sheets`（画标注用的拼图）、`pick`（选出要读数字的帧）、`check`（检查标注、列出还缺什么）、`rehearse`（在普通录像上试跑）、`run`（评测独立测试集，只一次）。前四个不运行被检验的代码。
+
+- 标注格式、计分规则、“只评测一次”怎么保证，见 `docs/datasets/combat_holdout.md`。独立测试集 `combat_holdout_v1`（白天）2026-12-26 评测一次：状态 238/238，挨打 126/126，数字 739/740；夜晚还没有证据（#172）。
+- 代码：`labels`（格式、选帧、够不够）、`sheets`（切片段和拼图）、`replay`（把片段喂给 `CombatWatcher`）、`score`（对比和报告）、`ledger`（评测记录）。测试 `test_combat_eval.py` 用画出来的画面，CI 能跑。
+
 ## V2 锡矿检测模型
 
 - **基线评估**（#33）：`agl_agent.baseline_eval`。`uv run --group detect python -m agl_agent.baseline_eval` 在 0.01 的容差内重现旧验证集指标，固定阈值审计完全一致；加 `--dataset tin_ore_holdout_v2` 在锡矿独立测试集上评估（#64，只接受用途为 `holdout_test` 的数据集，标注规则和逐帧来源见 `docs/datasets/tin_ore_holdout_v2.md`）。两份结果都在模型卡 `docs/models/tin_ore_v2.md`。

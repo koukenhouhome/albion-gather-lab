@@ -12,6 +12,8 @@ from markupsafe import escape
 
 from agl_agent.state import GAME_TREE, Layer, Scene
 from agl_agent.state.screen import NAME_PLATE, TARGET_PLATE
+from agl_agent.zone import CONFIRM_LOOKS, ZONE_LINE_RECT
+from agl_agent.zone.testing import draw_zone
 from agl_io.capture import Pixels
 from agl_io.testing import GEOMETRY
 from agl_workbench.live import (
@@ -351,6 +353,33 @@ def test_the_boxes_are_the_trees_own_regions(rig: WorkbenchRig, client: TestClie
     assert '<g class="region seen" data-features="hud_name_plate">' in html
     assert '<g class="region unseen" data-features="target_name_plate">' in html
     assert 'id="show-regions"' in client.get("/live").text
+
+
+def test_the_line_with_the_zone_is_drawn_and_read_out(
+    rig: WorkbenchRig, client: TestClient
+) -> None:
+    rig.see_game()
+    for _ in range(CONFIRM_LOOKS):
+        rig.clock.advance(0.5)
+        rig.push(pixels=draw_zone("Fractured Ground", 0))
+        rig.workbench.zones.look_once()
+    zone = LiveMonitor(rig.workbench).view().zone
+    assert zone is not None
+    assert (zone.rect, zone.seen) == (ZONE_LINE_RECT, True)
+    assert zone.text.startswith("Fractured Ground（等级 3）")
+    html = client.get("/live/state").text
+    assert '<g class="region seen" data-features="zone_line">' in html
+    assert "当前地图：Fractured Ground（等级 3）" in html
+
+
+def test_a_picture_without_the_line_leaves_its_box_grey(rig: WorkbenchRig) -> None:
+    rig.see_game()
+    rig.push(pixels=with_hud())
+    rig.workbench.zones.look_once()
+    zone = LiveMonitor(rig.workbench).view().zone
+    assert zone is not None
+    assert not zone.seen
+    assert zone.text.startswith("未知：")
 
 
 def test_a_layer_not_reached_has_no_boxes(rig: WorkbenchRig) -> None:
