@@ -8,6 +8,52 @@
 
 代码在 `packages/contracts/src/agl_contracts/assets/`（Issue #8 的决定：清单是 agent 和工作台共用的契约，校验只用标准库）。
 
+## 数据放在哪里
+
+找素材先看这张表。`AGL_DATA_ROOT` 在 kou-01 上是 `F:\agl-data`（固态硬盘）。
+
+| 内容                                                       | 实际位置                                                       | 说明                                                                                             |
+| ---------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| 模型 `models/`、数据集 `datasets/`                         | `AGL_DATA_ROOT`                                                | 登记在 `manifest.toml`                                                                           |
+| 录像 `recordings/i46`、`i60`、`i88`                        | 外接硬盘 `E:\agl-archive\recordings\`（2026-12-26 迁移，#187） | `AGL_DATA_ROOT\recordings\` 里同名的是目录联接（junction，指向另一个文件夹的入口），路径写法不变 |
+| 其他录像 `recordings/<来源>/`                              | `AGL_DATA_ROOT`                                                | 新录像也写在这里；来源一般是 `i` 加 Issue 编号                                                   |
+| 试验记录和脚本 `trials/`、画面存盘 `frames/`、数据库 `db/` | `AGL_DATA_ROOT`                                                | 数据库备份在 `AGL_BACKUP_ROOT`（`docs/modules/database.md`）                                     |
+
+**E 盘没有接上时**：这三组录像在录像页里不显示，用到它们的真实画面测试（`npm run test:real`）会跳过，其余功能不受影响。接上 E 盘就恢复，不用改设置。`test:real` 里突然多出很多跳过时，先看 E 盘接上没有。盘符变了（不再是 `E:`）时目录联接会失效，把盘符改回 `E:`，或者按下面的办法重建联接。
+
+### 迁移记录
+
+| 日期       | 内容                      | 从                           | 到                              | 文件数 |      大小 | 校验清单     |
+| ---------- | ------------------------- | ---------------------------- | ------------------------------- | -----: | --------: | ------------ |
+| 2026-12-26 | `i46`（12 月 20 日录）    | `F:\agl-data\recordings\i46` | `E:\agl-archive\recordings\i46` |  4,657 | 10.59 GiB | `i46.sha256` |
+| 2026-12-26 | `i60`（12 月 20–22 日录） | `F:\agl-data\recordings\i60` | `E:\agl-archive\recordings\i60` | 13,429 | 33.27 GiB | `i60.sha256` |
+| 2026-12-26 | `i88`（12 月 23 日录）    | `F:\agl-data\recordings\i88` | `E:\agl-archive\recordings\i88` |  2,742 |  7.77 GiB | `i88.sha256` |
+
+- 做法：复制 → 两边逐个文件算 SHA-256，全部一致 → 删除 F 盘原件 → 在原位置建目录联接。
+- 校验清单（每行 `<SHA-256>  <相对路径>`）在 `E:\agl-archive\checksums\`，`AGL_DATA_ROOT\archive-checksums\` 里有一份副本。
+- 没有搬 `i106` 和 `i142`：里面分别有 11.5 GiB 和 13.3 GiB 的文件和 `datasets/` 里的画面是硬链接（同一份数据的两个名字），搬走也腾不出这部分空间。**以后再迁移，先查硬链接**：
+
+  ```powershell
+  (Get-ChildItem F:\agl-data\recordings\<来源> -Recurse -File | Where-Object LinkType -eq 'HardLink' | Measure-Object Length -Sum).Sum / 1GB
+  ```
+
+- 搬到 E 盘以后仍然只有一份，没有备份（ADR 0006“后果”）。
+
+**再迁移一组**：按上面的顺序做，在表里加一行，把校验清单放进两个位置。删除联接只删入口、不删数据：用 `(Get-Item <联接>).Delete()`，不要对联接用 `Remove-Item -Recurse`。
+
+**搬回来**（以 `i46` 为例，先确认 F 盘空间够）：
+
+```powershell
+(Get-Item F:\agl-data\recordings\i46).Delete()
+robocopy E:\agl-archive\recordings\i46 F:\agl-data\recordings\i46 /E /COPY:DAT /DCOPY:DAT
+```
+
+然后按校验清单核对，再决定删不删 E 盘的那一份。**重建联接**：
+
+```powershell
+New-Item -ItemType Junction -Path F:\agl-data\recordings\i46 -Target E:\agl-archive\recordings\i46
+```
+
 ## 校验
 
 ```powershell
