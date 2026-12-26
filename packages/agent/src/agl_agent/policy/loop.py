@@ -161,11 +161,11 @@ def passable(chart: Chart, walked: Iterable[WorldPoint], bumps: Iterable[WorldPo
     with np.errstate(invalid="ignore"):
         low = obstacle & (chart.heights >= LOWEST_WALKED) & (chart.heights < HIGHEST_WALKED)
     cells[low] = Ground.GROUND
-    _, areas, stats, _ = cv2.connectedComponentsWithStats(
-        (cells == Ground.OBSTACLE).astype(np.uint8), connectivity=8
-    )
-    sizes = np.asarray(stats)[:, cv2.CC_STAT_AREA]
-    specks = (cells == Ground.OBSTACLE) & (sizes[np.asarray(areas)] < MIN_OBSTACLE_CELLS)
+    solid = np.asarray(cells == Ground.OBSTACLE, dtype=np.bool_)
+    _, areas = cv2.connectedComponents(solid.astype(np.uint8), connectivity=8)
+    labels = np.asarray(areas, dtype=np.intp)
+    sizes = np.bincount(labels.ravel())
+    specks = solid & (sizes[labels] < MIN_OBSTACLE_CELLS)
     cells[specks] = Ground.UNKNOWN
     disc = np.arange(-BUMP_PX, BUMP_PX + 1, 7.5)
     disc = np.stack(np.meshgrid(disc, disc), axis=-1).reshape(-1, 2)
