@@ -70,7 +70,7 @@ def test_the_page_has_its_three_parts(rig: WorkbenchRig, client: TestClient) -> 
         "B 资源检测",
         "C 读数和文字",
         "安全限制",
-        "采矿：23 条",
+        "采矿：24 条",
         "反击：14 条",
         "采矿途中自卫：10 条",
     ):

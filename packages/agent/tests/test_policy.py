@@ -34,7 +34,7 @@ from agl_agent.policy import (
     WorldPoint,
     likeness,
 )
-from agl_agent.policy.loop import View
+from agl_agent.policy.loop import View, passable
 from agl_agent.policy.machine import clickable
 from agl_agent.state import (
     CHANNELING,
@@ -51,6 +51,7 @@ from agl_agent.state import (
     VISIBLE,
     WINDOW_LAYER,
 )
+from agl_agent.terrain import CELL_PX, Chart, Ground
 from agl_contracts import (
     ClientBox,
     ClientPoint,
@@ -139,6 +140,7 @@ class Driver:
         dt: float = 0.25,
         ground: Mapping[tuple[int, int], float] | None = None,
         mounted: bool = False,
+        route: tuple[ClientPoint, ...] = (),
     ) -> Step:
         self.t += dt
         self.frame_id += 1
@@ -153,7 +155,7 @@ class Driver:
             elements=(),
         )
         nodes = observations(self.frame_id, ns, boxes)
-        sight = Sight(snapshot, nodes, new_frame=True, shift=shift, mounted=mounted)
+        sight = Sight(snapshot, nodes, new_frame=True, shift=shift, mounted=mounted, route=route)
         self.query = self.machine.ground_query(sight)
         if ground is not None and self.query is not None:
             answers = {ClientPoint(x=x, y=y): value for (x, y), value in ground.items()}
@@ -629,6 +631,46 @@ def test_both_detours_failing_gives_the_node_up_and_blacklists_it() -> None:
     note(d.see([live(1300, 470)]), DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)
 
 
+def test_a_node_far_from_the_remembered_place_is_clicked_where_it_is_seen() -> None:
+    # `recordings/i172/s29-05`: remembered about 110 px off, the node in plain view (#179).
+    d = Driver()
+    click(d.see([live(1300, 470)]))
+    click(d.run(1.5, [live(1300, 470)])[0])  # detour
+    seen = [live(1390, 535)]
+    assert click(d.run(1.5, seen)[0]).at == ClientPoint(x=1390, y=535)
+
+
+def test_two_nodes_that_far_are_not_guessed_between() -> None:
+    d = Driver()
+    click(d.see([live(1300, 470)]))
+    click(d.run(1.5, [live(1300, 470)])[0])
+    seen = [live(1390, 535), live(1200, 370)]
+    assert click(d.run(1.5, seen)[0]).at == ClientPoint(x=1300, y=470)
+
+
+def test_stuck_puts_the_target_right_before_going_round() -> None:
+    d = Driver()
+    click(d.see([live(1300, 470)]))
+    seen = [live(1390, 535)]
+    assert d.run(1.5, seen) == []  # only corrects the place
+    assert click(d.see(seen)).reason.startswith(Rule.DETOUR_LEFT)
+
+
+def test_the_way_of_the_obstacle_map_comes_before_the_sides() -> None:
+    d = Driver()
+    target, way = [live(1300, 470)], (ClientPoint(x=1000, y=700), ClientPoint(x=1300, y=600))
+    click(d.see(target))
+    d.machine.click_sent()
+    for _ in range(2):
+        d.run(1.25, target)
+        detour = click(d.see(target, route=way))
+        assert (detour.reason.split(":")[0], detour.at) == (Rule.DETOUR_ROUTE, way[0])
+        assert click(d.run(0.75, target)[0]).at == way[1]
+        assert click(d.run(1.5, target)[0]).reason.startswith(Rule.CLICK_AFTER_DETOUR)
+    d.run(1.25, target)
+    assert click(d.see(target, route=way)).reason.startswith(Rule.DETOUR_LEFT)
+
+
 def test_a_refused_detour_counts_as_tried_and_both_refused_give_up() -> None:
     # In `recordings/i142/s27-11` the point lay on a moving mount: the same side five times (#171).
     d = Driver()
@@ -1046,3 +1088,22 @@ def test_the_same_frame_after_the_picture_was_gone_gives_no_nodes() -> None:
     assert len(detector.seen) == 1
     assert view.nodes(io, io.look()) is not None
     assert len(detector.seen) == 2
+
+
+def test_the_map_learns_from_where_the_character_walked_and_was_stopped() -> None:
+    cells = np.full((40, 40), Ground.GROUND, dtype=np.uint8)
+    heights = np.zeros((40, 40), dtype=np.float32)
+    cells[2:6, 2:6], heights[2:6, 2:6] = Ground.OBSTACLE, -0.04  # a shallow pit
+    cells[2:6, 20:24], heights[2:6, 20:24] = Ground.OBSTACLE, 0.2  # a boulder
+    cells[30, 30], heights[30, 30] = Ground.OBSTACLE, 0.2  # a speck
+    cells[20:24, 2:6], heights[20:24, 2:6] = Ground.OBSTACLE, 0.2
+    chart = Chart(cells, np.zeros_like(cells), heights, (0, 0), WorldPoint(0, 0))
+    walked = WorldPoint(3.5 * CELL_PX, 21.5 * CELL_PX)
+    bump = WorldPoint(20.5 * CELL_PX, 20.5 * CELL_PX)
+    out = passable(chart, [walked], [bump]).cells
+    assert (out[2:6, 2:6] == Ground.GROUND).all()
+    assert (out[2:6, 20:24] == Ground.OBSTACLE).all()
+    assert out[30, 30] == Ground.UNKNOWN
+    assert out[21, 3] == Ground.GROUND
+    assert out[20, 20] == Ground.OBSTACLE
+    assert cells[20, 20] == Ground.GROUND  # the map itself stays as it was
