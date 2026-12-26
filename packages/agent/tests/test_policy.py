@@ -696,6 +696,29 @@ def test_a_place_of_the_way_that_is_not_reached_asks_for_another_way() -> None:
     assert "try 2 of 4" in detour.reason
 
 
+def test_gathering_that_starts_on_the_way_is_not_interrupted() -> None:
+    # In `recordings/i183/s32-01` the last place of the way lay on the node itself (#183).
+    d = Driver()
+    target, way = [live(1300, 470)], (ClientPoint(x=960, y=620), ClientPoint(x=1300, y=620))
+    click(d.see(target))
+    d.run(1.25, target)
+    click(d.see(target, route=way))
+    note(d.see(target, game=GATHERING), DecisionKind.WAIT, Rule.WAIT_GATHERING)
+    assert d.run(2.0, target, game=GATHERING) == []
+
+
+def test_a_refused_click_does_not_mean_something_stands_there() -> None:
+    d = Driver()
+    target, way = [live(1300, 470)], (ClientPoint(x=960, y=620), ClientPoint(x=1300, y=620))
+    click(d.see(target))
+    d.run(1.25, target)
+    click(d.see(target, route=way))
+    d.machine.click_failed()
+    steps = d.run(1.0, target)
+    assert d.route_query is None
+    assert click(steps[0]).at == way[0]  # once more
+
+
 def test_what_the_map_is_asked() -> None:
     d = Driver()
     target, way = [live(1300, 470)], (ClientPoint(x=960, y=620), ClientPoint(x=1300, y=620))

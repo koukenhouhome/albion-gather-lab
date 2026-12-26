@@ -467,6 +467,18 @@ def test_a_free_way_is_one_click() -> None:
     assert route.length_px == pytest.approx(math.hypot(292, 92), abs=CELL_PX)
 
 
+def test_no_click_of_the_way_lands_on_the_character() -> None:
+    # Up to the goal past a wall: the nearest place of the way shows on its own name plate.
+    chart = chart_of((-30, -300, 300, -90), (-300, -300, -90, 300))
+    route = plan_route(chart, WorldPoint(7, -400))
+    assert isinstance(route, Route)
+    here = chart.character
+    for place in route.clicks:
+        x, y = to_client(np.array([place.x - here.x, place.y - here.y]))
+        assert not (880 <= x <= 1040 and 315 <= y <= 560)
+        here = place
+
+
 def test_the_way_keeps_off_things_the_caller_knows_of() -> None:
     thing, goal = WorldPoint(150, 10), WorldPoint(300, 10)
     route = plan_route(chart_of(), goal, [thing])

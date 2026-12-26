@@ -361,6 +361,8 @@ class _Leg:
     last_move_ns: int
     start: WorldPoint
     moved: bool = False
+    refused: bool = False
+    """The click was not sent, so not walking says nothing about what stands there."""
 
 
 class GatherMachine:
@@ -474,7 +476,7 @@ class GatherMachine:
 
     def _fell_short(self, target: _Target, leg: _Leg, now: int) -> bool:
         """Whether something stopped the character early on its walk to a place of the way."""
-        if not target.on_way or target.waypoint is None:
+        if not target.on_way or target.waypoint is None or leg.refused:
             return False
         if now - leg.last_move_ns < self.params.detour_settle_s * 1e9:
             return False
@@ -571,6 +573,8 @@ class GatherMachine:
             case Mode.APPROACH:
                 return self._approach(sight, now)
             case Mode.DETOUR:
+                if game == GATHERING:  # the way led to the node, and its last place lay on it
+                    return self._join_gathering(sight, now)
                 return self._detour(sight, now)
             case Mode.GATHER:
                 return self._gather(sight, now, game)
@@ -715,6 +719,7 @@ class GatherMachine:
             self._click_refused = False
             if target.waypoint is not None and target.way_again:
                 target.way_again = False
+                leg.refused = True
                 target.way.insert(0, target.waypoint)  # once more, with a newer picture
                 return self._along_the_way(target, leg, now) or Step()
             target.way.clear()

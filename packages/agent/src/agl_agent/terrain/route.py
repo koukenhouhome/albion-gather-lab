@@ -31,7 +31,7 @@ from agl_agent.click_area import clickable
 from agl_agent.motion import WorldPoint
 from agl_agent.terrain.camera import to_client
 from agl_agent.terrain.chart import CELL_PX, Chart, Ground
-from agl_agent.terrain.relief import Mask
+from agl_agent.terrain.relief import CHARACTER_AREA, Mask
 
 BODY_PX: Final = 30.0
 """Half the character's width: how far its middle stays from an obstacle."""
@@ -234,11 +234,16 @@ def _open(free: Mask, unknown: Mask, way: list[Cell], start: int, end: int) -> b
 
 
 def _can_click(here: WorldPoint, place: WorldPoint) -> bool:
-    """Whether `place` shows on clickable ground when the character stands `here`."""
+    """Whether `place` shows on clickable ground when the character stands `here`: clear of the HUD
+    and of the character with its name plate, where a click does not walk."""
     if here.distance(place) < MIN_LEG_PX:
         return False
     x, y = to_client(np.array([place.x - here.x, place.y - here.y]))
-    return bool(np.isfinite(x) and np.isfinite(y)) and clickable(float(x), float(y))
+    if not (np.isfinite(x) and np.isfinite(y)):
+        return False
+    x1, y1, x2, y2 = CHARACTER_AREA
+    on_itself = x1 <= x <= x2 and y1 <= y <= y2
+    return clickable(float(x), float(y)) and not on_itself
 
 
 def _line(a: Cell, b: Cell) -> list[Cell]:
