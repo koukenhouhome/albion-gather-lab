@@ -4,10 +4,16 @@ A game changes its pointer with what lies under it, and the pointer is on the sc
 see, but the capture leaves it out (ADR 0010) so that it covers nothing. `read_pointer` asks Windows
 for it instead (`GetCursorInfo`). It reads nothing of the game's memory and sends nothing (ADR 0001,
 decision 1). What the pictures mean is for the caller to say.
+
+The picture is the one of a screen at 100%, whatever the main screen's scale is: Windows hands a
+process that is DPI aware, as the workbench is (ADR 0004), larger pointers on a larger scale. So
+the calling thread is made unaware for the reading and put back after it.
 """
 
 import ctypes
 import sys
+from collections.abc import Generator
+from contextlib import contextmanager
 from ctypes import wintypes
 from typing import Any, Final
 
@@ -22,6 +28,7 @@ POINTER_PX: Final = 64
 _CURSOR_SHOWING: Final = 1
 _DI_NORMAL: Final = 3
 _DIB_RGB_COLORS: Final = 0
+_DPI_AWARENESS_CONTEXT_UNAWARE: Final = -1
 
 type PointerPicture = NDArray[np.uint8]
 """`POINTER_PX` by `POINTER_PX` by 3, BGR."""
@@ -58,6 +65,7 @@ _gdi32: Any = ctypes.WinDLL("gdi32", use_last_error=True)
 
 def _declare() -> None:
     signatures: list[tuple[Any, str, Any, list[Any]]] = [
+        (_user32, "SetThreadDpiAwarenessContext", ctypes.c_void_p, [ctypes.c_void_p]),
         (_user32, "GetCursorInfo", wintypes.BOOL, [ctypes.POINTER(_CURSORINFO)]),
         (
             _user32,
@@ -103,14 +111,26 @@ def _declare() -> None:
 _declare()
 
 
+@contextmanager
+def _unscaled() -> Generator[None]:
+    """Let Windows treat this thread as one that knows nothing of scaled screens."""
+    before = _user32.SetThreadDpiAwarenessContext(_DPI_AWARENESS_CONTEXT_UNAWARE)
+    try:
+        yield
+    finally:
+        if before:
+            _user32.SetThreadDpiAwarenessContext(before)
+
+
 def read_pointer() -> PointerPicture | None:
     """The pointer's picture; None when there is none on the screen or it cannot be read."""
     info = _CURSORINFO(cbSize=ctypes.sizeof(_CURSORINFO))
-    if not _user32.GetCursorInfo(ctypes.byref(info)):
-        return None
-    if not info.flags & _CURSOR_SHOWING or not info.hCursor:
-        return None
-    return draw_pointer(info.hCursor)
+    with _unscaled():
+        if not _user32.GetCursorInfo(ctypes.byref(info)):
+            return None
+        if not info.flags & _CURSOR_SHOWING or not info.hCursor:
+            return None
+        return draw_pointer(info.hCursor)
 
 
 def draw_pointer(handle: int) -> PointerPicture | None:
@@ -133,7 +153,8 @@ def draw_pointer(handle: int) -> PointerPicture | None:
         if not bitmap or not bits.value:
             return None
         before = _gdi32.SelectObject(canvas, bitmap)
-        drawn = _user32.DrawIconEx(canvas, 0, 0, handle, 0, 0, 0, None, _DI_NORMAL)
+        with _unscaled():
+            drawn = _user32.DrawIconEx(canvas, 0, 0, handle, 0, 0, 0, None, _DI_NORMAL)
         _gdi32.GdiFlush()
         raw = ctypes.string_at(bits.value, POINTER_PX * POINTER_PX * 4)
         _gdi32.SelectObject(canvas, before)
