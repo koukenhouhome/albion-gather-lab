@@ -1043,6 +1043,20 @@ def test_a_refused_place_with_no_way_past_it_is_not_clicked_again() -> None:
     assert aside.at != refused
 
 
+def test_the_wait_for_walking_starts_when_the_click_goes_out() -> None:
+    # `recordings/i199/s44-01` at 155.4 s: called stopped 0.3 s after the click (#199).
+    d = Driver()
+    target, way = [live(1300, 470)], (ClientPoint(x=960, y=620), ClientPoint(x=1300, y=620))
+    click(d.see(target))
+    d.run(1.25, target)
+    click(d.see(target, route=way))
+    d.machine.click_sent(T0 + round((d.t + 0.6) * 1e9))
+    assert d.run(1.0, target) == []
+    assert d.route_query is None
+    d.run(0.5, target)
+    assert d.route_query == RouteQuery(ClientPoint(x=1300, y=470), way[0])
+
+
 def test_beside_the_target_nothing_stopped_the_character() -> None:
     d = Driver()
     click(d.see([live(1010, 470)]))

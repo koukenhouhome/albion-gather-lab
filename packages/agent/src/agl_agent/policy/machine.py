@@ -479,9 +479,14 @@ class GatherMachine:
         if self._mode is not Mode.FINISHED:
             self._reset(Mode.SEEK)
 
-    def click_sent(self) -> None:
-        """The last click went out."""
+    def click_sent(self, at_ns: int | None = None) -> None:
+        """The last click went out, at `at_ns` on the monotonic clock. Working out a way takes about
+        half a second, in which the character cannot have walked yet: the wait for it to walk starts
+        only now (Issue #199)."""
         self._refused = 0
+        if at_ns is not None and self._leg is not None:
+            self._leg.clicked_ns = max(self._leg.clicked_ns, at_ns)
+            self._leg.last_move_ns = max(self._leg.last_move_ns, at_ns)
         if self._target is not None and self._mode is Mode.DETOUR:
             self._target.way_again = True
 

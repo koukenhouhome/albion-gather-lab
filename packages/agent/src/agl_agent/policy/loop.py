@@ -249,7 +249,7 @@ def gather_step(
         match decision:
             case Click(at=at):
                 if io.click(look, at, decision.decision, decision.reason, decision.expect):
-                    machine.click_sent()
+                    machine.click_sent(io.clock.stamp().monotonic_ns)
                 else:
                     machine.click_failed()
             case Note():

@@ -18,7 +18,8 @@ is enough for steps and many times faster (Issue #188).
   character, as `agl_agent.click_area.clickable` has it.
 - Right beside an obstacle no straight line leads off the character with room to spare. Then the
   line only has to keep off the obstacle itself (Issue #197): a click on the character does not
-  walk, or is refused because the picture there keeps changing.
+  walk, or is refused because the picture there keeps changing. If the way hugs the obstacle so
+  closely that no place on it will do, the character first steps out onto free ground (Issue #199).
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import heapq
 import math
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from itertools import pairwise
 from typing import Final
 
 import cv2
@@ -56,6 +58,10 @@ AVOID_PX: Final = 60.0
 """A place to keep off, where something moves (an animal, say), is this wide to each side."""
 MIN_LEG_PX: Final = 60.0
 """A click nearer than this lands on the character itself."""
+
+STEP_OUT_PX: Final = (100.0, 140.0, 180.0)
+STEP_OUT_TURNS: Final = 24
+"""Where to look for free ground beside the character when no place of the way will do."""
 
 _STEPS: Final[tuple[tuple[int, int, float], ...]] = tuple(
     (r, c, math.hypot(r, c)) for r in (-1, 0, 1) for c in (-1, 0, 1) if (r, c) != (0, 0)
@@ -256,6 +262,22 @@ def _straighten(
         to = next((i for i in straight if i in off), None)
         if to is None:
             to = next((i for i in off if all(bare[c] for c in _line(way[at], way[i]))), None)
+        if to is None and at == 0:
+            out = _step_out(chart, free, bare, way)
+            if out is not None:
+                place, to = out
+                rest = chart.centre(*way[to])
+                legs = (
+                    (way[0], place, here.distance(place)),
+                    (way[to], rest, place.distance(rest)),
+                )
+                for cell, click, leg in legs:
+                    line = _line(cell, _cell(chart, place))
+                    length += leg
+                    over_unknown += leg * sum(bool(unknown[c]) for c in line) / len(line)
+                    clicks.append(click)
+                here, at = rest, to
+                continue
         if to is None:
             to = straight[0] if straight else options[0]
         place = chart.centre(*way[to])
@@ -266,6 +288,46 @@ def _straighten(
         clicks.append(place)
         here, at = place, to
     return tuple(clicks), length, over_unknown
+
+
+def _step_out(
+    chart: Chart, free: Mask, bare: Mask, way: list[Cell]
+) -> tuple[WorldPoint, int] | None:
+    """Beside an obstacle: free ground off the character, and the place of the way to go on to from
+    there, for the shortest way in all; None if there is none."""
+    here = chart.character
+    along = [0.0]
+    for a, b in pairwise(way):
+        along.append(along[-1] + math.dist(a, b) * chart.cell_px)
+    best: tuple[float, WorldPoint, int] | None = None
+    for turn in range(STEP_OUT_TURNS):
+        angle = 2 * math.pi * turn / STEP_OUT_TURNS
+        for far in STEP_OUT_PX:
+            place = WorldPoint(here.x + far * math.cos(angle), here.y + far * math.sin(angle))
+            if not _can_click(here, place) or _on_itself(here, place):
+                continue
+            cell = _cell(chart, place)
+            line = _line(way[0], cell)
+            height, width = free.shape
+            if not all(0 <= r < height and 0 <= c < width and bare[r, c] for r, c in line):
+                continue
+            if not free[cell]:
+                continue
+            for to in range(1, len(way)):
+                on = chart.centre(*way[to])
+                total = far + place.distance(on) + along[-1] - along[to]
+                if best is not None and total >= best[0]:
+                    continue
+                if not _can_click(place, on) or _on_itself(place, on):
+                    continue
+                if all(free[c] for c in _line(cell, way[to])):
+                    best = total, place, to
+    return None if best is None else best[1:]
+
+
+def _cell(chart: Chart, place: WorldPoint) -> Cell:
+    rows, columns, _ = chart.index(np.array([[place.x, place.y]]))
+    return int(rows[0]), int(columns[0])
 
 
 def _open(free: Mask, unknown: Mask, way: list[Cell], start: int, end: int) -> bool:
