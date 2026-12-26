@@ -6,6 +6,7 @@ import subprocess
 import sys
 from itertools import pairwise
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -30,16 +31,25 @@ from agl_agent.terrain import (
 )
 from agl_agent.terrain.camera import CHARACTER, nearness, to_client, to_ground
 from agl_agent.terrain.chart import (
+    FINE_PX,
+    FINE_SIZE,
     KEEP_S,
     KEY_FRAMES,
     MAX_MISSES,
     OBSTACLE_CELLS,
-    RIM_PIXELS,
-    SIZE,
-    outline,
 )
 from agl_agent.terrain.evaluate import frames_for, load_labels, patch
-from agl_agent.terrain.relief import CHARACTER_AREA, TERRAIN, TERRAIN_MOUNTED, View, measure, shrink
+from agl_agent.terrain.outline import closed_regions, ore_outline, raised_regions
+from agl_agent.terrain.relief import (
+    CHARACTER_AREA,
+    NO_HUD,
+    TERRAIN,
+    TERRAIN_MOUNTED,
+    TERRAIN_NO_PLATE,
+    View,
+    measure,
+    shrink,
+)
 
 type Pixels = NDArray[np.uint8]
 type Box = tuple[float, float, float, float, float]
@@ -162,7 +172,7 @@ def test_the_hud_and_the_character_are_never_known() -> None:
     relief = measure(view(draw((0, 0))), view(draw((90, 0))), (90, 0))
     assert isinstance(relief, Relief)
     assert not relief.known[470 // 3, 960 // 3]
-    assert not relief.known[~TERRAIN].any()
+    assert not relief.known[~TERRAIN_NO_PLATE].any()
     assert relief.known[1040 // 3, 1400 // 3]  # ground beside the skill bar
 
 
@@ -360,7 +370,7 @@ def test_a_speck_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
     with monkeypatch.context() as patch:  # it is there, only small
         patch.setattr("agl_agent.terrain.chart.OBSTACLE_CELLS", 1)
         specks = mapper.chart().cells == Ground.OBSTACLE
-    assert 0 < specks.sum() < OBSTACLE_CELLS
+    assert 0 < specks.sum() < OBSTACLE_CELLS * 9  # nine fine cells each
     assert (mapper.chart().cells[specks] == Ground.UNKNOWN).all()
 
 
@@ -423,11 +433,12 @@ def test_the_map_and_the_kept_frames_stay_the_same_size() -> None:
     mapper = TerrainMapper()
     walk(mapper, [(30.0 * i, 0.0) for i in range(KEY_FRAMES + 6)])
     chart = mapper.chart()
-    assert chart.cells.shape == (SIZE, SIZE)
+    assert chart.cells.shape == (FINE_SIZE, FINE_SIZE)
     assert len(mapper._keys) == KEY_FRAMES  # pyright: ignore[reportPrivateUsage]
     # The character is in the middle, and what was left behind is still there.
     rows, columns, _ = chart.index(np.array([[chart.character.x, chart.character.y]]))
-    assert (rows[0], columns[0]) == (SIZE // 2, SIZE // 2)
+    assert abs(rows[0] - FINE_SIZE // 2) <= 3
+    assert abs(columns[0] - FINE_SIZE // 2) <= 3
     assert chart.at(WorldPoint(-300, 100))[0] is Ground.GROUND
 
 
@@ -444,7 +455,14 @@ def test_colour_fills_only_what_parallax_left_open(walked: Chart) -> None:
 # Ores and outlines (Issue #184) -------------------------------------------------------------------
 
 
-def test_the_foot_of_an_ore_is_an_obstacle_seen_again_or_not() -> None:
+def no_outline(*_: object) -> None:
+    return None
+
+
+def test_the_foot_of_an_ore_is_an_obstacle_seen_again_or_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("agl_agent.terrain.chart.ore_outline", no_outline)
     mapper = TerrainMapper()
     walk(mapper, STEPS)
     before = mapper.chart()
@@ -475,45 +493,74 @@ def test_the_ores_are_forgotten_with_the_map() -> None:
     assert (mapper.chart().sources == Source.THING).any()
 
 
-def scene(
-    rock: tuple[int, int, int, int], *, mounted: bool = False
-) -> tuple[View, NDArray[np.bool_]]:
+type Mask = NDArray[np.bool_]
+
+
+def scene(rock: tuple[int, int, int, int]) -> tuple[View, Mask]:
     """Sand with one round rock (middle, half width, half height; view pixels), and the rock."""
     colours = SAND[:360, :640].copy()
     there = np.zeros((360, 640), np.uint8)
     cv2.ellipse(there, rock[:2], rock[2:], 0, 0, 360, 1, cv2.FILLED)
     colours[there > 0] = ROCK[:360, :640][there > 0]
-    small = shrink(cv2.resize(colours, (1920, 1080)).astype(np.uint8), mounted=mounted)
-    assert isinstance(small, View)
-    return small, there > 0
+    return View(colours, cv2.cvtColor(colours, cv2.COLOR_BGR2GRAY).astype(np.uint8)), there > 0
+
+
+def judge(picture: View, raised: Mask) -> Mask:
+    """What is raised when the parallax found `raised` and all the rest of it to be ground."""
+    seen = picture.terrain
+    found = raised_regions(picture.colours, raised, ~raised, seen, NO_HUD & ~seen)
+    assert found is not None
+    return found
 
 
 def test_a_rock_is_filled_up_to_its_outline_and_no_further() -> None:
     picture, rock = scene((480, 180, 40, 30))
     middle = scene((480, 180, 31, 21))[1]  # what the parallax finds of it
-    found, _ = outline(picture, middle)
+    found = judge(picture, middle)
     assert (found & rock).sum() > 0.95 * rock.sum()
     assert (found & ~rock).sum() < 0.05 * rock.sum()
-    assert np.array_equal(outline(picture, middle)[0], found)  # the same picture, the same edge
-
-    # Far too small a piece grows by the rim at most: it does not run away with the colours.
-    seed = scene((480, 180, 12, 12))[1]
-    side = 2 * RIM_PIXELS + 1
-    reach = cv2.dilate(seed.astype(np.uint8), np.ones((side, side), np.uint8)) > 0
-    assert not (outline(picture, seed)[0] & ~reach).any()
+    assert np.array_equal(judge(picture, middle), found)  # the same picture, the same edge
 
 
-def test_what_the_character_hides_of_a_rock_is_joined_by_straight_lines() -> None:
+def test_ground_measured_as_raised_goes_with_the_ground_around_it() -> None:
+    picture, rock = scene((480, 180, 40, 30))
+    patch_beside = scene((560, 180, 14, 10))[1] & ~rock
+    found = judge(picture, rock | patch_beside)
+    assert (found & rock).sum() > 0.95 * rock.sum()
+    assert not (found & patch_beside).any()
+
+
+def test_what_the_character_hides_goes_with_what_shows_of_the_region() -> None:
     picture, rock = scene((315, 110, 60, 40))  # shows above the name plate and on both sides
-    found, hidden = outline(picture, rock & TERRAIN)
-    behind = rock & hidden
+    picture.colours[rock] = (150, 110, 110)  # smooth, as the game's rocks are: one region
+    behind = rock & NO_HUD & ~TERRAIN
     assert behind.sum() > 500
+    found = judge(picture, rock & TERRAIN)
     assert (found & behind).sum() > 0.85 * behind.sum()
-    assert (found & hidden & ~rock).sum() < 0.1 * behind.sum()
-    # Two rocks on either side of the character leave the gap open.
-    left, right = scene((240, 150, 40, 30))[1], scene((390, 150, 40, 30))[1]
-    found, hidden = outline(picture, (left | right) & TERRAIN)
-    assert (found & hidden).sum() < 0.1 * hidden.sum()
+    assert (found & ~rock).sum() < 0.05 * rock.sum()
+
+
+def test_closed_regions_cover_the_picture_and_keep_to_the_edges() -> None:
+    picture, rock = scene((480, 180, 40, 30))
+    region = closed_regions(picture.colours)
+    count = region.max() + 1
+    assert set(np.unique(region)) == set(range(count))
+    inside = np.bincount(region[rock], minlength=count) / np.bincount(region.ravel())
+    assert inside.max() > 0.9
+    mixed = (inside > 0.1) & (inside < 0.9)
+    assert np.bincount(region.ravel())[mixed].sum() < 0.2 * rock.sum()
+
+
+def test_too_little_measured_gives_no_regions_and_leaves_the_map() -> None:
+    picture, rock = scene((480, 180, 40, 30))
+    nothing = np.zeros_like(rock)
+    seen = picture.terrain
+    assert raised_regions(picture.colours, nothing, ~rock, seen, nothing) is None
+    assert raised_regions(picture.colours, rock, nothing, seen, nothing) is None
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    before = mapper.chart()
+    assert np.array_equal(mapper.outlined().cells, before.cells)
 
 
 def test_the_outline_leaves_the_ground_the_character_stands_on() -> None:
@@ -526,9 +573,29 @@ def test_the_outline_leaves_the_ground_the_character_stands_on() -> None:
     assert (chart.sources == Source.OUTLINE).any()
     assert chart.at(chart.character) == (Ground.GROUND, Source.WALKED)
     walked = before.sources == Source.WALKED
+    assert walked.any()
     assert (chart.cells[walked] == Ground.GROUND).all()
     # The live page draws `chart`, and shows what the way was planned on.
     assert np.array_equal(mapper.chart().cells, chart.cells)
+
+
+def test_the_map_has_the_outline_finer_than_it_measures() -> None:
+    mapper = TerrainMapper()
+    walk(mapper, STEPS, (ROCK_RIGHT,))
+    coarse, fine = mapper.chart(), mapper.outlined()
+    assert coarse.cell_px == fine.cell_px == FINE_PX
+
+    def in_blocks(chart: Chart) -> bool:
+        cells = chart.cells
+        return bool((np.repeat(np.repeat(cells[::3, ::3], 3, 0), 3, 1) == cells).all())
+
+    assert in_blocks(coarse)
+    assert not in_blocks(fine)
+    # Its edge is within a cell or two of the real one, to the left of the top's middle.
+    left = 90 + (150 - 90) / 0.85
+    y = 900 - 930 / 0.85
+    assert fine.at(WorldPoint(left + 12, y))[0] is Ground.OBSTACLE
+    assert fine.at(WorldPoint(left - 12, y))[0] is Ground.GROUND
 
 
 def test_outlines_are_drawn_again_only_when_something_changed(
@@ -536,11 +603,11 @@ def test_outlines_are_drawn_again_only_when_something_changed(
 ) -> None:
     drawn: list[None] = []
 
-    def counted(view: View, raised: NDArray[np.bool_]) -> tuple[NDArray[np.bool_], ...]:
+    def counted(*args: Any) -> Mask | None:
         drawn.append(None)
-        return outline(view, raised)
+        return raised_regions(*args)
 
-    monkeypatch.setattr("agl_agent.terrain.chart.outline", counted)
+    monkeypatch.setattr("agl_agent.terrain.chart.raised_regions", counted)
     mapper = TerrainMapper()
     mapper.outlined()  # no picture yet
     assert not drawn
@@ -552,6 +619,117 @@ def test_outlines_are_drawn_again_only_when_something_changed(
     mapper.see(draw((120, 0), (ROCK_RIGHT,)), Shift(-30, 0), 3)
     mapper.outlined()
     assert len(drawn) == 2
+
+
+# The outline of an ore (Issue #188) ---------------------------------------------------------------
+
+ORE: tuple[float, float, float, float] = (1200, 300, 1246, 354)
+"""The detector's box: the crystals only."""
+
+
+def with_ore(pixels: Pixels) -> tuple[Pixels, Mask]:
+    """The frame with an ore: crystals in the box and a wider round foot below; and where it is."""
+    there = np.zeros(pixels.shape[:2], np.uint8)
+    cv2.ellipse(there, (1223, 356), (42, 20), 0, 0, 360, 1, cv2.FILLED)
+    cv2.rectangle(there, (1206, 302), (1240, 354), 1, cv2.FILLED)
+    pixels = pixels.copy()
+    pixels[there > 0] = (110, 70, 60)
+    return pixels, there > 0
+
+
+def test_an_ore_is_cut_out_with_its_foot() -> None:
+    pixels, ore = with_ore(draw((0, 0)))
+    found = ore_outline(pixels, ORE)
+    assert found is not None
+    whole = np.zeros_like(ore)
+    height, width = found.mask.shape
+    whole[found.y : found.y + height, found.x : found.x + width] = found.mask
+    assert (whole & ore).sum() > 0.9 * ore.sum()
+    assert (whole & ~ore).sum() < 0.1 * ore.sum()
+
+
+def test_what_does_not_stand_out_or_runs_away_has_no_outline() -> None:
+    flat = np.full((1080, 1920, 3), 128, np.uint8)
+    assert ore_outline(flat, ORE) is None
+    everywhere = draw((0, 0))
+    cv2.ellipse(everywhere, (1223, 350), (56, 52), 0, 0, 360, (110, 70, 60), cv2.FILLED)
+    assert ore_outline(everywhere, ORE) is None
+    assert ore_outline(flat, (1900, 300, 1919, 330)) is None  # at the edge of the picture
+
+
+def test_the_map_has_the_ore_by_its_outline_and_remembers_it() -> None:
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    pixels, _ = with_ore(draw(STEPS[-1]))
+    mapper.see(pixels, Shift(0, 0), 2)
+    mapper.things([ORE])
+    chart = mapper.chart()
+    for client in ((1223, 327), (1190, 356), (1256, 356), (1223, 372)):  # crystals and foot
+        assert chart.at(chart.to_world(client)) == (Ground.OBSTACLE, Source.THING), client
+    for client in ((1185, 310), (1262, 310), (1223, 385)):  # inside the fixed margin, or nearly
+        assert chart.at(chart.to_world(client))[1] is not Source.THING, client
+
+    marked = (chart.sources == Source.THING).sum()
+    place = chart.to_world((1223, 356))
+    mapper.see(draw((60, 0)), Shift(30, 0), 3)
+    mapper.things([(1235, 300, 1270, 354)])  # the box moves with the walk and is never quite equal
+    chart = mapper.outlined()
+    assert chart.at(place) == (Ground.OBSTACLE, Source.THING)
+    assert (chart.sources == Source.THING).sum() == marked  # the same one, not a second
+
+
+def test_an_ore_without_an_outline_keeps_the_fixed_margin(monkeypatch: pytest.MonkeyPatch) -> None:
+    tried: list[None] = []
+
+    def fails(*_: object) -> None:
+        tried.append(None)
+
+    monkeypatch.setattr("agl_agent.terrain.chart.ore_outline", fails)
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    mapper.things([ORE])
+    chart = mapper.outlined()
+    for client in ((1180, 327), (1266, 327), (1223, 377)):
+        assert chart.at(chart.to_world(client)) == (Ground.OBSTACLE, Source.THING), client
+    assert len(tried) == 1  # not again from the same place
+    mapper.see(draw((180, 0)), Shift(-90, 0), 3)
+    mapper.things([(1110, 300, 1156, 354)])
+    assert len(tried) == 2
+
+
+def test_ores_get_their_outlines_one_a_frame_and_all_before_a_way_is_planned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tried: list[object] = []
+
+    def fails(_: object, box: object) -> None:
+        tried.append(box)
+
+    monkeypatch.setattr("agl_agent.terrain.chart.ore_outline", fails)
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    hidden = (930, 420, 980, 480)  # behind the character
+    boxes = [hidden, ORE, (400, 300, 446, 354), (400, 600, 446, 654)]
+    mapper.things(boxes)
+    assert tried == [ORE]
+    mapper.outlined()
+    assert tried == boxes[1:]
+
+
+# The character's name plate (Issue #188) ----------------------------------------------------------
+
+
+def test_the_ground_behind_a_name_plate_that_is_off_is_used() -> None:
+    pixels = draw((0, 0))
+    plate = np.s_[325 // 3 : 355 // 3, 890 // 3 : 1030 // 3]
+    without = view(pixels)
+    assert without.terrain[plate].all()
+    assert not without.terrain[470 // 3, 960 // 3]  # the body still hides it
+    pixels[371:377, 918:1010] = (166, 93, 13)  # the energy bar
+    assert not view(pixels).terrain[plate].any()
+    mounted = shrink(draw((0, 0)), mounted=True)
+    assert isinstance(mounted, View)
+    assert not mounted.terrain[plate].any()
 
 
 def test_the_character_hides_less_on_foot_than_on_a_mount() -> None:
@@ -580,7 +758,7 @@ def chart_of(*obstacles: tuple[int, int, int, int], unknown: tuple[int, ...] = (
                 x1, y1, x2, y2 = (v // CELL_PX + 60 for v in box)
                 cells[y1:y2, x1:x2] = state
     heights = np.zeros((121, 121), np.float32)
-    return Chart(cells, np.ones_like(cells), heights, (-60, -60), WorldPoint(7.5, 7.5))
+    return Chart(cells, np.ones_like(cells), heights, (-60, -60), WorldPoint(7.5, 7.5), CELL_PX)
 
 
 def path_of(chart: Chart, route: Route) -> list[WorldPoint]:
@@ -664,6 +842,23 @@ def test_unknown_ground_is_avoided_and_reported_when_it_cannot_be() -> None:
     assert isinstance(through, Route)
     assert not through.sure
     assert through.unknown_px == pytest.approx(120, abs=2 * CELL_PX)
+
+
+def test_a_way_is_found_on_fine_cells_as_on_coarse_ones() -> None:
+    coarse = chart_of((150, -300, 180, 75))
+    cells, sources = (np.repeat(np.repeat(g, 3, 0), 3, 1) for g in (coarse.cells, coarse.sources))
+    fine = Chart(cells, sources, np.zeros(cells.shape, np.float32), (-180, -180), coarse.character)
+    goal = WorldPoint(350, 0)
+    route = plan_route(fine, goal)
+    assert isinstance(route, Route)
+    assert route.clicks[-1].distance(goal) <= 75
+    assert min(p.distance(WorldPoint(165, 60)) for p in path_of(fine, route)) > 30
+    # A gap a little wider than the character, off the coarse cells: only the fine ones have it.
+    wall = np.full_like(cells, Ground.GROUND)
+    wall[:, 210:216] = Ground.OBSTACLE
+    wall[175:190, 210:216] = Ground.GROUND
+    gap = Chart(wall, sources, fine.heights, fine.corner, fine.character)
+    assert isinstance(plan_route(gap, goal), Route)
 
 
 def test_no_way() -> None:

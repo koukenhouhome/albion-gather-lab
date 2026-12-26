@@ -143,6 +143,7 @@ class Driver:
         ground: Mapping[tuple[int, int], float] | None = None,
         mounted: bool = False,
         route: tuple[ClientPoint, ...] = (),
+        with_map: bool = False,
     ) -> Step:
         self.t += dt
         self.frame_id += 1
@@ -157,7 +158,15 @@ class Driver:
             elements=(),
         )
         nodes = observations(self.frame_id, ns, boxes)
-        sight = Sight(snapshot, nodes, new_frame=True, shift=shift, mounted=mounted, route=route)
+        sight = Sight(
+            snapshot,
+            nodes,
+            new_frame=True,
+            shift=shift,
+            mounted=mounted,
+            route=route,
+            with_map=with_map or bool(route),
+        )
         self.query = self.machine.ground_query(sight)
         self.route_query = self.machine.route_query(sight)
         if ground is not None and self.query is not None:
@@ -176,11 +185,14 @@ class Driver:
         client: str | None = IN_GAME,
         shift: Shift | None = STILL,
         ground: Mapping[tuple[int, int], float] | None = None,
+        with_map: bool = False,
     ) -> list[Step]:
         """See the same thing every 0.25 s for `seconds`; return the steps with decisions."""
         steps: list[Step] = []
         for _ in range(round(seconds / 0.25)):
-            step = self.see(boxes, game=game, client=client, shift=shift, ground=ground)
+            step = self.see(
+                boxes, game=game, client=client, shift=shift, ground=ground, with_map=with_map
+            )
             if step.decisions:
                 steps.append(step)
         return steps
@@ -775,6 +787,82 @@ def test_without_the_obstacle_map_it_never_steps_off_the_target() -> None:
     assert click(d.run(4.0, [live(1080, 400)])[0]).reason.startswith(Rule.DETOUR_LEFT)
     again = click(d.run(1.5)[0])  # the target is near and out of sight
     assert again.reason.startswith(Rule.CLICK_AFTER_DETOUR)
+
+
+def beside_the_target() -> Driver:
+    """It clicked the node at (1080, 400) and walked up to it."""
+    d = Driver()
+    click(d.see([live(1080, 400)], with_map=True))
+    d.machine.click_sent()
+    d.see([live(1005, 440)], shift=Shift(-75, 40), with_map=True)
+    return d
+
+
+def test_with_the_map_it_steps_off_a_clicked_target_it_hides_without_a_long_wait() -> None:
+    # `recordings/i184/s34-01` at 398.5 s: it stood on the node for 4 s first (#188).
+    d = beside_the_target()
+    assert d.run(1.25, with_map=True) == []
+    off = click(d.see(with_map=True))
+    assert off.reason.startswith(f"{Rule.STEP_OFF_TARGET}: no walking for 1.5 s and no cast bar")
+    assert d.query is not None
+    assert off.at in d.query.places  # chosen by how much it looks like ground
+    d.machine.click_sent()
+    d.see([live(1005, 380)], shift=Shift(0, -60), with_map=True)
+    again = click(d.run(1.0, [live(1005, 380)], with_map=True)[0])
+    assert again.reason.startswith(Rule.CLICK_AFTER_DETOUR)
+    assert again.at == ClientPoint(x=1005, y=380)
+    # Once only: after that the usual wait for the cast bar, then a detour.
+    d.machine.click_sent()
+    assert d.run(2.5, with_map=True) == []
+
+
+def test_a_target_in_sight_or_a_run_without_the_map_waits_for_the_cast_bar() -> None:
+    d = beside_the_target()
+    assert d.run(3.75, [live(1005, 440)], with_map=True) == []
+    assert beside_the_target().run(3.75) == []
+
+
+def off_the_top(d: Driver, boxes: Sequence[Box] = ()) -> Step:
+    """Stuck, it walks a way that ends with the target at client (1080, 47)."""
+    target = [live(1080, 330)]
+    click(d.see(target))
+    d.machine.click_sent()
+    d.run(1.25, target)
+    click(d.see(target, route=(ClientPoint(x=960, y=620),)))
+    d.machine.click_sent()
+    d.see(boxes, shift=Shift(0, -150), with_map=True)
+    d.see(boxes, shift=Shift(0, -133), with_map=True)
+    return d.run(1.0, boxes, with_map=True)[0]
+
+
+def test_after_a_way_a_target_just_off_the_area_to_click_is_walked_to_first() -> None:
+    # `recordings/i184/s36-01` at 2279.3 s: at y=47 with the limit at 90 it gave up (#188).
+    d = Driver()
+    closer = click(off_the_top(d))
+    assert closer.reason.startswith(f"{Rule.WALK_CLOSER}: the target is at client (1080, 47)")
+    assert closer.at == ClientPoint(x=1041, y=182)
+    d.machine.click_sent()
+    seen = [live(1000, 330)]
+    d.see(seen, shift=Shift(-80, 283), with_map=True)
+    again = click(d.run(1.0, seen, with_map=True)[0])
+    assert again.reason.startswith(Rule.CLICK_AFTER_DETOUR)
+    assert again.at == ClientPoint(x=1000, y=330)
+
+
+def test_it_walks_closer_only_so_often_and_never_onto_another_node() -> None:
+    d = Driver()
+    click(off_the_top(d))
+    d.machine.click_sent()
+    d.see(shift=Shift(200, 0), with_map=True)  # it had to walk round something, and is no nearer
+    assert click(d.run(1.0, with_map=True)[0]).reason.startswith(Rule.WALK_CLOSER)
+    d.machine.click_sent()
+    d.see(shift=Shift(-200, 0), with_map=True)
+    note(d.run(1.0, with_map=True)[0], DecisionKind.GIVE_UP, Rule.TARGET_OFF_SCREEN)
+    note(
+        off_the_top(Driver(), [(STUMP, 1040, 190, 0.8)]),
+        DecisionKind.GIVE_UP,
+        Rule.TARGET_OFF_SCREEN,
+    )
 
 
 def test_a_cast_bar_on_a_side_detour_changes_nothing() -> None:

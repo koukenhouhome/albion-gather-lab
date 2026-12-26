@@ -13,7 +13,8 @@ from dataclasses import dataclass
 
 from agl_agent.motion import Shift
 from agl_agent.state.combat import mounted
-from agl_agent.terrain.chart import Box, Chart, TerrainMapper
+from agl_agent.terrain.chart import Chart, TerrainMapper
+from agl_agent.terrain.outline import Box
 from agl_agent.terrain.relief import FRAME_SIZE, Relief, Unusable
 from agl_io.capture import Frame
 

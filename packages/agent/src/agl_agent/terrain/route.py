@@ -2,7 +2,9 @@
 
 `plan_route` searches the cells with A* (eight directions) from the character to a goal and gives
 the few places to click one after the other. It only plans: nothing here sends input. The rule
-agent asks for a way when it is stuck, if that is turned on (Issue #180).
+agent asks for a way when it is stuck, if that is turned on (Issue #180). Where the character
+fits is worked out on the chart's fine cells; the search then takes one place each `CELL_PX`, which
+is enough for steps and many times faster (Issue #188).
 
 - Obstacles are widened by half the character's width, except right at the character, which
   evidently stands somewhere it can stand.
@@ -99,6 +101,10 @@ def plan_route(chart: Chart, goal: WorldPoint) -> Route | NoRoute:
 
     chart = _without_goal(chart, aim)
     free = _free(chart, start)
+    step = CELL_PX // chart.cell_px
+    chart, free = _every(chart, step), free[step // 2 :: step, step // 2 :: step]
+    start = (start[0] // step, start[1] // step)
+    aim = (aim[0] // step, aim[1] // step)
     near = _within(chart, aim, REACH_PX)
     if not (near & free).any():
         return NoRoute(Blocked.GOAL_BLOCKED)
@@ -123,10 +129,23 @@ def _without_goal(chart: Chart, aim: Cell) -> Chart:
     return replace(chart, cells=np.where(own, Ground.GROUND, chart.cells).astype(np.uint8))
 
 
+def _every(chart: Chart, step: int) -> Chart:
+    """The chart with one cell for each `step` by `step`: what its middle one is."""
+    middle = np.s_[step // 2 :: step, step // 2 :: step]
+    return Chart(
+        chart.cells[middle],
+        chart.sources[middle],
+        chart.heights[middle],
+        (chart.corner[0] // step, chart.corner[1] // step),
+        chart.character,
+        chart.cell_px * step,
+    )
+
+
 def _free(chart: Chart, start: Cell) -> Mask:
     """Where the character's middle can be."""
     obstacle = (chart.cells == Ground.OBSTACLE).astype(np.uint8)
-    reach = round(BODY_PX / CELL_PX)
+    reach = round(BODY_PX / chart.cell_px)
     size = 2 * reach + 1
     wide = cv2.dilate(obstacle, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size)))
     blocked = np.asarray(wide > 0, dtype=np.bool_)
@@ -140,7 +159,7 @@ def _within(chart: Chart, middle: Cell, distance_px: float) -> Mask:
     height, width = chart.cells.shape
     rows = np.arange(height, dtype=np.float64)[:, None] - middle[0]
     columns = np.arange(width, dtype=np.float64)[None, :] - middle[1]
-    return np.asarray(np.hypot(rows, columns) * CELL_PX <= distance_px, dtype=np.bool_)
+    return np.asarray(np.hypot(rows, columns) * chart.cell_px <= distance_px, dtype=np.bool_)
 
 
 def _nearest(mask: Mask, to: Cell) -> Cell:

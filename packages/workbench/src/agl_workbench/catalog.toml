@@ -281,9 +281,16 @@ params = ["gather.stuck_s", "gather.max_routes", "gather.way_reach_px", "gather.
 [rules.gather.step_off_target]
 group = "detour"
 uses = ["A", "B"]
-when = "走完障碍图的路线停下，原来的矿应该就在手边却看不到（多半被角色自己挡住）"
-does = "往最像地面的方向挪一步，避开别的矿，看到矿再点；每条路线最多挪一次"
-params = ["gather.reach_px", "gather.step_aside_px", "gather.detour_settle_s", "gather.rematch_px"]
+when = "打开了视差绕行时，走完路线停下，或者点了矿以后站住不动，矿应该就在手边却看不到（多半被角色自己挡住）"
+does = "往最像地面的方向挪一步，避开别的矿，看到矿再点；一开始和每条路线之后最多各挪一次"
+params = ["gather.reach_px", "gather.hidden_s", "gather.step_aside_px", "gather.detour_settle_s", "gather.rematch_px"]
+
+[rules.gather.walk_closer]
+group = "detour"
+uses = ["A", "B"]
+when = "走过障碍图的路线以后要重新点矿，矿却在不能点的位置（画面边上、小地图等）"
+does = "先朝矿走近，让它进到能点的范围，再点；那里有别的矿时不走，直接放弃"
+params = ["gather.max_closer", "gather.reach_px"]
 
 [rules.gather.click_after_detour]
 group = "detour"
@@ -673,6 +680,8 @@ rematch_far_px = ["近处没有时，这么远以内唯一的矿也算同一个"
 way_short = ["走了不到这个比例就停下，换一条路", ""]
 way_reach_px = ["离路线上的点多近算到了", "像素"]
 way_still_s = ["到了以后站定多久再点下一个", "秒"]
+hidden_s = ["在手边却看不到矿，站住多久就挪开", "秒"]
+max_closer = ["朝点不到的矿走近，最多", "次"]
 max_routes = ["障碍图的路线最多试", "次"]
 max_give_ups = ["连续放弃", "个"]
 blacklist_ttl_s = ["放弃后多久不再点", "秒"]

@@ -434,6 +434,14 @@ main:has(#show-terrain:not(:checked)) :is(.terrain, .terrain-now) {
   background: rgb(235 50 50);
 }
 
+.swatch.outlined {
+  background: rgb(200 60 230);
+}
+
+.swatch.ore {
+  background: rgb(255 220 0);
+}
+
 .swatch.unknown-ground {
   background: rgb(150 150 150);
 }

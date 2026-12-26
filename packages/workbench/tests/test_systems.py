@@ -16,7 +16,7 @@ from agl_agent.state.combat.testing import draw_hud
 from agl_io.input import InputController, SafetyConfig
 from agl_io.testing import CLIENT
 from agl_workbench import __main__, systems, web
-from agl_workbench.catalog import CatalogError
+from agl_workbench.catalog import RULES, CatalogError
 from agl_workbench.knowledge import TABS
 from agl_workbench.service import SNAPSHOTS_KEPT
 from agl_workbench.systems import ItemView, SystemsMonitor, SystemsView, ago_text
@@ -70,9 +70,9 @@ def test_the_page_has_its_three_parts(rig: WorkbenchRig, client: TestClient) -> 
         "B 资源检测",
         "C 读数和文字",
         "安全限制",
-        "采矿：25 条",
-        "反击：14 条",
-        "采矿途中自卫：10 条",
+        f"采矿：{len(RULES['gather'])} 条",
+        f"反击：{len(RULES['fight'])} 条",
+        f"采矿途中自卫：{len(RULES['defence'])} 条",
     ):
         assert text in html
     assert 'src="/static/systems.js"' in html

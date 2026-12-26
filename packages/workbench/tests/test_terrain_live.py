@@ -2,16 +2,29 @@
 
 import re
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from agl_agent.terrain import Reason, TerrainMapper, Unusable
+import agl_workbench
+from agl_agent.motion import Shift, WorldPoint
+from agl_agent.terrain import Chart, Ground, Reason, Source, TerrainMapper, Unusable
 from agl_agent.terrain.camera import to_ground
+from agl_agent.terrain.relief import TERRAIN
 from agl_io.capture import Pixels
-from agl_workbench.terrain_live import IDLE_S, REASONS, STALE_S, TerrainWatch
+from agl_workbench.terrain_live import (
+    COLOURS,
+    IDLE_S,
+    ORE_COLOUR,
+    OUTLINED_COLOUR,
+    REASONS,
+    STALE_S,
+    TerrainWatch,
+    overlay_png,
+)
 from agl_workbench.testing import WorkbenchRig
 
 STEP = 40
@@ -83,6 +96,26 @@ def test_the_map_is_drawn_over_the_frame_shown(rig: WorkbenchRig, client: TestCl
     assert picture[1031 // 3, 932 // 3, 3] == 0  # a skill stays clear
     assert picture[1040 // 3, 1400 // 3, 3] > 0  # the ground beside the skill bar does not
     assert client.get("/live/terrain.png?frame=99999").status_code == 404
+
+
+def test_measured_outlined_and_ore_have_colours_of_their_own() -> None:
+    size = 600
+    cells = np.full((size, size), Ground.OBSTACLE, np.uint8)
+    sources = np.full((size, size), Source.PARALLAX, np.uint8)
+    sources[:, 320:380] = Source.OUTLINE
+    sources[:, 380:] = Source.THING
+    heights = np.zeros((size, size), np.float32)
+    corner = (-size // 2, -size // 2)
+    chart = Chart(cells, sources, heights, corner, WorldPoint(0, 0))
+    png = overlay_png(chart, Shift(0, 0), TERRAIN)
+    picture = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_UNCHANGED)
+    assert picture is not None
+    seen = [tuple(picture[470 // 3, x // 3]) for x in (700, 1200, 1500)]
+    assert seen == [tuple(COLOURS[i]) for i in (Ground.OBSTACLE, OUTLINED_COLOUR, ORE_COLOUR)]
+    css = (Path(agl_workbench.__file__).parent / "static" / "workbench.css").read_text("utf-8")
+    for name, i in (("obstacle", 2), ("walked", 3), ("outlined", 4), ("ore", 5)):
+        blue, green, red, _ = COLOURS[i]
+        assert re.search(rf"\.swatch\.{name} {{\s*background: rgb\({red} {green} {blue}\)", css)
 
 
 def test_the_text_says_standing_still_and_how_old_the_map_is(rig: WorkbenchRig) -> None:
