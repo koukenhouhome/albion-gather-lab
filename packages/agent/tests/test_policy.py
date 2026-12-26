@@ -664,6 +664,7 @@ def test_the_way_of_the_obstacle_map_comes_before_the_sides() -> None:
         d.run(1.25, target)
         detour = click(d.see(target, route=way))
         assert (detour.reason.split(":")[0], detour.at) == (Rule.DETOUR_ROUTE, way[0])
+        assert click(d.run(0.75, target)[0]).at == way[1]
         assert click(d.run(1.5, target)[0]).reason.startswith(Rule.CLICK_AFTER_DETOUR)
     d.run(1.25, target)
     assert click(d.see(target, route=way)).reason.startswith(Rule.DETOUR_LEFT)

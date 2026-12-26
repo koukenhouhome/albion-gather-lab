@@ -272,7 +272,7 @@ group = "detour"
 uses = ["A", "B"]
 when = "停着不走，而且启动时打开了视差绕行（实验，默认关）、障碍图找得到路"
 does = "先走障碍图的路线；几次不行再左右绕行"
-params = ["gather.stuck_s", "gather.max_routes"]
+params = ["gather.stuck_s", "gather.max_routes", "gather.way_reach_px"]
 
 [rules.gather.click_after_detour]
 group = "detour"
@@ -659,6 +659,7 @@ step_aside_px = ["挪一步的距离", "像素"]
 detour_settle_s = ["走动后停下多久算到了", "秒"]
 rematch_px = ["重新点时，多近的矿算同一个", "像素"]
 rematch_far_px = ["近处没有时，这么远以内唯一的矿也算同一个", "像素"]
+way_reach_px = ["离路线上的点多近算到了", "像素"]
 max_routes = ["障碍图的路线最多试", "次"]
 max_give_ups = ["连续放弃", "个"]
 blacklist_ttl_s = ["放弃后多久不再点", "秒"]
