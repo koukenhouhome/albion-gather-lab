@@ -2,6 +2,8 @@
 game's fixed camera would show them from two places."""
 
 import math
+import subprocess
+import sys
 from itertools import pairwise
 from pathlib import Path
 
@@ -10,8 +12,8 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from agl_agent.policy import Shift, WorldPoint
-from agl_agent.policy.machine import clickable
+from agl_agent.click_area import clickable
+from agl_agent.motion import Shift, WorldPoint
 from agl_agent.terrain import (
     CELL_PX,
     Blocked,
@@ -27,7 +29,7 @@ from agl_agent.terrain import (
     plan_route,
 )
 from agl_agent.terrain.camera import CHARACTER, nearness, to_client, to_ground
-from agl_agent.terrain.chart import KEEP_S, KEY_FRAMES, MAX_MISSES, SIZE
+from agl_agent.terrain.chart import KEEP_S, KEY_FRAMES, MAX_MISSES, OBSTACLE_CELLS, SIZE
 from agl_agent.terrain.evaluate import frames_for, load_labels, patch
 from agl_agent.terrain.relief import TERRAIN, View, measure, shrink
 
@@ -335,6 +337,55 @@ def test_where_the_character_walked_is_ground_whatever_was_measured() -> None:
     assert chart.at(WorldPoint(240, -80))[0] is Ground.OBSTACLE  # beside the way: as measured
 
 
+def test_a_shallow_pit_is_ground_and_a_drop_is_not() -> None:
+    for depth, expected in ((-0.04, Ground.GROUND), (-0.12, Ground.OBSTACLE)):
+        mapper = TerrainMapper()
+        walk(mapper, STEPS, ((150, -150, 450, 150, depth),))
+        chart = mapper.chart()
+        assert chart.at(WorldPoint(260, 20)) == (expected, Source.PARALLAX), depth
+
+
+def test_a_speck_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    mapper = TerrainMapper()
+    walk(mapper, STEPS, ((-300, 60, -270, 90, 0.15),))
+    assert not (mapper.chart().cells == Ground.OBSTACLE).any()
+    with monkeypatch.context() as patch:  # it is there, only small
+        patch.setattr("agl_agent.terrain.chart.OBSTACLE_CELLS", 1)
+        specks = mapper.chart().cells == Ground.OBSTACLE
+    assert 0 < specks.sum() < OBSTACLE_CELLS
+    assert (mapper.chart().cells[specks] == Ground.UNKNOWN).all()
+
+
+def test_what_stopped_the_character_is_an_obstacle_until_the_map_is_cleared() -> None:
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    ahead, walked = WorldPoint(190, 0), WorldPoint(90, 0)
+    before = mapper.chart()
+    assert before.at(ahead)[0] is Ground.GROUND
+    mapper.stopped(WorldPoint(140, 0))  # too near for anything to stand between
+    assert np.array_equal(mapper.chart().cells, before.cells)
+
+    mapper.stopped(WorldPoint(90, 110))  # a short walk: something small
+    chart = mapper.chart()
+    assert chart.at(WorldPoint(90, 60))[1] is Source.STOPPED
+    assert chart.at(WorldPoint(90, 120))[1] is not Source.STOPPED
+
+    mapper.stopped(WorldPoint(400, 0))
+    chart = mapper.chart()
+    assert chart.at(ahead) == (Ground.OBSTACLE, Source.STOPPED)
+    assert chart.at(walked) == (Ground.GROUND, Source.WALKED)
+    assert chart.at(WorldPoint(190, 120))[0] is Ground.GROUND  # beside it
+    # Walking over the place shows that nothing stands there after all.
+    for i in range(1, 5):
+        mapper.see(draw((90 + 30.0 * i, 0)), Shift(-30, 0), 1 + i * 0.25)
+    assert mapper.chart().at(ahead) == (Ground.GROUND, Source.WALKED)
+
+    mapper.stopped(WorldPoint(600, 0))
+    assert (mapper.chart().sources == Source.STOPPED).any()
+    mapper.see(draw(STEPS[-1]), None, 5)  # lost: the old places mean nothing any more
+    assert not (mapper.chart().sources == Source.STOPPED).any()
+
+
 def test_too_little_data_makes_an_obstacle_only_of_what_clearly_stands_out() -> None:
     low: Box = (*ROCK_RIGHT[:4], 0.06)
     shows = WorldPoint(240, -80)
@@ -414,6 +465,26 @@ def test_a_free_way_is_one_click() -> None:
     assert len(route.clicks) == 1
     assert route.sure
     assert route.length_px == pytest.approx(math.hypot(292, 92), abs=CELL_PX)
+
+
+def test_no_click_of_the_way_lands_on_the_character() -> None:
+    # Up to the goal past a wall: the nearest place of the way shows on its own name plate.
+    chart = chart_of((-30, -300, 300, -90), (-300, -300, -90, 300))
+    route = plan_route(chart, WorldPoint(7, -400))
+    assert isinstance(route, Route)
+    here = chart.character
+    for place in route.clicks:
+        x, y = to_client(np.array([place.x - here.x, place.y - here.y]))
+        assert not (880 <= x <= 1040 and 315 <= y <= 560)
+        here = place
+
+
+def test_the_way_keeps_off_things_the_caller_knows_of() -> None:
+    thing, goal = WorldPoint(150, 10), WorldPoint(300, 10)
+    route = plan_route(chart_of(), goal, [thing])
+    assert isinstance(route, Route)
+    assert min(p.distance(thing) for p in path_of(chart_of(), route)) > 55
+    assert plan_route(chart_of(), goal, [goal]) == plan_route(chart_of(), goal)
 
 
 def test_the_way_leads_round_a_wall_with_room_for_the_character() -> None:
@@ -496,3 +567,15 @@ def test_frames_are_ordered_by_number(tmp_path: Path) -> None:
     names = [p.stem for p in frames_for(tmp_path / "f10.png")]
     assert names == ["f2", "f9", "f10"]
     assert [p.stem for p in frames_for(tmp_path / "f9.png", backwards=True)] == ["f11", "f10", "f9"]
+
+
+# On its own (Issue #183) --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("module", ["agl_agent.terrain", "agl_agent.policy"])
+def test_either_package_can_be_imported_first(module: str) -> None:
+    """In a new process: here the other tests have imported both already, which hides a circle."""
+    done = subprocess.run(
+        [sys.executable, "-c", f"import {module}"], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr

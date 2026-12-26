@@ -8,13 +8,16 @@ with its height and where that came from.
 
 - Heights are averaged with the square of the walk as the weight: the error of a height is about
   a fixed number of pixels over the length of the walk.
-- An obstacle is anything that is not level with the ground: higher
-  (rocks, trees, cliffs) or lower (a drop). Level means as high as the ground nearby (`_bumps`).
-  A ramp to another level counts as an obstacle too.
+- An obstacle is anything that is not level with the ground: higher (rocks, trees, cliffs) or
+  clearly lower (a drop; a shallow pit can be walked through, `LOWEST_GROUND`). Level means as high
+  as the ground nearby (`_bumps`). A ramp to another level counts as an obstacle too.
+- A few cells that stick out alone are unknown: noise more often than a rock (`OBSTACLE_CELLS`).
 - Colour (`_by_colour`) only fills cells the parallax left unknown, only in the current picture,
   and only when that colour clearly belongs to one side; it never changes a measured cell.
 - Where the character itself walked is ground, whatever the heights and colours say (Issue #178):
   a shallow pit looks like an obstacle until somebody has walked through it.
+- Where something stopped the character is an obstacle, whatever was measured (`stopped`, Issue
+  #180), except for the cells it walked over.
 - What looks like an obstacle on too little data is unknown (`OBSTACLE_WEIGHT`).
 - The grid follows the character and has a fixed size; cells not seen for `KEEP_S` are dropped.
   A measurement that fails is thrown away and the map stays, but the earlier frames are not
@@ -41,7 +44,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from agl_agent.policy.motion import Shift, WorldPoint
+from agl_agent.motion import Shift, WorldPoint
 from agl_agent.terrain.camera import Points, to_client, to_ground
 from agl_agent.terrain.relief import (
     GROUND,
@@ -73,7 +76,14 @@ labelled for #113."""
 NEAR_WALK_PX: Final = 50.0
 """No measurement before the character walked this far."""
 OBSTACLE_HEIGHT: Final = 0.02
-"""Heights beyond this, up or down, are obstacles."""
+"""Higher than this is an obstacle."""
+LOWEST_GROUND: Final = -0.055
+"""Lower than this is an obstacle. Of 144 places measured before the character walked over them the
+lowest was -0.057, in a shallow pit (docs/trials/2026-12-26-terrain-detour.md); no real drop has
+been measured yet."""
+OBSTACLE_CELLS: Final = 8
+"""Fewer obstacle cells than this in one piece are unknown instead: widened by the character's
+width, single cells would close a way that is open."""
 ROLLING_HEIGHT: Final = 0.03
 """Ground may rise and fall this much over the picture (`_bumps`)."""
 ROLLING_CELLS: Final = 14.0
@@ -91,6 +101,13 @@ Stepping into a pit or out of it takes two."""
 WALKED_PX: Final = 20.0
 """Cells whose middle the character passed within this distance count as walked: a little less than
 half its width, so that a rock it brushed past stays one."""
+STOP_AHEAD_PX: Final = 100.0
+STOP_PX: Final = 85.0
+"""Where the character is stopped, something about this big (radius) stands this far ahead, whatever
+the parallax says: a boulder in the shade measures as flat ground (`recordings/i180/s30-02`)."""
+NEAR_STOP_AHEAD_PX: Final = 60.0
+NEAR_STOP_PX: Final = 40.0
+"""The same on a short walk, between places close by: a gap too narrow for the character."""
 MIDDLES: Final[Points] = (
     np.dstack(np.meshgrid(np.arange(SIZE), np.arange(SIZE))).astype(np.float64) + 0.5
 )
@@ -121,6 +138,8 @@ class Source(IntEnum):
     COLOUR = 2
     WALKED = 3
     """The character has been there."""
+    STOPPED = 4
+    """Something there stopped the character."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +216,8 @@ class TerrainMapper:
         self._sum = np.zeros((SIZE, SIZE), dtype=np.float32)
         self._seen_s = np.full((SIZE, SIZE), -math.inf, dtype=np.float64)
         self._walked_s = np.full((SIZE, SIZE), -math.inf, dtype=np.float64)
+        self._stopped_s = np.full((SIZE, SIZE), -math.inf, dtype=np.float64)
+        self._now_s = -math.inf
         self._misses = 0
         self._marked = self._at
         """Up to where the character's way is marked on the map."""
@@ -239,6 +260,7 @@ class TerrainMapper:
             return why
 
         self._view = view
+        self._now_s = at_s
         self._at = WorldPoint(self._at.x - shift.dx, self._at.y - shift.dy)
         self._forget(at_s)
         since = self._keys[-1].at.distance(self._at)
@@ -291,6 +313,7 @@ class TerrainMapper:
         self._sum = _moved(self._sum, rows, columns, 0.0)
         self._seen_s = _moved(self._seen_s, rows, columns, -math.inf)
         self._walked_s = _moved(self._walked_s, rows, columns, -math.inf)
+        self._stopped_s = _moved(self._stopped_s, rows, columns, -math.inf)
 
     def _mark_walked(self, at_s: float) -> None:
         """Mark the way since the last mark, a straight line."""
@@ -300,6 +323,21 @@ class TerrainMapper:
         share = (middles @ way) / max(float(way @ way), 1e-9)
         off = middles - np.clip(share, 0.0, 1.0)[..., None] * way
         self._walked_s[np.hypot(off[..., 0], off[..., 1]) <= WALKED_PX] = at_s
+
+    def stopped(self, goal: WorldPoint) -> None:
+        """Something stopped the character on its way to `goal`: mark what must stand ahead. A goal
+        too near for anything to stand before it marks nothing."""
+        self._follow()
+        way = np.array([goal.x - self._at.x, goal.y - self._at.y])
+        far = float(np.hypot(*way))
+        ahead_px, size_px = STOP_AHEAD_PX, STOP_PX
+        if far <= STOP_AHEAD_PX + STOP_PX:
+            ahead_px, size_px = NEAR_STOP_AHEAD_PX, NEAR_STOP_PX
+        if far < ahead_px:
+            return
+        ahead = np.array([self._at.x, self._at.y]) + way * (ahead_px / far)
+        off = (MIDDLES + np.array(self._corner)) * CELL_PX - ahead
+        self._stopped_s[np.hypot(off[..., 0], off[..., 1]) <= size_px] = self._now_s
 
     def _add(self, relief: Relief, at_s: float) -> None:
         where = self._cells_of_pixels()[relief.known]
@@ -327,6 +365,7 @@ class TerrainMapper:
         self._weight[old] = 0.0
         self._sum[old] = 0.0
         self._walked_s[self._walked_s < at_s - KEEP_S] = -math.inf
+        self._stopped_s[self._stopped_s < at_s - KEEP_S] = -math.inf
 
     def chart(self) -> Chart:
         """The map as it is now, with the last frame's colours for the cells left unknown."""
@@ -337,16 +376,22 @@ class TerrainMapper:
         bumps = _bumps(heights)
         cells = np.zeros((SIZE, SIZE), dtype=np.uint8)
         cells[measured] = Ground.GROUND
-        off = np.abs(np.nan_to_num(bumps))
-        sure = (self._weight >= OBSTACLE_WEIGHT) | (off > CLEAR_HEIGHT)
-        cells[measured & (off > OBSTACLE_HEIGHT)] = Ground.UNKNOWN
-        cells[measured & (off > OBSTACLE_HEIGHT) & sure] = Ground.OBSTACLE
+        off = np.nan_to_num(bumps)
+        out = measured & ((off > OBSTACLE_HEIGHT) | (off < LOWEST_GROUND))
+        sure = (self._weight >= OBSTACLE_WEIGHT) | (np.abs(off) > CLEAR_HEIGHT)
+        cells[out] = Ground.UNKNOWN
+        cells[out & sure] = Ground.OBSTACLE
         walked = self._walked_s > -math.inf
         cells[walked] = Ground.GROUND
+        cells[_specks(cells == Ground.OBSTACLE)] = Ground.UNKNOWN
         sources = np.where(cells != Ground.UNKNOWN, Source.PARALLAX, Source.NONE).astype(np.uint8)
         sources[walked] = Source.WALKED
         if self._view is not None:
             _by_colour(self._view, self._cells_of_pixels(), measured, cells, sources)
+        # After the colours, which would learn from it: a rock may look like the ground around.
+        stopped = (self._stopped_s > -math.inf) & ~walked
+        cells[stopped] = Ground.OBSTACLE
+        sources[stopped] = Source.STOPPED
         return Chart(cells, sources, heights, self._corner, self._at)
 
 
@@ -361,6 +406,14 @@ def _bumps(heights: NDArray[np.float32]) -> NDArray[np.float32]:
     total = _blur(np.where(level, heights, 0.0).astype(np.float32))
     nearby = np.where(weight > 0.02, total / np.maximum(weight, 1e-6), 0.0)
     return np.asarray(heights - nearby, dtype=np.float32)
+
+
+def _specks(obstacle: Mask) -> Mask:
+    """The obstacle cells in pieces of fewer than `OBSTACLE_CELLS`."""
+    _, pieces = cv2.connectedComponents(obstacle.astype(np.uint8), connectivity=8)
+    piece = np.asarray(pieces, dtype=np.intp)
+    small = np.bincount(piece.ravel())[piece] < OBSTACLE_CELLS
+    return np.asarray(obstacle & small, dtype=np.bool_)
 
 
 def _blur(grid: NDArray[np.float32]) -> NDArray[np.float32]:

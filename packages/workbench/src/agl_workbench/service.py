@@ -119,6 +119,7 @@ from agl_agent.ocr import RecognizerFactory
 from agl_agent.policy import TICK_S, UNKNOWN_TARGET, DefenceParams, GatherParams, TargetVerdict
 from agl_agent.state import ENGAGED, FIGHTING, GAME_TREE, Classification, Scene, has_picture
 from agl_agent.state.combat import KeptBaseline, Watched
+from agl_agent.terrain import MapKeeper
 from agl_contracts import (
     Action,
     ActionIntent,
@@ -390,7 +391,11 @@ class Workbench:
             )
         )
         self._terrain = TerrainWatch(
-            eyes.latest, zone=self._zone_name, now_ns=now_ns, background=background
+            eyes.latest,
+            zone=self._zone_name,
+            agent=self._agent_map,
+            now_ns=now_ns,
+            background=background,
         )
         self._combat = CombatMonitor(
             eyes.latest,
@@ -613,6 +618,11 @@ class Workbench:
         self._agent_task = task
         self._agent_evidence_problem = None
         return self.agent_status()
+
+    def _agent_map(self) -> MapKeeper | None:
+        """The obstacle map the agent is using right now, for the live page (Issue #183)."""
+        task = self._agent_task
+        return None if task is None else task.map
 
     def stop_agent(self, actor: Actor, detail: str = "") -> AgentStatus:
         """Take the lease from the agent and end it; harmless when it does not run."""

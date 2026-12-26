@@ -202,7 +202,7 @@ about = "Q 能不能用，有没有东西挡着按键；影子模式和自卫都
 
 [[helpers]]
 name = "障碍图"
-about = "从走动时的画面认出高低不平的地方；只在实时检测页勾选“显示障碍图”时计算和显示，没有规则使用它"
+about = "从走动时的画面认出高低不平的地方；实时检测页勾选“显示障碍图”时显示；打开了视差绕行时，agent 卡住后按它找路"
 
 # --- gathering rules: agl_agent.policy.Rule ------------------------------------------------------
 
@@ -275,8 +275,8 @@ params = ["gather.stuck_s", "gather.reach_px", "gather.reach_grace_s", "gather.d
 group = "detour"
 uses = ["A", "B"]
 when = "停着不走，而且启动时打开了视差绕行（实验，默认关）、障碍图找得到路"
-does = "先走障碍图的路线；几次不行再左右绕行"
-params = ["gather.stuck_s", "gather.max_routes", "gather.way_reach_px", "gather.way_still_s"]
+does = "先走障碍图的路线，避开别的矿；中途被挡住就换一条，几次不行再左右绕行"
+params = ["gather.stuck_s", "gather.max_routes", "gather.way_reach_px", "gather.way_short", "gather.way_still_s"]
 
 [rules.gather.click_after_detour]
 group = "detour"
@@ -663,6 +663,7 @@ step_aside_px = ["挪一步的距离", "像素"]
 detour_settle_s = ["走动后停下多久算到了", "秒"]
 rematch_px = ["重新点时，多近的矿算同一个", "像素"]
 rematch_far_px = ["近处没有时，这么远以内唯一的矿也算同一个", "像素"]
+way_short = ["走了不到这个比例就停下，换一条路", ""]
 way_reach_px = ["离路线上的点多近算到了", "像素"]
 way_still_s = ["到了以后站定多久再点下一个", "秒"]
 max_routes = ["障碍图的路线最多试", "次"]

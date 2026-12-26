@@ -165,6 +165,22 @@ forbidden_modules = [
   "agl_workbench.service",
 ]
 
+# Issue #183: perception does not know the rules that use it. The rules import the obstacle map, so
+# the other direction would be a circle. `evaluate`, a tool, compares the map with a rule's colours.
+[[tool.importlinter.contracts]]
+name = "Issue #183 the obstacle map does not import the rules"
+type = "forbidden"
+source_modules = [
+  "agl_agent.click_area",
+  "agl_agent.motion",
+  "agl_agent.terrain.camera",
+  "agl_agent.terrain.chart",
+  "agl_agent.terrain.keeper",
+  "agl_agent.terrain.relief",
+  "agl_agent.terrain.route",
+]
+forbidden_modules = ["agl_agent.policy"]
+
 # Issue #178, criterion 8: the obstacle map is only shown. Neither the map nor what draws it on the
 # live page can reach the input layer.
 [[tool.importlinter.contracts]]

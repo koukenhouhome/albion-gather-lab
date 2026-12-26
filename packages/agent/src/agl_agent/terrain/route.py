@@ -1,8 +1,8 @@
 """The way round obstacles on a `Chart` (Issue #166).
 
 `plan_route` searches the cells with A* (eight directions) from the character to a goal and gives
-the few places to click one after the other. It only plans: nothing here sends input, and the rule
-agent does not use it yet.
+the few places to click one after the other. It only plans: nothing here sends input. The rule
+agent asks for a way when it is stuck, if that is turned on (Issue #180).
 
 - Obstacles are widened by half the character's width, except right at the character, which
   evidently stands somewhere it can stand.
@@ -11,14 +11,15 @@ agent does not use it yet.
 - The goal need not be free itself, as an ore is an obstacle too: the way ends at the nearest free
   place within `REACH_PX` of it. If there is none, or no way leads there, the answer is `NoRoute`.
 - Each place to click is seen from the one before it, on the ground and clear of the HUD and the
-  character, as `agl_agent.policy.machine.clickable` has it.
+  character, as `agl_agent.click_area.clickable` has it.
 """
 
 from __future__ import annotations
 
 import heapq
 import math
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Final
 
@@ -26,11 +27,11 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from agl_agent.policy.machine import clickable
-from agl_agent.policy.motion import WorldPoint
+from agl_agent.click_area import clickable
+from agl_agent.motion import WorldPoint
 from agl_agent.terrain.camera import to_client
 from agl_agent.terrain.chart import CELL_PX, Chart, Ground
-from agl_agent.terrain.relief import Mask
+from agl_agent.terrain.relief import CHARACTER_AREA, Mask
 
 BODY_PX: Final = 30.0
 """Half the character's width: how far its middle stays from an obstacle."""
@@ -38,6 +39,8 @@ START_PX: Final = 45.0
 """This near to the character, obstacles are not widened: it may be touching one."""
 REACH_PX: Final = 75.0
 """Being this near to the goal is being there: half an ore, half the character, and some."""
+AVOID_PX: Final = 40.0
+"""How far round a thing to avoid counts as an obstacle: half an ore, and some."""
 UNKNOWN_COST: Final = 3.0
 BESIDE_COST: Final = 1.6
 """Cells right beside the widened obstacles cost this much more: a little room to spare, and
@@ -82,8 +85,10 @@ class Route:
         return self.unknown_px == 0.0
 
 
-def plan_route(chart: Chart, goal: WorldPoint) -> Route | NoRoute:
-    """The way from the character to within reach of `goal`."""
+def plan_route(chart: Chart, goal: WorldPoint, avoid: Iterable[WorldPoint] = ()) -> Route | NoRoute:
+    """The way from the character to within reach of `goal`, round the obstacles of the map and
+    round `avoid`, things the caller knows of; those at the goal itself do not count."""
+    chart = _with_things(chart, [place for place in avoid if place.distance(goal) > REACH_PX])
     rows, columns, inside = chart.index(
         np.array([[chart.character.x, chart.character.y], [goal.x, goal.y]])
     )
@@ -110,6 +115,18 @@ def _route(chart: Chart, linked: Mask, start: Cell, end: Cell) -> Route:
     way = _search(_price(linked, unknown), start, end)
     clicks, length, over_unknown = _straighten(chart, linked, unknown, way)
     return Route(clicks, length, over_unknown)
+
+
+def _with_things(chart: Chart, places: Sequence[WorldPoint]) -> Chart:
+    if not places:
+        return chart
+    height, width = chart.cells.shape
+    columns = (np.arange(width, dtype=np.float64) + chart.corner[0] + 0.5) * CELL_PX
+    rows = (np.arange(height, dtype=np.float64)[:, None] + chart.corner[1] + 0.5) * CELL_PX
+    cells = chart.cells.copy()
+    for place in places:
+        cells[np.hypot(columns - place.x, rows - place.y) <= AVOID_PX] = Ground.OBSTACLE
+    return replace(chart, cells=cells)
 
 
 def _free(chart: Chart, start: Cell) -> Mask:
@@ -195,8 +212,11 @@ def _straighten(
         options = [i for i in range(at + 1, last + 1) if _can_click(here, chart.centre(*way[i]))]
         if not options:
             break
-        # The furthest one in a straight line, else the nearest: at least a leg along the way.
-        to = next((i for i in reversed(options) if _open(free, unknown, way, at, i)), options[0])
+        # The furthest one in a straight line that is clear of the character itself, where a click
+        # may not walk; else any in a straight line; else the nearest: a leg along the way.
+        straight = [i for i in reversed(options) if _open(free, unknown, way, at, i)]
+        clear = (i for i in straight if not _on_itself(here, chart.centre(*way[i])))
+        to = next(clear, straight[0] if straight else options[0])
         place = chart.centre(*way[to])
         line = _line(way[at], way[to])
         leg = here.distance(place)
@@ -222,6 +242,13 @@ def _can_click(here: WorldPoint, place: WorldPoint) -> bool:
         return False
     x, y = to_client(np.array([place.x - here.x, place.y - here.y]))
     return bool(np.isfinite(x) and np.isfinite(y)) and clickable(float(x), float(y))
+
+
+def _on_itself(here: WorldPoint, place: WorldPoint) -> bool:
+    """Whether `place` shows on the character or its name plate when it stands `here`."""
+    x, y = to_client(np.array([place.x - here.x, place.y - here.y]))
+    x1, y1, x2, y2 = CHARACTER_AREA
+    return bool(x1 <= x <= x2 and y1 <= y <= y2)
 
 
 def _line(a: Cell, b: Cell) -> list[Cell]:

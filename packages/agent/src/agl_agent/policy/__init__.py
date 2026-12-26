@@ -10,6 +10,7 @@ and `agl_agent.state`, nothing else of the agent apart from the node detector it
 decision 9, revised for #89).
 """
 
+from agl_agent.motion import Odometer, PanEstimator, Shift, WorldPoint
 from agl_agent.policy.blacklist import Blacklist
 from agl_agent.policy.defence import (
     Defence,
@@ -47,7 +48,6 @@ from agl_agent.policy.machine import (
     Sight,
     Step,
 )
-from agl_agent.policy.motion import Odometer, PanEstimator, Shift, WorldPoint
 
 __all__ = [
     "TICK_S",

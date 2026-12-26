@@ -9,11 +9,15 @@
 
 `camera` turns client pixels into places on the ground, `relief` measures heights from two frames,
 `chart` adds them up into a map, `route` plans on it, `evaluate` scores it on labelled frames. It
-is perception and planning only: nothing here sends input, and the rule agent does not use it yet.
-Results and limits: docs/trials/2026-12-25-obstacle-parallax.md.
+is perception and planning only: nothing here sends input. `keeper` lets one thread keep a map and
+another show it. The rule agent plans on the map when it is stuck, if that is turned on (Issue
+#180); so `agl_agent.policy` imports this package, never the other way round (Issue #183; only
+`evaluate`, a tool, uses its colour rule). Results and limits:
+docs/trials/2026-12-25-obstacle-parallax.md and 2026-12-26-terrain-detour.md.
 """
 
 from agl_agent.terrain.chart import CELL_PX, Chart, Ground, Source, TerrainMapper
+from agl_agent.terrain.keeper import MapKeeper, MapLook, MapState
 from agl_agent.terrain.relief import Reason, Relief, Unusable
 from agl_agent.terrain.route import Blocked, NoRoute, Route, plan_route
 
@@ -22,6 +26,9 @@ __all__ = [
     "Blocked",
     "Chart",
     "Ground",
+    "MapKeeper",
+    "MapLook",
+    "MapState",
     "NoRoute",
     "Reason",
     "Relief",

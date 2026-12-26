@@ -7,7 +7,7 @@ top. That is the same for every frame, so it is calibrated once instead of being
 *Ground pixels* undo it: offsets from the character on the ground plane, in units of client pixels
 at the character's own place. When the character walks by (dx, dy) world pixels, every point of
 flat ground moves by exactly (-dx, -dy) ground pixels, wherever it shows. So a world point
-(`agl_agent.policy.motion.WorldPoint`) is the character's position plus a ground offset. (The
+(`agl_agent.motion.WorldPoint`) is the character's position plus a ground offset. (The
 odometer adds whole client offsets instead, which is the same near the character and up to about
 30 % off at the edges of the picture.)
 

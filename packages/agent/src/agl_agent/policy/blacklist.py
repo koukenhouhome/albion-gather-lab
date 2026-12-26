@@ -2,13 +2,13 @@
 
 A node the character cannot reach stays unreachable from the same side, so the agent must not
 pick it again at once. Screen positions move as the character walks, so entries are kept in
-world pixels (`agl_agent.policy.motion`). They expire: nodes grow back one to two minutes after
+world pixels (`agl_agent.motion`). They expire: nodes grow back one to two minutes after
 being gathered (docs/game/gathering.md), and the way may be clear from elsewhere later.
 """
 
 from dataclasses import dataclass
 
-from agl_agent.policy.motion import WorldPoint
+from agl_agent.motion import WorldPoint
 
 
 @dataclass(frozen=True, slots=True)

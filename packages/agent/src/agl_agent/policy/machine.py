@@ -52,6 +52,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final
 
+from agl_agent.click_area import CLICK_AREA, clickable
+from agl_agent.motion import Odometer, Shift, WorldPoint
 from agl_agent.node_done import (
     LIVE_LABELS,
     NodeDone,
@@ -63,7 +65,6 @@ from agl_agent.node_done import (
 from agl_agent.policy.blacklist import Blacklist
 from agl_agent.policy.fight import Errand
 from agl_agent.policy.ground import GroundQuery, around
-from agl_agent.policy.motion import Odometer, Shift, WorldPoint
 from agl_agent.state import (
     CHANNELING,
     CHARACTER_SELECT,
@@ -120,11 +121,6 @@ class Rule(StrEnum):
     INPUT_REFUSED = "input_refused"
 
 
-CLICK_AREA: Final = (40, 90, 1880, 900)
-"""(x1, y1, x2, y2) in client pixels where the agent may click the ground or a node: clear of the
-top name plates and buffs, and of the skill bar at the bottom."""
-MINIMAP: Final = (1620, 760, 1920, 1080)
-"""The minimap and the line under it (docs/game/world.md): never clicked."""
 UNDERFOOT: Final = ((-100, 50), (0, 120), (100, 50))
 """Ground at the character's feet, as offsets from its client position: left, below and right,
 clear of the character and of the name plate above it."""
@@ -132,15 +128,6 @@ ASIDE: Final = (("down", 90), ("down-left", 135), ("down-right", 45), ("left", 1
 """Ways to step aside (degrees, clockwise on screen from the right), the first being the default.
 None goes up: the name plate is above the character, so what it hides is there, and walking up
 would only put the character itself over it."""
-
-
-def clickable(x: float, y: float) -> bool:
-    """Whether a client pixel lies where the agent may click."""
-    x1, y1, x2, y2 = CLICK_AREA
-    if not (x1 <= x <= x2 and y1 <= y <= y2):
-        return False
-    mx1, my1, mx2, my2 = MINIMAP
-    return not (mx1 <= x <= mx2 and my1 <= y <= my2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,9 +184,12 @@ class GatherParams:
     the remembered place was 113 px off with the node in plain view (#179)."""
     way_reach_px: float = 45.0
     """This close to a place of the way, go on to the next one."""
+    way_short: float = 0.5
+    """Stopped before this share of the walk to a place of the way: something is in the way there,
+    ask for another one. A share, because far places are a third off on `Odometer`'s flat world."""
     way_still_s: float = 0.4
     """There, stand still this long before the next click."""
-    max_routes: int = 2
+    max_routes: int = 4
     """Ways from the obstacle map to try for one target before the two sides (#180). There are none
     unless the loop was started with the map."""
     max_give_ups: int = 3
@@ -302,8 +292,18 @@ class Sight:
     mounted: bool = False
     """Whether the skill bar shows the character on a mount."""
     route: tuple[ClientPoint, ...] = ()
-    """The way round to `GatherMachine.route_goal` by the obstacle map (#180), if any."""
+    """The way round to `GatherMachine.route_query`'s goal by the obstacle map (#180), if any."""
     route_note: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class RouteQuery:
+    """A way round that may be needed at this step (client pixels)."""
+
+    goal: ClientPoint
+    towards: ClientPoint | None
+    """What the character walked towards when something stopped it, which the map should learn;
+    None when it may just have arrived."""
 
 
 class Side(StrEnum):
@@ -331,6 +331,8 @@ class _Target:
     """Ways of the obstacle map tried so far."""
     way: list[WorldPoint] = field(default_factory=list[WorldPoint])
     """The rest of the obstacle map's way after `waypoint`."""
+    on_way: bool = False
+    """Whether `waypoint` is a place of the obstacle map's way."""
     way_again: bool = False
     """A refused click of the way may be tried once more."""
     order: tuple[Side, Side] | None = None
@@ -357,7 +359,10 @@ class _Leg:
 
     clicked_ns: int
     last_move_ns: int
+    start: WorldPoint
     moved: bool = False
+    refused: bool = False
+    """The click was not sent, so not walking says nothing about what stands there."""
 
 
 class GatherMachine:
@@ -399,7 +404,7 @@ class GatherMachine:
 
     @property
     def position(self) -> WorldPoint:
-        """The character's world position (`agl_agent.policy.motion`)."""
+        """The character's world position (`agl_agent.motion`)."""
         return self._odometer.position
 
     @property
@@ -450,17 +455,35 @@ class GatherMachine:
             return GroundQuery(tuple(self._aside_points().values()), underfoot)
         return None
 
-    def route_goal(self, sight: Sight) -> ClientPoint | None:
-        """Where the target is, while the character stands still on its way and a way round may
-        be needed at this step. Ask before it, and pass the answer in with it (`Sight.route`)."""
-        target, leg = self._target, self._leg
-        if self._mode is not Mode.APPROACH or target is None or leg is None:
+    def route_query(self, sight: Sight) -> RouteQuery | None:
+        """The way round that may be needed at this step, while the character stands still. Ask
+        before it, and pass the answer in with it (`Sight.route`)."""
+        target, leg, now = self._target, self._leg, sight.snapshot.ts.monotonic_ns
+        if target is None or leg is None or target.routes >= self.params.max_routes:
             return None
-        still_ns = sight.snapshot.ts.monotonic_ns - leg.last_move_ns
-        if target.routes >= self.params.max_routes or still_ns < 1e9:
-            return None
-        x, y = self._odometer.to_client(target.place)
+        goal = self._client(target.place)
+        if self._mode is Mode.APPROACH and now - leg.last_move_ns >= 1e9:
+            there = self.position.distance(target.place) <= self.params.reach_px
+            return RouteQuery(goal, None if there else goal)
+        if self._mode is Mode.DETOUR and self._fell_short(target, leg, now):
+            assert target.waypoint is not None
+            return RouteQuery(goal, self._client(target.waypoint))
+        return None
+
+    def _client(self, place: WorldPoint) -> ClientPoint:
+        x, y = self._odometer.to_client(place)
         return ClientPoint(x=round(x), y=round(y))
+
+    def _fell_short(self, target: _Target, leg: _Leg, now: int) -> bool:
+        """Whether something stopped the character early on its walk to a place of the way."""
+        if not target.on_way or target.waypoint is None or leg.refused:
+            return False
+        if now - leg.last_move_ns < self.params.detour_settle_s * 1e9:
+            return False
+        if self.position.distance(target.waypoint) <= self.params.way_reach_px:
+            return False
+        walked = leg.start.distance(self.position)
+        return walked < self.params.way_short * leg.start.distance(target.waypoint)
 
     # --- one step ----------------------------------------------------------------------------
 
@@ -550,6 +573,9 @@ class GatherMachine:
             case Mode.APPROACH:
                 return self._approach(sight, now)
             case Mode.DETOUR:
+                if game == GATHERING and self._target is not None and self._target.on_way:
+                    # The way led to the node, and its last place lay on it.
+                    return self._join_gathering(sight, now)
                 return self._detour(sight, now)
             case Mode.GATHER:
                 return self._gather(sight, now, game)
@@ -694,10 +720,17 @@ class GatherMachine:
             self._click_refused = False
             if target.waypoint is not None and target.way_again:
                 target.way_again = False
+                leg.refused = True
                 target.way.insert(0, target.waypoint)  # once more, with a newer picture
                 return self._along_the_way(target, leg, now) or Step()
             target.way.clear()
             return self._detour_or_give_up(sight, now, "the click on the detour point was refused")
+        if self._fell_short(target, leg, now):
+            walked = leg.start.distance(self.position)
+            target.way.clear()
+            return self._detour_or_give_up(
+                sight, now, f"stopped after {walked:.0f} px of the walk to a place of the way"
+            )
         step = self._along_the_way(target, leg, now)
         if step is not None:
             return step
@@ -730,7 +763,7 @@ class GatherMachine:
             target.way.clear()
             return None
         target.waypoint = target.way.pop(0)
-        self._leg = _Leg(clicked_ns=now, last_move_ns=now)
+        self._leg = _Leg(now, now, self.position)
         return Step(
             (
                 Click(
@@ -798,7 +831,7 @@ class GatherMachine:
 
     def _click_target(self, at: ClientPoint, now: int, decision: str, reason: str) -> Step:
         self._mode = Mode.APPROACH
-        self._leg = _Leg(clicked_ns=now, last_move_ns=now)
+        self._leg = _Leg(now, now, self.position)
         self._tracker = NodeDoneTracker(now, self.params.node_done)
         return Step(
             (
@@ -841,9 +874,9 @@ class GatherMachine:
             self._mode = Mode.DETOUR
             self._detoured_on_foot = not sight.mounted
             target.stuck_at = target.stuck_at or self.position
-            target.way_again = True
+            target.on_way = target.way_again = True
             target.waypoint, *target.way = map(self._odometer.to_world, sight.route)
-            self._leg = _Leg(clicked_ns=now, last_move_ns=now)
+            self._leg = _Leg(now, now, self.position)
             return Step(
                 (
                     Click(
@@ -869,8 +902,9 @@ class GatherMachine:
             rule = Rule.DETOUR_LEFT if side is Side.LEFT else Rule.DETOUR_RIGHT
             self._mode = Mode.DETOUR
             self._detoured_on_foot = not sight.mounted
+            target.on_way = False
             target.waypoint = self._odometer.to_world(point)
-            self._leg = _Leg(clicked_ns=now, last_move_ns=now)
+            self._leg = _Leg(now, now, self.position)
             return Step(
                 (
                     Click(

@@ -42,6 +42,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Final, Protocol
 
+from agl_agent.motion import Shift, WorldPoint
 from agl_agent.nodes import NodeDetector
 from agl_agent.policy.fight import (
     UNKNOWN_TARGET,
@@ -56,7 +57,6 @@ from agl_agent.policy.fight import (
 )
 from agl_agent.policy.loop import TICK_S, AgentIO, Look, View, gather_step, record
 from agl_agent.policy.machine import GatherMachine, GatherParams, Mode, Note, Sight, Step
-from agl_agent.policy.motion import Shift, WorldPoint
 from agl_agent.state import ENGAGED, GATHERING, OPERABLE
 from agl_agent.state.chat import ChatCheck, ChatLine, chat_line
 from agl_agent.state.combat import CombatWatcher, SkillBar, SkillBarLook
