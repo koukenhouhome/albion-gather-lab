@@ -44,6 +44,8 @@ on the rock. So it steps off first, once for each way, and clicks the node where
 With the map it does the same when it stands still beside a target it clicked and does not see it
 (Issue #188): waiting out `reach_grace_s` brings nothing. And when the way ends with the target just
 outside the area it may click, it walks closer first instead of giving up.
+When the target is in sight close by before the way ends, it clicks the target at once (Issue #195):
+the last places of the way often lie at its foot, where a click does not walk.
 
 The machine is plain logic over the snapshots, node observations, picture shifts and ground
 likenesses the caller passes in, with the snapshots' monotonic clock; it sends nothing
@@ -113,6 +115,7 @@ class Rule(StrEnum):
     DETOUR_ROUTE = "detour_route"
     STEP_OFF_TARGET = "step_off_target"
     WALK_CLOSER = "walk_closer"
+    CLICK_BESIDE_WAY = "click_beside_way"
     CLICK_AFTER_DETOUR = "click_after_detour"
     DETOUR_FAILED = "detour_failed"
     GATHER_NEVER_STARTED = "gather_never_started"
@@ -199,6 +202,11 @@ class GatherParams:
     ask for another one. A share, because far places are a third off on `Odometer`'s flat world."""
     way_still_s: float = 0.4
     """There, stand still this long before the next click."""
+    way_beside_px: float = 160.0
+    """Standing on the way with the target in sight this close, click it instead of the next place
+    (#195): gathering starts 70-133 px from the node, and at 148 px the next place did not walk."""
+    way_off_stuck_px: float = 80.0
+    """But not this close to where it was first stuck: the target was clicked from there."""
     max_routes: int = 4
     """Ways from the obstacle map to try for one target before the two sides (#180). There are none
     unless the loop was started with the map."""
@@ -238,6 +246,8 @@ class GatherParams:
             self.came_from_px,
             self.way_round_px,
             self.rematch_far_px,
+            self.way_beside_px,
+            self.way_off_stuck_px,
             self.step_aside_px,
             self.blacklist_ttl_s,
             self.blacklist_radius_px,
@@ -355,6 +365,8 @@ class _Target:
     """A refused click of the way may be tried once more."""
     stepped_off: bool = False
     """Whether it stepped off the target at the end of this way, or before the first one."""
+    beside: bool = False
+    """Whether it was clicked from beside it before the way ended: only once for a target."""
     closer: int = 0
     """How often it walked closer because the target was outside the area to click."""
     order: tuple[Side, Side] | None = None
@@ -764,6 +776,9 @@ class GatherMachine:
                 return self._along_the_way(target, leg, now) or Step()
             target.way.clear()
             return self._detour_or_give_up(sight, now, "the click on the detour point was refused")
+        step = self._click_beside_way(target, leg, sight, now)
+        if step is not None:
+            return step
         if self._fell_short(target, leg, now):
             walked = leg.start.distance(self.position)
             target.way.clear()
@@ -815,6 +830,35 @@ class GatherMachine:
                     "the character walks on round the obstacle",
                 ),
             )
+        )
+
+    def _click_beside_way(self, target: _Target, leg: _Leg, sight: Sight, now: int) -> Step | None:
+        """Click the target from the obstacle map's way, once the character stands and sees it close
+        by; None when there is nothing to click so."""
+        if (
+            not target.on_way
+            or target.stepped_off
+            or target.beside
+            or target.stuck_at is None
+            or not leg.moved
+            or now - leg.last_move_ns < self.params.way_still_s * 1e9
+            or self.position.distance(target.stuck_at) <= self.params.way_off_stuck_px
+        ):
+            return None
+        node = self._rematch(sight.nodes, *self._odometer.to_client(target.place))
+        if node is None:
+            return None
+        away = _distance(node.box.center, self.params.player)
+        if away > self.params.way_beside_px:
+            return None
+        left = len(target.way)
+        target.beside = True
+        target.way.clear()
+        return self._click_again(
+            sight,
+            now,
+            f"{Rule.CLICK_BESIDE_WAY}: the target is in sight {away:.0f} px away, with {left} more "
+            "places of the way to go",
         )
 
     def _may_step_off(self, target: _Target) -> bool:

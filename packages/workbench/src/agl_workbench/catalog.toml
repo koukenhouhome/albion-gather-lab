@@ -292,6 +292,13 @@ when = "走过障碍图的路线以后要重新点矿，矿却在不能点的位
 does = "先朝矿走近，让它进到能点的范围，再点；那里有别的矿时不走，直接放弃"
 params = ["gather.max_closer", "gather.reach_px"]
 
+[rules.gather.click_beside_way]
+group = "detour"
+uses = ["A", "B"]
+when = "走障碍图的路线途中停稳，看得见目标矿而且它就在旁边（还停在刚卡住的地方附近时不算）"
+does = "不走剩下的路线，直接点矿；每个矿最多一次"
+params = ["gather.way_beside_px", "gather.way_off_stuck_px", "gather.way_still_s"]
+
 [rules.gather.click_after_detour]
 group = "detour"
 uses = ["A", "B"]
@@ -673,6 +680,8 @@ side_margin = ["两侧相似度至少差多少才分先后", ""]
 came_from_px = ["在角色身后多远取参考地面", "像素"]
 feet_px = ["脚在角色中心下方", "像素"]
 way_round_px = ["离上次卡住的地方多近，算同一处", "像素"]
+way_beside_px = ["走路线途中，看得见的目标矿在这个距离以内就直接点", "像素"]
+way_off_stuck_px = ["离刚卡住的地方不到这么远时，不直接点矿", "像素"]
 step_aside_px = ["挪一步的距离", "像素"]
 detour_settle_s = ["走动后停下多久算到了", "秒"]
 rematch_px = ["重新点时，多近的矿算同一个", "像素"]
