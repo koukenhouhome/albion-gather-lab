@@ -13,9 +13,10 @@
   ><input type="checkbox" id="show-terrain" name="terrain" autocomplete="off" /> 显示障碍图（<span
     class="swatch ground"
   ></span
-  >能走 <span class="swatch walked"></span>走过 <span class="swatch obstacle"></span>障碍
+  >能走 <span class="swatch walked"></span>走过 <span class="swatch obstacle"></span>障碍，只按高低
+  <span class="swatch outlined"></span>障碍，按画面边缘算过 <span class="swatch ore"></span>矿
   <span class="swatch unknown-ground"></span>不知道）。勾选后才计算，只显示；agent
-  用着障碍图时，显示的就是它那张</label
+  用着障碍图时，显示的就是它那张，边缘和矿只有它才算</label
 >
 <!-- Outside the polled area, so that typing survives its swaps; live.js submits it. -->
 <form id="flag-open" hx-post="/live/flag/open" hx-target="#flag-panel" hidden>

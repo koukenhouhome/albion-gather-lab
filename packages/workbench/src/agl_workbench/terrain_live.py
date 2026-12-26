@@ -33,7 +33,7 @@ from agl_agent.terrain import (
     Relief,
     Source,
 )
-from agl_agent.terrain.relief import GROUND, NO_HUD, TERRAIN
+from agl_agent.terrain.relief import GROUND, NO_HUD, Mask, terrain_in
 from agl_io.capture import Frame
 
 LOOK_PERIOD_S: Final = 0.25
@@ -48,10 +48,22 @@ STILL_PX: Final = 2.0
 """A picture that shifts less than this between two looks stands still."""
 
 COLOURS: Final = np.array(
-    [[150, 150, 150, 70], [60, 200, 60, 90], [50, 50, 235, 110], [255, 200, 0, 130]], np.uint8
+    [
+        [150, 150, 150, 70],
+        [60, 200, 60, 90],
+        [50, 50, 235, 110],
+        [255, 200, 0, 130],
+        [230, 60, 200, 120],
+        [0, 220, 255, 150],
+    ],
+    np.uint8,
 )
-"""BGRA of unknown, ground, obstacle and walked; workbench.css repeats them for the legend."""
+"""BGRA of unknown, ground, obstacle, walked, outlined and ore; workbench.css repeats them for the
+legend. An obstacle that was only measured differs from one whose closed region in the picture was
+judged (Issue #188), so the page shows whether that was done yet."""
 WALKED_COLOUR: Final = 3
+OUTLINED_COLOUR: Final = 4
+ORE_COLOUR: Final = 5
 REASONS: Final = {
     Reason.FRAME_SIZE: "画面不是 1920x1080",
     Reason.FEW_MATCHES: "两帧之间能对上的点太少",
@@ -60,6 +72,8 @@ REASONS: Final = {
     Reason.LOST: "画面平移量未知，跟丢了位置",
     Reason.NEW_ZONE: "换了区域",
 }
+KEEPS_THE_WAY: Final = {Reason.FEW_MATCHES, Reason.LITTLE_GROUND, Reason.WRONG_WALK}
+"""Cleared for one of these the map has lost its heights only (`TerrainMapper.cleared`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,7 +194,7 @@ class TerrainWatch:
         last, now_s = state.look, self._now_ns() / 1e9
         if now_s - last.at_s > STALE_S:
             return TerrainView(f"{now_s - last.at_s:.0f} 秒没有新的画面，不显示", alert=True)
-        text, alert = _say(state, now_s)
+        text, alert = say(state, now_s)
         if state.updated_s is None and state.chart.character.distance(START) < STILL_PX:
             return TerrainView(text, alert)
         pan = PanEstimator()
@@ -188,10 +202,10 @@ class TerrainWatch:
         shift = pan.update(frame.pixels)
         if shift is None:
             return TerrainView(f"{text}。和这一帧对不上，不显示", alert=True)
-        return TerrainView(text, alert, overlay_png(state.chart, shift))
+        return TerrainView(text, alert, overlay_png(state.chart, shift, terrain_in(frame.pixels)))
 
 
-def _say(state: MapState, now_s: float) -> tuple[str, bool]:
+def say(state: MapState, now_s: float) -> tuple[str, bool]:
     """What the map is doing, and whether that is a warning."""
     last, cleared, updated_s = state.look, state.cleared, state.updated_s
     seen, alert = last.seen, False
@@ -200,7 +214,8 @@ def _say(state: MapState, now_s: float) -> tuple[str, bool]:
     elif seen.reason is Reason.FRAME_SIZE:
         return f"用不了：{REASONS[seen.reason]}", True
     elif cleared is not None and cleared[0] == last.at_s:
-        text, alert = "刚刚清空，重新开始", True
+        kept = "高低，走过的路还在" if seen.reason in KEEPS_THE_WAY else ""
+        text, alert = f"刚刚清空{kept}，重新开始", True
     elif seen.reason in REASONS:
         text, alert = f"这次没看清（{REASONS[seen.reason]}），保留原来的图", True
     elif last.shift is None or last.shift.length < STILL_PX:
@@ -213,7 +228,8 @@ def _say(state: MapState, now_s: float) -> tuple[str, bool]:
         text += f"。图是 {now_s - updated_s:.0f} 秒前更新的"
     if cleared is not None and now_s - cleared[0] <= CLEARED_SHOWN_S:
         why = REASONS.get(cleared[1].reason, str(cleared[1].reason))
-        text += f"。{now_s - cleared[0]:.0f} 秒前清空过：{why}"
+        what = "高低" if cleared[1].reason in KEEPS_THE_WAY else ""
+        text += f"。{now_s - cleared[0]:.0f} 秒前清空过{what}：{why}"
     return text, alert
 
 
@@ -221,18 +237,23 @@ START: Final = WorldPoint(0.0, 0.0)
 """Where a mapper that has not moved stands."""
 
 
-def overlay_png(chart: Chart, shift: Shift) -> bytes:
+def overlay_png(chart: Chart, shift: Shift, terrain: Mask) -> bytes:
     """The map as a transparent picture over a frame that shows it `shift` client pixels further.
 
     A pixel of that frame shows the ground that the chart's own frame showed `shift` before it.
-    Drawn on the shrunken view the map is made from. The HUD stays clear, and so does the character
+    Drawn on the shrunken view the map is made from, whose pixels are about as fine as the chart's
+    cells. `terrain` is that of the frame shown. The HUD stays clear, and so does the character
     but for obstacles behind it, which a way has to keep off (Issue #184)."""
     at = np.array([chart.character.x - shift.dx, chart.character.y - shift.dy])
     rows, columns, inside = chart.index(GROUND.astype(np.float64) + at)
     what: NDArray[np.uint8] = np.where(inside, chart.cells[rows, columns], Ground.UNKNOWN)
-    walked = inside & (chart.sources[rows, columns] == Source.WALKED)
-    picture = COLOURS[np.where(walked, WALKED_COLOUR, what)]
-    picture[~NO_HUD | (~TERRAIN & (what != Ground.OBSTACLE))] = 0
+    sources, obstacle = chart.sources[rows, columns], what == Ground.OBSTACLE
+    colour = what.copy()
+    colour[inside & (sources == Source.WALKED)] = WALKED_COLOUR
+    colour[obstacle & (sources == Source.OUTLINE)] = OUTLINED_COLOUR
+    colour[obstacle & (sources == Source.THING)] = ORE_COLOUR
+    picture = COLOURS[colour]
+    picture[~NO_HUD | (~terrain & ~obstacle)] = 0
     ok, png = cv2.imencode(".png", picture)
     if not ok:
         raise RuntimeError("could not encode the obstacle map")

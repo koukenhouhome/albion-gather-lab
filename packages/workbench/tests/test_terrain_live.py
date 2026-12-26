@@ -2,16 +2,31 @@
 
 import re
 import time
+from dataclasses import replace
+from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from agl_agent.terrain import Reason, TerrainMapper, Unusable
+import agl_workbench
+from agl_agent.motion import Shift, WorldPoint
+from agl_agent.terrain import Chart, Ground, MapKeeper, Reason, Source, TerrainMapper, Unusable
 from agl_agent.terrain.camera import to_ground
+from agl_agent.terrain.relief import TERRAIN
 from agl_io.capture import Pixels
-from agl_workbench.terrain_live import IDLE_S, REASONS, STALE_S, TerrainWatch
+from agl_workbench.terrain_live import (
+    COLOURS,
+    IDLE_S,
+    ORE_COLOUR,
+    OUTLINED_COLOUR,
+    REASONS,
+    STALE_S,
+    TerrainWatch,
+    overlay_png,
+    say,
+)
 from agl_workbench.testing import WorkbenchRig
 
 STEP = 40
@@ -85,6 +100,26 @@ def test_the_map_is_drawn_over_the_frame_shown(rig: WorkbenchRig, client: TestCl
     assert client.get("/live/terrain.png?frame=99999").status_code == 404
 
 
+def test_measured_outlined_and_ore_have_colours_of_their_own() -> None:
+    size = 600
+    cells = np.full((size, size), Ground.OBSTACLE, np.uint8)
+    sources = np.full((size, size), Source.PARALLAX, np.uint8)
+    sources[:, 320:380] = Source.OUTLINE
+    sources[:, 380:] = Source.THING
+    heights = np.zeros((size, size), np.float32)
+    corner = (-size // 2, -size // 2)
+    chart = Chart(cells, sources, heights, corner, WorldPoint(0, 0))
+    png = overlay_png(chart, Shift(0, 0), TERRAIN)
+    picture = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_UNCHANGED)
+    assert picture is not None
+    seen = [tuple(picture[470 // 3, x // 3]) for x in (700, 1200, 1500)]
+    assert seen == [tuple(COLOURS[i]) for i in (Ground.OBSTACLE, OUTLINED_COLOUR, ORE_COLOUR)]
+    css = (Path(agl_workbench.__file__).parent / "static" / "workbench.css").read_text("utf-8")
+    for name, i in (("obstacle", 2), ("walked", 3), ("outlined", 4), ("ore", 5)):
+        blue, green, red, _ = COLOURS[i]
+        assert re.search(rf"\.swatch\.{name} {{\s*background: rgb\({red} {green} {blue}\)", css)
+
+
 def test_the_text_says_standing_still_and_how_old_the_map_is(rig: WorkbenchRig) -> None:
     walk(rig)
     for _ in range(8):
@@ -120,6 +155,27 @@ def test_a_cleared_map_says_why(rig: WorkbenchRig) -> None:
     assert view.alert
     assert "刚刚清空" in view.text
     assert "跟丢了位置" in view.text
+
+
+def test_cleared_heights_are_told_from_a_cleared_map(rig: WorkbenchRig) -> None:
+    walk(rig)
+    state = MapKeeper()
+    frame = rig.eyes.latest()
+    assert frame is not None
+    state.see(frame, None)
+    found = state.state()
+    assert found is not None
+    at_s = found.look.at_s
+    for reason, now, later in (
+        (Reason.LITTLE_GROUND, "刚刚清空高低，走过的路还在", "3 秒前清空过高低："),
+        (Reason.NEW_ZONE, "刚刚清空，重新开始", "3 秒前清空过："),
+    ):
+        why = Unusable(reason)
+        cleared = replace(found, look=replace(found.look, seen=why), cleared=(at_s, why))
+        assert now in say(cleared, at_s)[0]
+        still = replace(cleared, look=replace(found.look, seen=Unusable(Reason.SHORT_WALK)))
+        still = replace(still, cleared=(at_s - 3, why))
+        assert later in say(still, at_s)[0]
 
 
 def test_a_failed_look_shows_and_the_next_one_goes_on(

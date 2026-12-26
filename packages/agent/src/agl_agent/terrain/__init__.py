@@ -8,7 +8,8 @@
     route = plan_route(chart, chart.to_world((x, y)))    # Route or NoRoute
 
 `camera` turns client pixels into places on the ground, `relief` measures heights from two frames,
-`chart` adds them up into a map, `route` plans on it, `evaluate` scores it on labelled frames. It
+`outline` finds where raised things end in the picture, `chart` adds it all up into a map, `route`
+plans on it, `evaluate` scores it on labelled frames. It
 is perception and planning only: nothing here sends input. `keeper` lets one thread keep a map and
 another show it. The rule agent plans on the map when it is stuck, if that is turned on (Issue
 #180); so `agl_agent.policy` imports this package, never the other way round (Issue #183; only

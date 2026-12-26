@@ -73,6 +73,10 @@ CHARACTER_AREA: Final = (880, 315, 1040, 560)
 On a mount all of it is hidden, as before Issue #184: only one pair of frames shows how far a mount
 reaches, and it is no smaller."""
 NAME_PLATE: Final = (880, 316, 1040, 386)
+ENERGY_BAR: Final = (921, 372, 935, 375)
+"""The left end of the energy bar in the name plate on foot, inside its black frame."""
+ENERGY_BLUE: Final = 60
+"""How much more blue than red its pixels have."""
 ON_FOOT: Final = ((948, 440), (86, 76))
 """What the character hides on foot, besides its name plate: an ellipse (middle, half its width and
 height). It moves with the character; the rest of `CHARACTER_AREA` is ground that can be seen."""
@@ -163,7 +167,26 @@ def shrink(pixels: NDArray[np.uint8], *, mounted: bool = False) -> View | Unusab
         return Unusable(Reason.FRAME_SIZE, f"{width}x{height}")
     small = cv2.resize(pixels, (WIDTH, HEIGHT), interpolation=cv2.INTER_AREA)
     colours = np.asarray(np.ascontiguousarray(small[:, :, :3]), dtype=np.uint8)
-    return View(colours, _grey(colours), TERRAIN_MOUNTED if mounted else TERRAIN)
+    return View(colours, _grey(colours), terrain_in(pixels, mounted=mounted))
+
+
+def terrain_in(pixels: NDArray[np.uint8], *, mounted: bool = False) -> Mask:
+    """`View.terrain` of a whole client frame."""
+    if mounted:
+        return TERRAIN_MOUNTED
+    return TERRAIN if name_plate_up(pixels) else TERRAIN_NO_PLATE
+
+
+def name_plate_up(pixels: NDArray[np.uint8]) -> bool:
+    """Whether the character on foot has its name plate: the game's settings can turn it off (Issue
+    #188). Told by the blue of its energy bar; the left end, which goes last.
+
+    Taking a plate for none does little harm: it stands still in the picture, so `measure` never
+    takes it for terrain."""
+    x1, y1, x2, y2 = ENERGY_BAR
+    bar = pixels[y1:y2, x1:x2, :3].astype(np.int16)
+    blue, red = bar[..., 0], bar[..., 2]
+    return bool((blue - red > ENERGY_BLUE).mean() > 0.5)
 
 
 def _grey(colours: Image) -> Image:
@@ -190,15 +213,16 @@ def _hud_mask() -> Mask:
     return _uncovered(np.asarray(covered, dtype=np.uint8))
 
 
-def _character_mask(*, mounted: bool) -> Mask:
+def _character_mask(*, mounted: bool, plate: bool = True) -> Mask:
     """True where the character leaves the picture free."""
     covered = np.zeros((HEIGHT * SHRINK, WIDTH * SHRINK), dtype=np.uint8)
     if mounted:
         x1, y1, x2, y2 = CHARACTER_AREA
         covered[y1:y2, x1:x2] = 1
     else:
-        x1, y1, x2, y2 = NAME_PLATE
-        covered[y1:y2, x1:x2] = 1
+        if plate:
+            x1, y1, x2, y2 = NAME_PLATE
+            covered[y1:y2, x1:x2] = 1
         cv2.ellipse(covered, ON_FOOT[0], ON_FOOT[1], 0, 0, 360, 1, cv2.FILLED)
     return _uncovered(covered)
 
@@ -220,6 +244,8 @@ NO_HUD: Final = _hud_mask()
 """False where the HUD is."""
 TERRAIN: Final[Mask] = NO_HUD & _character_mask(mounted=False)
 """False where the HUD or the character on foot is: those pixels are never terrain."""
+TERRAIN_NO_PLATE: Final[Mask] = NO_HUD & _character_mask(mounted=False, plate=False)
+"""The same without its name plate."""
 TERRAIN_MOUNTED: Final[Mask] = NO_HUD & _character_mask(mounted=True)
 """The same on a mount."""
 

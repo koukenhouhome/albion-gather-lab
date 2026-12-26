@@ -41,6 +41,9 @@ step aside before handing back is for nodes the character's own name plate hides
 At the end of a way of the obstacle map the character may stand right before its target and hide it
 (Issue #184). The remembered place is not exact enough to click then: beside a rock the click lands
 on the rock. So it steps off first, once for each way, and clicks the node where it is seen.
+With the map it does the same when it stands still beside a target it clicked and does not see it
+(Issue #188): waiting out `reach_grace_s` brings nothing. And when the way ends with the target just
+outside the area it may click, it walks closer first instead of giving up.
 
 The machine is plain logic over the snapshots, node observations, picture shifts and ground
 likenesses the caller passes in, with the snapshots' monotonic clock; it sends nothing
@@ -109,6 +112,7 @@ class Rule(StrEnum):
     DETOUR_RIGHT = "detour_right"
     DETOUR_ROUTE = "detour_route"
     STEP_OFF_TARGET = "step_off_target"
+    WALK_CLOSER = "walk_closer"
     CLICK_AFTER_DETOUR = "click_after_detour"
     DETOUR_FAILED = "detour_failed"
     GATHER_NEVER_STARTED = "gather_never_started"
@@ -198,6 +202,11 @@ class GatherParams:
     max_routes: int = 4
     """Ways from the obstacle map to try for one target before the two sides (#180). There are none
     unless the loop was started with the map."""
+    hidden_s: float = 1.5
+    """With the obstacle map: standing still this long beside the target without seeing it, the
+    character hides it, and steps off it (#188)."""
+    max_closer: int = 2
+    """With the obstacle map: walk closer to a target outside `CLICK_AREA` this many times."""
     max_give_ups: int = 3
     """This many targets given up in a row: hand back (criterion 7)."""
     blacklist_ttl_s: float = 300.0
@@ -236,6 +245,7 @@ class GatherParams:
             self.channeling_timeout_s,
             self.gather_timeout_s,
             self.undecided_s,
+            self.hidden_s,
         )
         if any(value <= 0 for value in positive):
             raise ValueError("times and distances must be positive")
@@ -300,6 +310,8 @@ class Sight:
     route: tuple[ClientPoint, ...] = ()
     """The way round to `GatherMachine.route_query`'s goal by the obstacle map (#180), if any."""
     route_note: str = ""
+    with_map: bool = False
+    """Whether the run uses the obstacle map at all."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,7 +354,9 @@ class _Target:
     way_again: bool = False
     """A refused click of the way may be tried once more."""
     stepped_off: bool = False
-    """Whether it stepped off the target at the end of this way."""
+    """Whether it stepped off the target at the end of this way, or before the first one."""
+    closer: int = 0
+    """How often it walked closer because the target was outside the area to click."""
     order: tuple[Side, Side] | None = None
     """The sides in the order to try them; None until it is stuck for the first time."""
     order_why: str = ""
@@ -454,6 +468,9 @@ class GatherMachine:
         if sight.new_frame and transition_cause(sight.snapshot) is None:
             odometer = odometer.after(sight.shift)  # where the step will take the character to be
         player, target = self.params.player, self._target
+        if self._hides_target(sight, odometer):
+            underfoot = tuple(ClientPoint(x=player.x + x, y=player.y + y) for x, y in UNDERFOOT)
+            return GroundQuery(tuple(self._aside_points().values()), underfoot)
         if self._mode is Mode.APPROACH and target is not None and target.order is None:
             points = self._detour_points(odometer, target.place)
             places = tuple(point for point in points.values() if point is not None)
@@ -709,6 +726,15 @@ class GatherMachine:
                 sight,
                 now,
             )
+        if self._hides_target(sight, self._odometer):
+            step = self._step_off(
+                target,
+                sight,
+                now,
+                f"no walking for {(now - leg.last_move_ns) / 1e9:.1f} s and no cast bar",
+            )
+            if step is not None:
+                return step
         distance = self._odometer.position.distance(target.place)
         grace = (
             self.params.reach_grace_s if distance <= self.params.reach_px else self.params.stuck_s
@@ -801,13 +827,34 @@ class GatherMachine:
             and self.position.distance(target.place) <= self.params.reach_px
         )
 
+    def _hides_target(self, sight: Sight, odometer: Odometer) -> bool:
+        """With the obstacle map: whether the character stands still beside the target it clicked
+        and hides it, and has not stepped off it yet."""
+        target, leg, now = self._target, self._leg, sight.snapshot.ts.monotonic_ns
+        return (
+            sight.with_map
+            and self._mode is Mode.APPROACH
+            and target is not None
+            and leg is not None
+            and sight.nodes is not None
+            and not target.stepped_off
+            and now - leg.last_move_ns >= self.params.hidden_s * 1e9
+            and odometer.position.distance(target.place) <= self.params.reach_px
+            and self._rematch(sight.nodes, *odometer.to_client(target.place)) is None
+        )
+
     def _step_off_target(self, target: _Target, sight: Sight, now: int) -> Step | None:
-        """Walk a little when the character hides the target; None when it does not, or when every
-        way off leads onto another node."""
+        """`_step_off` at the end of the way; None when the character does not hide the target."""
         if sight.nodes is None or not self._may_step_off(target):
             return None
         if self._rematch(sight.nodes, *self._odometer.to_client(target.place)) is not None:
             return None
+        return self._step_off(target, sight, now, "at the end of the way")
+
+    def _step_off(self, target: _Target, sight: Sight, now: int, when: str) -> Step | None:
+        """Walk a little, off a target the character hides; None when every way off leads onto
+        another node."""
+        assert sight.nodes is not None
         nodes = [node.box.center for node in sight.nodes.nodes]
         points = {
             way: point
@@ -817,14 +864,16 @@ class GatherMachine:
         if not points:
             return None
         way, seen = _most_like_ground(points, sight.ground)
-        target.stepped_off = True
+        self._mode = Mode.DETOUR
+        self._detoured_on_foot = not sight.mounted
+        target.on_way = target.stepped_off = True
         self._leg = _Leg(now, now, self.position)
         return Step(
             (
                 Click(
                     points[way],
                     "step off the target, which the character hides",
-                    f"{Rule.STEP_OFF_TARGET}: at the end of the way, the target "
+                    f"{Rule.STEP_OFF_TARGET}: {when}, the target "
                     f"{self.position.distance(target.place):.0f} px away but not in sight; "
                     f"{self.params.step_aside_px:g} px {way}; likeness to the ground at the "
                     f"feet: {seen}",
@@ -1060,6 +1109,9 @@ class GatherMachine:
         elif clickable(tx, ty):
             at = ClientPoint(x=round(tx), y=round(ty))
         else:
+            step = self._walk_closer(target, sight, now)
+            if step is not None:
+                return step
             return self._give_up(
                 Rule.TARGET_OFF_SCREEN,
                 f"the target at {target.place} is at "
@@ -1073,6 +1125,51 @@ class GatherMachine:
             now,
             "click the target node again",
             f"{reason}; target at client ({at.x}, {at.y}){seen}",
+        )
+
+    def _walk_closer(self, target: _Target, sight: Sight, now: int) -> Step | None:
+        """After a way of the obstacle map: walk towards a target outside the area to click, until
+        it is within reach; None when it did so often enough, or a node lies there."""
+        if target.routes == 0 or target.closer >= self.params.max_closer:
+            return None
+        player = self.params.player
+        tx, ty = self._odometer.to_client(target.place)
+        length = math.hypot(tx - player.x, ty - player.y)
+        x1, y1, x2, y2 = CLICK_AREA
+        share = 1 - self.params.reach_px / max(length, 1.0)
+        for at, to, low, high in ((player.x, tx, x1, x2), (player.y, ty, y1, y2)):
+            if not low <= to <= high:
+                share = min(share, ((low if to < low else high) - at) / (to - at))
+        # Rounded towards the character, so that it stays inside the area.
+        point = ClientPoint(
+            x=player.x + math.trunc((tx - player.x) * share),
+            y=player.y + math.trunc((ty - player.y) * share),
+        )
+        nodes = () if sight.nodes is None else sight.nodes.nodes
+        if (
+            share <= 0
+            or not clickable(point.x, point.y)
+            or any(_distance(point, n.box.center) <= self.params.rematch_px for n in nodes)
+        ):
+            return None
+        target.closer += 1
+        target.way.clear()
+        target.waypoint = self._odometer.to_world(point)
+        target.on_way, target.way_again = True, False
+        self._mode = Mode.DETOUR
+        self._detoured_on_foot = not sight.mounted
+        self._leg = _Leg(now, now, self.position)
+        return Step(
+            (
+                Click(
+                    point,
+                    "walk closer to the target, which is outside the area to click",
+                    f"{Rule.WALK_CLOSER}: the target is at client ({tx:.0f}, {ty:.0f}); "
+                    f"{length * share:.0f} px towards it; try {target.closer} of "
+                    f"{self.params.max_closer}",
+                    "the target comes into the area to click",
+                ),
+            )
         )
 
     def _rematch(self, nodes: NodeObservations | None, x: float, y: float) -> DetectedNode | None:

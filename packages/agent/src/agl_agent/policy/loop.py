@@ -233,7 +233,9 @@ def gather_step(
     """One step of the gathering rules on `look`, carried out."""
     frame = look.frame
     on_mount = frame is not None and frame.pixels.shape[1::-1] == FRAME_SIZE and mounted(frame)
-    sight = Sight(look.snapshot, nodes, new_frame, shift, mounted=on_mount)
+    sight = Sight(
+        look.snapshot, nodes, new_frame, shift, mounted=on_mount, with_map=ways is not None
+    )
     query = None if look.frame is None else machine.ground_query(sight)
     if look.frame is not None and query is not None:
         sight = replace(sight, ground=likeness(look.frame.pixels, query))

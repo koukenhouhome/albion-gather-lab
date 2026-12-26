@@ -27,10 +27,8 @@ ROOT = Path(__file__).parents[3]
 def test_the_catalog_and_the_code_agree() -> None:
     catalog = load_catalog()
     assert problems(catalog) == []
-    assert {family: len(rules) for family, rules in catalog.rules.items()} == {
-        "gather": 25,
-        "fight": 14,
-        "defence": 10,
+    assert {family: set(rules) for family, rules in catalog.rules.items()} == {
+        family: set(names) for family, names in RULES.items()
     }
 
 
