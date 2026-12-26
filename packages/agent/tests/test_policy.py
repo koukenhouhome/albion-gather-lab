@@ -707,6 +707,15 @@ def test_gathering_that_starts_on_the_way_is_not_interrupted() -> None:
     assert d.run(2.0, target, game=GATHERING) == []
 
 
+def test_a_cast_bar_on_a_side_detour_changes_nothing() -> None:
+    d = Driver()  # without the obstacle map
+    target = [live(1300, 470)]
+    click(d.see(target))
+    assert click(d.run(1.5, target)[0]).reason.startswith(Rule.DETOUR_LEFT)
+    d.see(target, game=GATHERING)
+    assert d.machine.mode is Mode.DETOUR
+
+
 def test_a_refused_click_does_not_mean_something_stands_there() -> None:
     d = Driver()
     target, way = [live(1300, 470)], (ClientPoint(x=960, y=620), ClientPoint(x=1300, y=620))

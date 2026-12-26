@@ -573,7 +573,8 @@ class GatherMachine:
             case Mode.APPROACH:
                 return self._approach(sight, now)
             case Mode.DETOUR:
-                if game == GATHERING:  # the way led to the node, and its last place lay on it
+                if game == GATHERING and self._target is not None and self._target.on_way:
+                    # The way led to the node, and its last place lay on it.
                     return self._join_gathering(sight, now)
                 return self._detour(sight, now)
             case Mode.GATHER:
