@@ -197,6 +197,8 @@ class GatherParams:
     the remembered place was 113 px off with the node in plain view (#179)."""
     way_reach_px: float = 45.0
     """This close to a place of the way, go on to the next one."""
+    way_still_s: float = 0.4
+    """There, stand still this long before the next click."""
     max_routes: int = 2
     """Ways from the obstacle map to try for one target before the two sides (#180). There are none
     unless the loop was started with the map."""
@@ -329,6 +331,8 @@ class _Target:
     """Ways of the obstacle map tried so far."""
     way: list[WorldPoint] = field(default_factory=list[WorldPoint])
     """The rest of the obstacle map's way after `waypoint`."""
+    way_again: bool = False
+    """A refused click of the way may be tried once more."""
     order: tuple[Side, Side] | None = None
     """The sides in the order to try them; None until it is stuck for the first time."""
     order_why: str = ""
@@ -688,6 +692,10 @@ class GatherMachine:
         assert leg is not None
         if self._click_refused:  # that side is used up: the other one, or give up
             self._click_refused = False
+            if target.waypoint is not None and target.way_again:
+                target.way_again = False
+                target.way.insert(0, target.waypoint)  # once more, with a newer picture
+                return self._along_the_way(target, leg, now) or Step()
             target.way.clear()
             return self._detour_or_give_up(sight, now, "the click on the detour point was refused")
         step = self._along_the_way(target, leg, now)
@@ -709,10 +717,12 @@ class GatherMachine:
         """The next click of the obstacle map's way, once this one is reached or walking stopped."""
         if not target.way or target.waypoint is None:
             return None
-        still_ns = now - leg.last_move_ns
+        # Never while the picture still moves: the input layer refuses such a click.
+        near = self.position.distance(target.waypoint) <= self.params.way_reach_px
+        settle_s = self.params.way_still_s if near else self.params.detour_settle_s
         if (
-            self.position.distance(target.waypoint) > self.params.way_reach_px
-            and still_ns < self.params.detour_settle_s * 1e9
+            now - leg.last_move_ns < settle_s * 1e9
+            and now - leg.clicked_ns < self.params.detour_max_s * 1e9
         ):
             return Step()
         x, y = self._odometer.to_client(target.way[0])
@@ -831,6 +841,7 @@ class GatherMachine:
             self._mode = Mode.DETOUR
             self._detoured_on_foot = not sight.mounted
             target.stuck_at = target.stuck_at or self.position
+            target.way_again = True
             target.waypoint, *target.way = map(self._odometer.to_world, sight.route)
             self._leg = _Leg(clicked_ns=now, last_move_ns=now)
             return Step(

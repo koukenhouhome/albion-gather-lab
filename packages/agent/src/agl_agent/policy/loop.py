@@ -54,13 +54,13 @@ TICK_S: Final = 0.25
 LOWEST_WALKED: Final = -0.055
 HIGHEST_WALKED: Final = 0.02
 """Heights that turned out to be passable, from 144 places measured before the character walked
-over them (docs/trials/2026-12-26-terrain-detour.md). High ones stay obstacles."""
+over them (docs/trials/2026-12-26-terrain-detour.md)."""
 MIN_OBSTACLE_CELLS: Final = 8
 WALKED_PX: Final = 15.0
 BUMP_AHEAD_PX: Final = 100.0
 BUMP_PX: Final = 85.0
 """Where the character is stopped, something about this big stands this far ahead, whatever the
-parallax says: at night a boulder in the shade measures as flat ground (`recordings/i180/s30-02`)."""
+parallax says: a boulder in the shade measures as flat ground (`recordings/i180/s30-02`)."""
 TERRAIN_VAR: Final = "AGL_TERRAIN_DETOUR"
 """1: go round obstacles by the parallax map first (#180). Off by default: an experiment."""
 
