@@ -80,7 +80,8 @@ def test_the_map_is_drawn_over_the_frame_shown(rig: WorkbenchRig, client: TestCl
     blue, green, red, alpha = (int(v) for v in picture[230, 200])
     assert green > max(blue, red)  # flat ground
     assert 0 < alpha < 255
-    assert picture[340, 320, 3] == 0  # the skill bar stays clear
+    assert picture[1031 // 3, 932 // 3, 3] == 0  # a skill stays clear
+    assert picture[1040 // 3, 1400 // 3, 3] > 0  # the ground beside the skill bar does not
     assert client.get("/live/terrain.png?frame=99999").status_code == 404
 
 

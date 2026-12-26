@@ -22,7 +22,7 @@ from numpy.typing import NDArray
 
 from agl_agent.policy.motion import PanEstimator, Shift
 from agl_agent.terrain import Chart, Ground, Reason, Relief, Source, TerrainMapper, Unusable
-from agl_agent.terrain.relief import FRAME_SIZE, GROUND, HEIGHT, SHRINK, TERRAIN, WIDTH
+from agl_agent.terrain.relief import GROUND, TERRAIN
 from agl_io.capture import Frame
 
 LOOK_PERIOD_S: Final = 0.25
@@ -224,14 +224,13 @@ def overlay_png(chart: Chart, shift: Shift) -> bytes:
     """The map as a transparent picture over a frame that shows it `shift` client pixels further.
 
     A pixel of that frame shows the ground that the chart's own frame showed `shift` before it.
-    Drawn on the shrunken view the map is made from; the HUD and the skill bar stay clear."""
+    Drawn on the shrunken view the map is made from; the HUD and the character stay clear."""
     at = np.array([chart.character.x - shift.dx, chart.character.y - shift.dy])
     rows, columns, inside = chart.index(GROUND.astype(np.float64) + at)
     what: NDArray[np.uint8] = np.where(inside, chart.cells[rows, columns], Ground.UNKNOWN)
     walked = inside & (chart.sources[rows, columns] == Source.WALKED)
-    picture = np.zeros((FRAME_SIZE[1] // SHRINK, WIDTH, 4), np.uint8)
-    picture[:HEIGHT] = COLOURS[np.where(walked, WALKED_COLOUR, what)]
-    picture[:HEIGHT][~TERRAIN] = 0
+    picture = COLOURS[np.where(walked, WALKED_COLOUR, what)]
+    picture[~TERRAIN] = 0
     ok, png = cv2.imencode(".png", picture)
     if not ok:
         raise RuntimeError("could not encode the obstacle map")
