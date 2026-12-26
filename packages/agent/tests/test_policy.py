@@ -1057,6 +1057,43 @@ def test_places_that_are_taken_are_all_kept_off_and_do_not_end_the_run() -> None
     assert seen[-1] == Rule.DETOUR_FAILED
 
 
+def test_a_way_after_being_stopped_keeps_off_the_places_taken_before() -> None:
+    d = at_the_first_place((ClientPoint(x=960, y=620), ClientPoint(x=1200, y=700)))
+    taken = click(d.see()).at
+    d.machine.click_failed(taken=True)
+    anew = (ClientPoint(x=1300, y=650), ClientPoint(x=1400, y=470))
+    click(d.see(route=anew))
+    d.machine.click_sent()
+    d.run(0.75)  # it does not get anywhere
+    assert d.route_query == RouteQuery(ClientPoint(x=1500, y=320), anew[0], (taken,))
+
+
+def test_a_step_off_that_is_taken_says_nothing_about_the_place_it_stands_on() -> None:
+    d, step = at_the_end_of_the_way()
+    assert click(step).reason.startswith(Rule.STEP_OFF_TARGET)
+    d.machine.click_failed(taken=True)
+    click(d.see([live(930, 380)]))
+    d.machine.click_sent()
+    d.run(3.0, [live(930, 380)])
+    assert d.route_query is not None
+    assert d.route_query.avoid == ()
+
+
+def test_a_step_off_that_is_taken_before_any_detour_keeps_the_target() -> None:
+    d = Driver()
+    click(d.see([live(1040, 420)], with_map=True))
+    d.machine.click_sent()
+    off = click(d.run(1.75, with_map=True)[0])  # beside the node, hiding it
+    assert off.reason.startswith(Rule.STEP_OFF_TARGET)
+    d.machine.click_failed(taken=True)
+    again = click(d.see(with_map=True))
+    assert again.reason.startswith(Rule.CLICK_AFTER_DETOUR)
+    d.machine.click_sent()
+    later = [only(s).reason.split(":")[0] for s in d.run(12.0, with_map=True)]
+    assert later[0] in (Rule.DETOUR_LEFT, Rule.DETOUR_RIGHT)  # on to the counted tries
+    assert Rule.CLICK_NEAREST_NODE not in later
+
+
 def test_a_place_that_is_taken_counts_when_it_is_not_on_the_way_round() -> None:
     d = Driver()
     assert d.run(3.0) != []

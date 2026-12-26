@@ -482,13 +482,14 @@ class GatherMachine:
         target = self._target
         if (
             target is not None
-            and target.detours + target.routes > 0
+            and (target.detours + target.routes > 0 or target.stepped_off)
             and self._mode in (Mode.DETOUR, Mode.APPROACH)
         ):
             self._click_refused = True
             self._place_taken = taken
             if target.on_way and target.waypoint is not None and self._mode is Mode.DETOUR:
-                if not _on_character(self._client(target.waypoint)):
+                # A step off the target was clicked elsewhere than at `waypoint`.
+                if not target.stepped_off and not _on_character(self._client(target.waypoint)):
                     target.keep_off.append(target.waypoint)
                 target.way_again = target.way_again or taken
             self._refused += not taken
@@ -539,24 +540,25 @@ class GatherMachine:
         if target is None or leg is None or target.routes >= self.params.max_routes:
             return None
         goal = self._client(target.place)
+        keep_off = tuple(map(self._client, target.keep_off))
         if self._mode is Mode.APPROACH and now - leg.last_move_ns >= 1e9:
             there = self.position.distance(target.place) <= self.params.reach_px
-            return RouteQuery(goal, None if there else goal)
+            return RouteQuery(goal, None if there else goal, keep_off)
         if self._mode is not Mode.DETOUR or target.waypoint is None:
             return None
         if self._click_refused:
             if not target.on_way or target.stepped_off or not self._may_renew(target):
                 return None
-            return RouteQuery(goal, None, tuple(map(self._client, target.keep_off)))
+            return RouteQuery(goal, None, keep_off)
         if self._fell_short(target, leg, now):
-            return RouteQuery(goal, self._client(target.waypoint))
+            return RouteQuery(goal, self._client(target.waypoint), keep_off)
         if (
             target.way
             and self._ready_for_next(target, leg, now)
             and self._may_renew(target)
             and _on_character(self._client(target.way[0]))
         ):
-            return RouteQuery(goal, None, tuple(map(self._client, target.keep_off)))
+            return RouteQuery(goal, None, keep_off)
         return None
 
     def _may_renew(self, target: _Target) -> bool:
