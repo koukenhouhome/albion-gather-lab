@@ -83,18 +83,25 @@ def _client() -> NDArray[np.float64]:
     return np.dstack([x, y]) + 1
 
 
-def draw(at: tuple[float, float], boxes: tuple[Box, ...] = (), mob: float | None = None) -> Pixels:
+def draw(
+    at: tuple[float, float],
+    boxes: tuple[Box, ...] = (),
+    mob: float | None = None,
+    *,
+    ground: float = 0.0,
+) -> Pixels:
     """The frame when the character stands `at`: every pixel looks up the texture its ray hits.
 
     A top `h` high shows where the ground 1/(1-h) times as far from the camera's foot does, so it
     moves 1/(1-h) times as far; the camera's foot is far below the picture. `mob` draws a rock
-    that is `mob` world pixels to the right of (150, 150), level with the ground.
+    that is `mob` world pixels to the right of (150, 150), level with the ground. The ground, and
+    the boxes on it, are `ground` higher than the character stands, as from a ramp (Issue #190).
     """
     world = to_ground(_client()) + np.array(at)
-    frame = _look_up(SAND, world)
     foot = np.array([at[0], at[1] + 900.0])
+    frame = _look_up(SAND, foot + (world - foot) * (1 - ground))
     for x1, y1, x2, y2, height in sorted(boxes, key=lambda b: b[4]):
-        top = foot + (world - foot) * (1 - height)
+        top = foot + (world - foot) * (1 - ground - height)
         inside = (top[..., 0] > x1) & (top[..., 0] < x2) & (top[..., 1] > y1) & (top[..., 1] < y2)
         frame[inside] = _look_up(ROCK, top)[inside]
     if mob is not None:
@@ -102,6 +109,13 @@ def draw(at: tuple[float, float], boxes: tuple[Box, ...] = (), mob: float | None
         inside = (np.abs(place) < 45).all(axis=-1)
         frame[inside] = _look_up(ROCK, place)[inside]
     return np.asarray(cv2.resize(frame, (1920, 1080), interpolation=cv2.INTER_LINEAR), np.uint8)
+
+
+def top_shows(box: Box, at: tuple[float, float]) -> NDArray[np.float64]:
+    """The ground offset where the middle of a box's top shows, seen from `at` on its own ground."""
+    foot = np.array([at[0], at[1] + 900.0])
+    middle = np.array([(box[0] + box[2]) / 2, (box[1] + box[3]) / 2])
+    return np.asarray(foot + (middle - foot) / (1 - box[4]) - np.array(at), np.float64)
 
 
 def _look_up(texture: Pixels, world: NDArray[np.float64]) -> Pixels:
@@ -237,6 +251,37 @@ def test_too_short_or_long_a_walk_says_nothing(given: tuple[float, float], reaso
     assert "px" in str(result)
 
 
+@pytest.mark.parametrize("climb", [0.05, -0.05])
+def test_a_rock_stands_out_after_a_climb_too(climb: float) -> None:
+    earlier = view(draw((0, 0), (ROCK_RIGHT,), ground=climb))
+    later = view(draw((90, 0), (ROCK_RIGHT,)))
+    # What the odometer sees is the shift of the picture, not the walk: the camera rose as well.
+    growth = climb / (1 - climb)
+    shift = (90 * (1 + growth), -900 * growth)
+    relief = measure(earlier, later, shift)
+    assert isinstance(relief, Relief)
+    assert relief.climb == pytest.approx(climb, abs=0.005)
+    assert relief.walk == shift
+    x, y = to_client(top_shows(ROCK_RIGHT, (90, 0))) // 3
+    rock = relief.height[int(y) - 8 : int(y) + 8, int(x) - 8 : int(x) + 8]
+    assert np.median(rock) == pytest.approx(0.176, abs=0.03)
+    for x, y in ((600, 300), (500, 800), (1300, 850)):  # far from the camera and near it
+        ground = relief.height[y // 3 - 8 : y // 3 + 8, x // 3 - 8 : x // 3 + 8]
+        assert np.median(ground) == pytest.approx(0, abs=0.02), (x, y)
+
+
+def test_level_ground_is_measured_without_a_climb() -> None:
+    relief = measure(view(draw((0, 0))), view(draw((90, 0))), (85, 3))
+    assert isinstance(relief, Relief)
+    assert relief.climb == 0
+    assert relief.walk == pytest.approx((90, 0), abs=0.5)
+
+
+def test_more_than_a_slope_can_do_says_nothing() -> None:
+    relief = measure(view(draw((0, 0), ground=0.25)), view(draw((90, 0))), (90, 0))
+    assert isinstance(relief, Unusable)
+
+
 def test_frames_of_different_places_say_nothing() -> None:
     other = np.random.default_rng(3).integers(0, 255, (1080, 1920, 3), dtype=np.uint8)
     result = measure(view(draw((0, 0))), view(other), (90, 0))
@@ -355,6 +400,30 @@ def test_failures_in_a_row_clear_the_heights_but_not_the_way_walked() -> None:
     # Without a shift the place is lost, and the way with it.
     mapper.see(noise(5), None, 20)
     assert not mapper.chart().cells.any()
+
+
+def test_the_map_goes_on_up_a_slope_with_its_heights_above_the_new_ground() -> None:
+    # Everything in sight lies on a plateau 0.06 high; the character climbs up to it.
+    mapper = TerrainMapper()
+    climbs = [0.06, 0.06, 0.06, 0.05, 0.03, 0.01, 0.0, 0.0]
+    seen = [
+        mapper.see(
+            draw((30.0 * i, 0), (ROCK_RIGHT,), ground=ground),
+            None if i == 0 else Shift(-30, 0),
+            i * 0.25,
+        )
+        for i, ground in enumerate(climbs)
+    ]
+    measured = [relief for relief in seen if isinstance(relief, Relief)]
+    assert any(relief.climb > 0.02 for relief in measured)
+    assert mapper.cleared is None
+    chart = mapper.chart()
+    x, y = top_shows(ROCK_RIGHT, (210, 0))
+    assert chart.at(WorldPoint(210 + x, y))[0] is Ground.OBSTACLE
+    for place in (WorldPoint(-200, 100), WorldPoint(100, 200), WorldPoint(500, 200)):
+        assert chart.at(place)[0] is Ground.GROUND, place
+        row, column, _ = chart.index(np.array([place.x, place.y]))
+        assert chart.heights[row, column] == pytest.approx(0, abs=0.03), place
 
 
 def test_where_the_character_walked_is_ground_whatever_was_measured() -> None:

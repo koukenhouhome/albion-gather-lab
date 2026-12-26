@@ -11,11 +11,13 @@ the pictures are not in `AGL_DATA_ROOT` (CI). The scores on labelled frames take
 import os
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from agl_agent.terrain import Blocked, Ground, NoRoute, Route, Source, plan_route
 from agl_agent.terrain.camera import CHARACTER
 from agl_agent.terrain.evaluate import frames_for, replay
+from agl_agent.terrain.relief import GROUND
 
 RUN = "frames/20261224-082518-9ad6"
 STUCK = (
@@ -32,6 +34,8 @@ RIM = "recordings/i183/s32-01/s32-01-00207.png"
 RAMP = "recordings/i188/s37-01/s37-01-00094.png"
 CLIFF = "recordings/i188/s37-01/s37-01-00120.png"
 """Up a ramp between rocks to a plateau, then on to the edge of a cliff (Issue #188)."""
+FOOT_OF_THE_RAMP = "recordings/i188/s38-01/s38-01-00136.png"
+"""Down the same ramp (Issue #190)."""
 PIT = "recordings/i172/s29-03/s29-03-00090.png"
 
 
@@ -95,6 +99,19 @@ def test_a_ramp_walked_up_is_free_and_the_rocks_beside_it_are_not() -> None:
     assert after.at(beside)[0] is Ground.GROUND
     for rock in ((1212, 801), (1200, 650), (1880, 760)):
         assert after.at(after.to_world(rock))[0] is Ground.OBSTACLE, rock
+
+
+def test_down_a_ramp_the_rocks_and_the_ground_ahead_are_measured() -> None:
+    """Issue #190: the picture had almost nothing measured here, as the camera sank all the way."""
+    mapper = replay(frames_for(_picture(FOOT_OF_THE_RAMP), history=90))
+    chart, outlined = mapper.chart(), mapper.outlined()
+    at = np.array([chart.character.x, chart.character.y])
+    seen = chart.index(GROUND.astype(np.float64) + at)
+    assert (chart.cells[seen[0], seen[1]] != Ground.UNKNOWN).mean() > 0.5
+    for ground in ((1140, 600), (1500, 500), (1200, 750)):
+        assert outlined.at(outlined.to_world(ground))[0] is Ground.GROUND, ground
+    for rock in ((300, 390), (450, 200), (1130, 120)):
+        assert outlined.at(outlined.to_world(rock))[0] is Ground.OBSTACLE, rock
 
 
 def test_a_cliff_stays_an_obstacle_beside_the_way_along_its_edge() -> None:

@@ -11,6 +11,13 @@ walk; something standing `h` high moves by more, in the *same direction*. So for
 
 A mob that walks exactly along the character's own way still looks high or low.
 
+On a slope the character, and the camera with it, also rises or sinks between the frames (Issue
+#190). The ground then does not only shift but grows or shrinks about the point below the camera: a
+ground pixel at `g` moves by `shift + growth * g`. Something standing on it still moves in the
+direction of the ground at its own pixel, only further, so its height is measured as before, against
+the motion of the ground there. This is tried only when the walk alone does not explain the ground,
+so nothing changes on level ground.
+
 Steps: shrink both frames three times, match them with dense optical flow (OpenCV DIS) both ways,
 drop the pixels where the two ways disagree, find the walk most pixels agree on, and measure the
 rest against it. Nothing here guesses: too short a walk, too few matches or too little ground is an
@@ -100,6 +107,14 @@ MIN_GROUND: Final = 0.2
 """Of the matched pixels, how many must agree on the walk."""
 MAX_WALK_ERROR_PX: Final = 45.0
 """How far the walk found may be from the walk given: more is a false match, not a correction."""
+MAX_GROWTH: Final = 0.12
+"""How much the ground may grow or shrink between the frames when the character climbs. On the ramp
+of `i188/s37-01` it was 0.065 at most."""
+GROWTH_STEP: Final = 0.02
+"""The growths tried first; at the edge of the picture half a step moves the ground 10 px, so the
+best one is made exact afterwards."""
+NEAR_GROUND_PX: Final = (24.0, 16.0, 10.0, 7.0, 7.0, 7.0)
+"""Pixels this near to the motion found so far count in each round of making it exact."""
 
 type Image = NDArray[np.uint8]
 type Floats = NDArray[np.float32]
@@ -151,9 +166,14 @@ class Relief:
     """Height above the ground as a share of the camera's height; only where `known`."""
     known: Mask
     walk: tuple[float, float]
-    """The walk as the ground shows it, in world pixels: more exact than the one given."""
+    """The walk as the ground shows it, in world pixels: more exact than the one given. When the
+    character climbed it is the one given, the shift of the picture: how much of that is walk
+    depends on where the camera stands, which is not calibrated, so a way up a slope is drawn a
+    little to one side."""
     ground_share: float
     """Of the matched pixels, how many moved like the ground."""
+    climb: float = 0.0
+    """How far the character rose between the frames, as a share of the camera's height."""
 
     @property
     def walked_px(self) -> float:
@@ -267,9 +287,11 @@ def measure(earlier: View, later: View, walk: tuple[float, float]) -> Relief | U
     if known.sum() < MIN_KNOWN * terrain:
         return Unusable(Reason.FEW_MATCHES, f"{known.sum() / terrain:.0%}")
 
-    found, share = _walk_of_the_ground(
-        np.column_stack((moved_x[known], moved_y[known])), NEARNESS[known], walk
-    )
+    moved = np.column_stack((moved_x[known], moved_y[known]))
+    found, share = _walk_of_the_ground(moved, NEARNESS[known], walk)
+    growth = 0.0
+    if share < MIN_GROUND:
+        found, growth, share = _climb_of_the_ground(moved, GROUND[known], NEARNESS[known], walk)
     if share < MIN_GROUND:
         return Unusable(Reason.LITTLE_GROUND, f"{share:.0%}")
     if math.dist(found, walk) > MAX_WALK_ERROR_PX:
@@ -278,14 +300,38 @@ def measure(earlier: View, later: View, walk: tuple[float, float]) -> Relief | U
     length = math.hypot(*found)
     if length < MIN_WALK_PX:
         return Unusable(Reason.SHORT_WALK, f"{length:.0f} px")
-    along_x, along_y = found[0] / length, found[1] / length
-    along = moved_x * along_x + moved_y * along_y
-    across = (moved_y * along_x - moved_x * along_y) * NEARNESS
+    if growth == 0.0:
+        height, across = _against(moved_x, moved_y, found[0], found[1], length)
+    else:
+        ground_x = found[0] + growth * GROUND[..., 0]
+        ground_y = found[1] + growth * GROUND[..., 1]
+        lengths = np.asarray(np.hypot(ground_x, ground_y), dtype=np.float32)
+        # The growth cancels the shift somewhere: too short a motion there to measure against.
+        known &= lengths >= MIN_WALK_PX
+        lengths = np.maximum(lengths, 1.0)
+        height, across = _against(moved_x, moved_y, ground_x, ground_y, lengths)
     known &= np.abs(across) < MAX_ACROSS_PX
-    height = np.asarray(along / length - 1.0, dtype=np.float32)
     known &= height > LOWEST
     height[~known] = 0.0
-    return Relief(height, known, found, share)
+    if growth == 0.0:
+        return Relief(height, known, found, share)
+    return Relief(height, known, walk, share, climb=growth / (1.0 + growth))
+
+
+def _against(
+    moved_x: Floats,
+    moved_y: Floats,
+    ground_x: float | Floats,
+    ground_y: float | Floats,
+    length: float | Floats,
+) -> tuple[Floats, Floats]:
+    """How much further each pixel moved than the ground does there, as a share of that motion, and
+    how far across it, in client pixels."""
+    along_x, along_y = ground_x / length, ground_y / length
+    along = moved_x * along_x + moved_y * along_y
+    across = (moved_y * along_x - moved_x * along_y) * NEARNESS
+    height = np.asarray(along / length - 1.0, dtype=np.float32)
+    return height, np.asarray(across, dtype=np.float32)
 
 
 def _match(earlier: View, later: View, walk: tuple[float, float]) -> tuple[Floats, Floats, Mask]:
@@ -352,3 +398,54 @@ def _walk_of_the_ground(
             return (float(best[0]), float(best[1])), 0.0
         best = moved[agree].mean(axis=0)
     return (float(best[0]), float(best[1])), float(agree.mean())
+
+
+def _climb_of_the_ground(
+    moved: Floats, ground: Floats, near: Floats, walk: tuple[float, float]
+) -> tuple[tuple[float, float], float, float]:
+    """The shift and the growth of the ground that most pixels share, and the share of pixels with
+    them, for a character that climbed. See the module docstring."""
+    steps = round(MAX_GROWTH / GROWTH_STEP)
+    shift, growth, share = walk, 0.0, 0.0
+    for step in range(-steps, steps + 1):
+        tried = step * GROWTH_STEP
+        without = np.asarray(moved - tried * ground, dtype=np.float32)
+        found, agreed = _walk_of_the_ground(without, near, walk)
+        if agreed > share:
+            shift, growth, share = found, tried, agreed
+
+    sample = slice(None, None, 11)
+    moved, ground, near = moved[sample], ground[sample], near[sample]
+    better = shift, growth
+    for reach in NEAR_GROUND_PX:
+        agree = _moves_so(moved, ground, near, *better, reach)
+        if agree.sum() < 10:
+            break
+        better = _fit(ground[agree], moved[agree])
+    exact = float(_moves_so(moved, ground, near, *better, GROUND_PX).mean())
+    if exact <= share or abs(better[1]) > MAX_GROWTH:
+        return shift, growth, share
+    return *better, exact
+
+
+def _moves_so(
+    moved: Floats,
+    ground: Floats,
+    near: Floats,
+    shift: tuple[float, float],
+    growth: float,
+    reach: float,
+) -> Mask:
+    """Which pixels move by `shift + growth * ground`, within `reach` client pixels."""
+    off = moved - growth * ground - np.array(shift, dtype=np.float32)
+    return np.asarray(np.hypot(off[:, 0], off[:, 1]) * near < reach, dtype=np.bool_)
+
+
+def _fit(ground: Floats, moved: Floats) -> tuple[tuple[float, float], float]:
+    """The least squares (shift, growth) in `moved = shift + growth * ground`."""
+    at, to = np.asarray(ground, dtype=np.float64), np.asarray(moved, dtype=np.float64)
+    middle_at, middle_to = np.average(at, axis=0), np.average(to, axis=0)
+    spread = float(np.sum((at - middle_at) ** 2))
+    growth = float(np.sum((at - middle_at) * (to - middle_to))) / max(spread, 1e-9)
+    shift = middle_to - growth * middle_at
+    return (float(shift[0]), float(shift[1])), growth
