@@ -963,6 +963,24 @@ def test_no_click_of_the_way_lands_on_the_character() -> None:
         here = place
 
 
+def test_beside_a_rock_the_first_click_is_not_on_the_character() -> None:
+    # `recordings/i195/s42-01` at 272 s: clicks on itself were refused or did not walk (#197).
+    chart = chart_of((15, -195, 180, 15))
+    route = plan_route(chart, WorldPoint(195, -270))
+    assert isinstance(route, Route)
+    here, first = chart.character, route.clicks[0]
+    x, y = to_client(np.array([first.x - here.x, first.y - here.y]))
+    assert not (880 <= x <= 1040 and 315 <= y <= 560)
+
+
+def test_a_first_click_off_the_character_does_not_lead_through_the_rock() -> None:
+    chart = chart_of((15, -120, 165, 45))
+    route = plan_route(chart, WorldPoint(135, 105))
+    assert isinstance(route, Route)
+    first_leg = path_of(chart, route)[:60]
+    assert all(chart.at(place)[0] is not Ground.OBSTACLE for place in first_leg)
+
+
 def test_the_way_keeps_off_other_ores_but_not_off_the_one_it_leads_to() -> None:
     def ore(chart: Chart) -> Chart:
         chart.sources[chart.cells == Ground.OBSTACLE] = Source.THING

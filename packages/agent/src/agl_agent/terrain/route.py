@@ -16,6 +16,9 @@ is enough for steps and many times faster (Issue #188).
   (`Source.THING`) does not count. The way keeps off all the others.
 - Each place to click is seen from the one before it, on the ground and clear of the HUD and the
   character, as `agl_agent.click_area.clickable` has it.
+- Right beside an obstacle no straight line leads off the character with room to spare. Then the
+  line only has to keep off the obstacle itself (Issue #197): a click on the character does not
+  walk, or is refused because the picture there keeps changing.
 """
 
 from __future__ import annotations
@@ -102,6 +105,7 @@ def plan_route(chart: Chart, goal: WorldPoint) -> Route | NoRoute:
     chart = _without_goal(chart, aim)
     free = _free(chart, start)
     step = CELL_PX // chart.cell_px
+    bare = _bare(chart, start, step)
     chart, free = _every(chart, step), free[step // 2 :: step, step // 2 :: step]
     start = (start[0] // step, start[1] // step)
     aim = (aim[0] // step, aim[1] // step)
@@ -113,14 +117,14 @@ def plan_route(chart: Chart, goal: WorldPoint) -> Route | NoRoute:
     linked = np.asarray(areas == areas[start], dtype=np.bool_)
     if not (near & linked).any():
         return NoRoute(Blocked.CUT_OFF)
-    return _route(chart, linked, start, _nearest(near & linked, aim))
+    return _route(chart, linked, bare, start, _nearest(near & linked, aim))
 
 
-def _route(chart: Chart, linked: Mask, start: Cell, end: Cell) -> Route:
+def _route(chart: Chart, linked: Mask, bare: Mask, start: Cell, end: Cell) -> Route:
     unknown = np.asarray(chart.cells == Ground.UNKNOWN, dtype=np.bool_)
     unknown &= ~_within(chart, start, START_PX)
     way = _search(_price(linked, unknown), start, end)
-    clicks, length, over_unknown = _straighten(chart, linked, unknown, way)
+    clicks, length, over_unknown = _straighten(chart, linked, bare, unknown, way)
     return Route(clicks, length, over_unknown)
 
 
@@ -153,6 +157,16 @@ def _free(chart: Chart, start: Cell) -> Mask:
     blocked[here] = obstacle[here] > 0
     blocked[_within(chart, start, 1.5 * CELL_PX)] = False
     return ~blocked
+
+
+def _bare(chart: Chart, start: Cell, step: int) -> Mask:
+    """The cells of `_every` that hold nothing of an obstacle, not widened; right at the character
+    all of them, as in `_free`."""
+    obstacle = np.asarray(chart.cells == Ground.OBSTACLE, dtype=np.bool_)
+    obstacle &= ~_within(chart, start, 1.5 * CELL_PX)
+    rows, columns = (length // step for length in obstacle.shape)
+    blocks = obstacle[: rows * step, : columns * step].reshape(rows, step, columns, step)
+    return np.asarray(~blocks.any(axis=(1, 3)), dtype=np.bool_)
 
 
 def _within(chart: Chart, middle: Cell, distance_px: float) -> Mask:
@@ -213,7 +227,7 @@ def _search(price: NDArray[np.float64], start: Cell, end: Cell) -> list[Cell]:
 
 
 def _straighten(
-    chart: Chart, free: Mask, unknown: Mask, way: list[Cell]
+    chart: Chart, free: Mask, bare: Mask, unknown: Mask, way: list[Cell]
 ) -> tuple[tuple[WorldPoint, ...], float, float]:
     """The fewest places that keep to free ground, each clickable from the one before; with the
     length of that way and how much of it is unknown, in world pixels."""
@@ -226,10 +240,15 @@ def _straighten(
         if not options:
             break
         # The furthest one in a straight line that is clear of the character itself, where a click
-        # may not walk; else any in a straight line; else the nearest: a leg along the way.
+        # may not walk; else the nearest one clear of the character that no obstacle itself is
+        # before; else any in a straight line; else the nearest: a leg along the way.
         straight = [i for i in reversed(options) if _open(free, unknown, way, at, i)]
-        clear = (i for i in straight if not _on_itself(here, chart.centre(*way[i])))
-        to = next(clear, straight[0] if straight else options[0])
+        off = [i for i in options if not _on_itself(here, chart.centre(*way[i]))]
+        to = next((i for i in straight if i in off), None)
+        if to is None:
+            to = next((i for i in off if all(bare[c] for c in _line(way[at], way[i]))), None)
+        if to is None:
+            to = straight[0] if straight else options[0]
         place = chart.centre(*way[to])
         line = _line(way[at], way[to])
         leg = here.distance(place)
