@@ -30,9 +30,10 @@ with its height and where that came from.
   than the heights, about as fine as the picture; `Chart` has that finer grid throughout.
 - What looks like an obstacle on too little data is unknown (`OBSTACLE_WEIGHT`).
 - The grid follows the character and has a fixed size; cells not seen for `KEEP_S` are dropped.
+  On a slope the heights already in the map are lowered by as much as the character climbed
+  (`Relief.climb`, Issue #190), so that all of them are above the ground it stands on now.
   A measurement that fails is thrown away and the map stays, but the earlier frames are not
-  compared with again: stepping into a pit or out of it lowers or lifts the camera, and pictures
-  from before and after then never agree. `MAX_MISSES` failures in a row, as on a ramp, clear what
+  compared with again. `MAX_MISSES` failures in a row, as in the middle of a ramp, clear what
   was measured, but not where the character walked: the picture's shift still tells its place
   (Issue #188). A new zone or a frame whose shift is unknown clear everything.
   `TerrainMapper.cleared` says why.
@@ -254,6 +255,8 @@ class Chart:
 class _Key:
     view: View
     at: WorldPoint
+    level: float
+    """How high the character stood, as a share of the camera's height (`TerrainMapper._level`)."""
 
 
 @dataclass(slots=True)
@@ -302,6 +305,8 @@ class TerrainMapper:
         """Where the outlines were last drawn; None when something was measured since."""
         self._now_s = -math.inf
         self._misses = 0
+        self._level: float = 0.0
+        """How high the character stands, from where the map began; the heights are above it."""
         self._marked = self._at
         """Up to where the character's way is marked on the map."""
 
@@ -382,13 +387,13 @@ class TerrainMapper:
                 self._start(view, relief.reason, at_s)
                 return relief
             self._keys.clear()
-        self._keys.append(_Key(view, self._at))
+        self._keys.append(_Key(view, self._at, self._level))
         return relief
 
     def _start(self, view: View, reason: Reason, at_s: float) -> Unusable:
         self._view = view
         self._now_s = at_s
-        self._keys.append(_Key(view, self._at))
+        self._keys.append(_Key(view, self._at, self._level))
         return Unusable(reason)
 
     def _measure(self, view: View) -> Relief | Unusable:
@@ -400,7 +405,14 @@ class TerrainMapper:
         relief = measure(key.view, view, (self._at.x - key.at.x, self._at.y - key.at.y))
         if isinstance(relief, Relief):
             self._at = WorldPoint(key.at.x + relief.walk[0], key.at.y + relief.walk[1])
+            self._stand_at(key.level + relief.climb)
         return relief
+
+    def _stand_at(self, level: float) -> None:
+        """The character stands this high now: the heights so far are above another ground."""
+        if level != self._level:
+            self._sum -= self._weight * np.float32(level - self._level)
+            self._level = level
 
     def _follow(self) -> None:
         """Move the grid so that the character is in the middle again."""
