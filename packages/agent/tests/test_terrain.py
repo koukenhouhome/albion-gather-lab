@@ -976,15 +976,15 @@ def test_beside_a_rock_the_first_click_is_not_on_the_character() -> None:
 def test_with_the_way_hugging_a_rock_the_character_steps_out_first() -> None:
     # `recordings/i199/s44-01` at 154.5 s: no place of the way would do, the open ground beside it
     # would (#199).
-    chart = chart_of((-15, -195, 30, 0))
-    route = plan_route(chart, WorldPoint(-75, -255))
+    chart = chart_of((-210, -75, 30, -45))
+    route = plan_route(chart, WorldPoint(-75, -390))
     assert isinstance(route, Route)
     here = chart.character
     for place in route.clicks:
         x, y = to_client(np.array([place.x - here.x, place.y - here.y]))
         assert not (880 <= x <= 1040 and 315 <= y <= 560)
         here = place
-    assert route.clicks[-1].distance(WorldPoint(-75, -255)) <= 75
+    assert route.clicks[-1].distance(WorldPoint(-75, -390)) <= 75
     assert all(chart.at(p)[0] is not Ground.OBSTACLE for p in path_of(chart, route))
 
 
