@@ -18,6 +18,9 @@ same rectangle (decision of 2026-12-24 in #80).
 Next to the tree's verdict the page shows what the fast look at the health bars read last
 (`agl_workbench.combat`, Issue #134): it runs whether or not a page is open.
 
+With "show the obstacle map" ticked the page asks for `agl_workbench.terrain_live` too (Issue
+#178); without it nothing of that runs.
+
 The last `LOOKS_KEPT` looks keep their raw frame, so that the frame on the page, or one the timeline
 has just listed, can still be marked as misjudged (Issue #79). Marking holds the frame (`hold`)
 while the user fills in the form: at most `HELD_KEPT` frames, for `HOLD_S`. Both are bounded, about
@@ -47,6 +50,7 @@ from agl_workbench.fight_shadow import ShadowView
 from agl_workbench.screenshot import JPEG_QUALITY
 from agl_workbench.service import Peek, Workbench
 from agl_workbench.status import ZoneStatus
+from agl_workbench.terrain_live import TerrainView
 
 TIMELINE_S: Final = 600
 """How far back the timeline of state changes reaches."""
@@ -55,6 +59,8 @@ THUMB_SIZE: Final = (480, 270)
 LOOKS_KEPT: Final = 15
 """How many of the last looks keep their picture, raw and as a thumbnail: a page always gets the
 thumbnail of the frame it describes, and a change on the timeline can be marked for some seconds."""
+OVERLAYS_KEPT: Final = 3
+"""The page asks for the picture of the obstacle map right after the fragment that names it."""
 HELD_KEPT: Final = 3
 """How many frames may be held for the marking form at once; the oldest is let go."""
 HOLD_S: Final = 600
@@ -230,6 +236,8 @@ class LiveView:
     combat: tuple[CombatLine, ...] = ()
     hits: tuple[HitLine, ...] = ()
     """Newest first."""
+    terrain: TerrainView | None = None
+    """The obstacle map over this frame; None when the page did not ask for it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,6 +289,8 @@ class LiveMonitor:
         """By frame id, oldest first, at most `LOOKS_KEPT`."""
         self._held: OrderedDict[int, tuple[int, Look]] = OrderedDict()
         """By frame id: (held since, look), the longest held first, at most `HELD_KEPT`."""
+        self._overlays: OrderedDict[int, bytes] = OrderedDict()
+        """The obstacle map over the last frames shown, by frame id, at most `OVERLAYS_KEPT`."""
         self._stop = threading.Event()
         self._watcher: threading.Thread | None = None
         self._layers = _layer_of_states()
@@ -294,9 +304,12 @@ class LiveMonitor:
         if watcher is not None:
             watcher.join(timeout=5)
 
-    def view(self) -> LiveView:
-        """Look now (or reuse the last look of the same frame) and describe it."""
+    def view(self, *, terrain: bool = False) -> LiveView:
+        """Look now (or reuse the last look of the same frame) and describe it, with the obstacle
+        map if asked."""
         self._asked()
+        if terrain:
+            self._workbench.terrain.ask()
         peek = self._look()
         # Age from now, not from the look: a reused look of a frame that stopped coming must
         # show the frame growing old (capture stalled), not frozen at its first age.
@@ -339,7 +352,22 @@ class LiveMonitor:
                 )
                 for hit in combat.hits[:HITS_SHOWN]
             ),
+            terrain=self._terrain(frame) if terrain and frame is not None else None,
         )
+
+    def _terrain(self, frame: Frame) -> TerrainView:
+        found = self._workbench.terrain.view(frame)
+        if found.overlay is not None:
+            with self._lock:
+                self._overlays[frame.meta.frame_id] = found.overlay
+                while len(self._overlays) > OVERLAYS_KEPT:
+                    self._overlays.popitem(last=False)
+        return found
+
+    def overlay(self, frame_id: int) -> bytes | None:
+        """The obstacle map drawn for a frame shown just now, as a PNG."""
+        with self._lock:
+            return self._overlays.get(frame_id)
 
     def thumbnail(self, frame_id: int | None = None) -> tuple[int, bytes] | None:
         """The JPEG of a frame looked at lately, by default the last one, with its frame id; None

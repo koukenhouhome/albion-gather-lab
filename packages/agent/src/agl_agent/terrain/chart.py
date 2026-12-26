@@ -13,9 +13,14 @@ with its height and where that came from.
   A ramp to another level counts as an obstacle too.
 - Colour (`_by_colour`) only fills cells the parallax left unknown, only in the current picture,
   and only when that colour clearly belongs to one side; it never changes a measured cell.
-- The grid follows the character and has a fixed size; cells not seen for `KEEP_S` are dropped,
-  and a new zone or a lost position (a frame whose shift is unknown, or ground that is not where
-  the shifts say) clears everything.
+- Where the character itself walked is ground, whatever the heights and colours say (Issue #178):
+  a shallow pit looks like an obstacle until somebody has walked through it.
+- What looks like an obstacle on too little data is unknown (`OBSTACLE_WEIGHT`).
+- The grid follows the character and has a fixed size; cells not seen for `KEEP_S` are dropped.
+  A measurement that fails is thrown away and the map stays, but the earlier frames are not
+  compared with again: stepping into a pit or out of it lowers or lifts the camera, and pictures
+  from before and after then never agree. `MAX_MISSES` failures in a row, a new zone or a frame
+  whose shift is unknown clear everything. `TerrainMapper.cleared` says why.
 
 Coordinates: `WorldPoint` in world pixels, relative to where this mapper started (or was last
 cleared). The mapper keeps its own position, corrected by the ground itself at every measurement;
@@ -73,6 +78,23 @@ ROLLING_HEIGHT: Final = 0.03
 """Ground may rise and fall this much over the picture (`_bumps`)."""
 ROLLING_CELLS: Final = 14.0
 """How far around a cell its level is taken from: the sigma of the weights, in cells."""
+OBSTACLE_WEIGHT: Final = 0.5
+"""A cell needs this much weight (`_add`: 1 is a walk of 100 px) to count as an obstacle, else it is
+unknown. The first measurement after a start is over some 55 px (0.3): one error in the walk then
+tilts half the picture into an obstacle."""
+CLEAR_HEIGHT: Final = 0.1
+"""Beyond this, up or down, a cell is an obstacle on any weight. On the frame where that error was
+seen (`i172/s29-03`) it made ground look up to 0.08 high; the mountain there began at 0.1."""
+MAX_MISSES: Final = 4
+"""This many measurements in a row that fail mean the position is lost: about a second of walking.
+Stepping into a pit or out of it takes two."""
+WALKED_PX: Final = 20.0
+"""Cells whose middle the character passed within this distance count as walked: a little less than
+half its width, so that a rock it brushed past stays one."""
+MIDDLES: Final[Points] = (
+    np.dstack(np.meshgrid(np.arange(SIZE), np.arange(SIZE))).astype(np.float64) + 0.5
+)
+"""The middle of each cell as (column, row), in cells from the corner of the grid."""
 MIN_PIXELS: Final = 4
 """Pixels of the shrunken frame a cell needs in one measurement (it covers about 25)."""
 
@@ -97,6 +119,8 @@ class Source(IntEnum):
     NONE = 0
     PARALLAX = 1
     COLOUR = 2
+    WALKED = 3
+    """The character has been there."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +184,8 @@ class TerrainMapper:
 
     def __init__(self) -> None:
         self._zone: str | None = None
+        self.cleared: tuple[float, Unusable] | None = None
+        """When, and why, the map was last cleared; None when it never was."""
         self._clear()
 
     def _clear(self) -> None:
@@ -170,6 +196,15 @@ class TerrainMapper:
         self._weight = np.zeros((SIZE, SIZE), dtype=np.float32)
         self._sum = np.zeros((SIZE, SIZE), dtype=np.float32)
         self._seen_s = np.full((SIZE, SIZE), -math.inf, dtype=np.float64)
+        self._walked_s = np.full((SIZE, SIZE), -math.inf, dtype=np.float64)
+        self._misses = 0
+        self._marked = self._at
+        """Up to where the character's way is marked on the map."""
+
+    def _lose(self, why: Unusable, at_s: float) -> Unusable:
+        self._clear()
+        self.cleared = (at_s, why)
+        return why
 
     @property
     def character(self) -> WorldPoint:
@@ -185,8 +220,7 @@ class TerrainMapper:
         """
         view = shrink(pixels)
         if isinstance(view, Unusable):
-            self._clear()
-            return view
+            return self._lose(view, at_s)
         return self.see_view(view, shift, at_s, zone)
 
     def see_view(
@@ -195,29 +229,35 @@ class TerrainMapper:
         """`see` for a frame that is already shrunk."""
         if zone is not None:
             if self._zone is not None and zone != self._zone:
-                self._clear()
+                self._lose(Unusable(Reason.NEW_ZONE, zone), at_s)
             self._zone = zone
         if self._view is None:
             return self._start(view, Reason.FIRST_FRAME)
         if shift is None:
-            self._clear()
-            return self._start(view, Reason.LOST)
+            why = self._lose(Unusable(Reason.LOST), at_s)
+            self._start(view, Reason.LOST)
+            return why
 
         self._view = view
         self._at = WorldPoint(self._at.x - shift.dx, self._at.y - shift.dy)
         self._forget(at_s)
         since = self._keys[-1].at.distance(self._at)
         if since < KEY_STEP_PX:
+            self._mark_walked(at_s)
             return Unusable(Reason.SHORT_WALK, f"{since:.0f} px since the last measurement")
         relief = self._measure(view)
+        self._follow()
+        self._mark_walked(at_s)
         if isinstance(relief, Relief):
-            self._follow()
+            self._misses = 0
             self._add(relief, at_s)
         elif relief.reason not in (Reason.SHORT_WALK, Reason.LONG_WALK):
-            # The ground is not where the shifts say it is: the position is lost.
-            self._clear()
-            self._start(view, relief.reason)
-            return relief
+            self._misses += 1
+            if self._misses >= MAX_MISSES:
+                self._lose(relief, at_s)
+                self._start(view, relief.reason)
+                return relief
+            self._keys.clear()
         self._keys.append(_Key(view, self._at))
         return relief
 
@@ -250,6 +290,16 @@ class TerrainMapper:
         self._weight = _moved(self._weight, rows, columns, 0.0)
         self._sum = _moved(self._sum, rows, columns, 0.0)
         self._seen_s = _moved(self._seen_s, rows, columns, -math.inf)
+        self._walked_s = _moved(self._walked_s, rows, columns, -math.inf)
+
+    def _mark_walked(self, at_s: float) -> None:
+        """Mark the way since the last mark, a straight line."""
+        start, self._marked = self._marked, self._at
+        way = np.array([self._at.x - start.x, self._at.y - start.y])
+        middles = (MIDDLES + np.array(self._corner)) * CELL_PX - np.array([start.x, start.y])
+        share = (middles @ way) / max(float(way @ way), 1e-9)
+        off = middles - np.clip(share, 0.0, 1.0)[..., None] * way
+        self._walked_s[np.hypot(off[..., 0], off[..., 1]) <= WALKED_PX] = at_s
 
     def _add(self, relief: Relief, at_s: float) -> None:
         where = self._cells_of_pixels()[relief.known]
@@ -276,6 +326,7 @@ class TerrainMapper:
         old = self._seen_s < at_s - KEEP_S
         self._weight[old] = 0.0
         self._sum[old] = 0.0
+        self._walked_s[self._walked_s < at_s - KEEP_S] = -math.inf
 
     def chart(self) -> Chart:
         """The map as it is now, with the last frame's colours for the cells left unknown."""
@@ -286,10 +337,16 @@ class TerrainMapper:
         bumps = _bumps(heights)
         cells = np.zeros((SIZE, SIZE), dtype=np.uint8)
         cells[measured] = Ground.GROUND
-        cells[measured & (np.abs(np.nan_to_num(bumps)) > OBSTACLE_HEIGHT)] = Ground.OBSTACLE
-        sources = np.where(measured, Source.PARALLAX, Source.NONE).astype(np.uint8)
+        off = np.abs(np.nan_to_num(bumps))
+        sure = (self._weight >= OBSTACLE_WEIGHT) | (off > CLEAR_HEIGHT)
+        cells[measured & (off > OBSTACLE_HEIGHT)] = Ground.UNKNOWN
+        cells[measured & (off > OBSTACLE_HEIGHT) & sure] = Ground.OBSTACLE
+        walked = self._walked_s > -math.inf
+        cells[walked] = Ground.GROUND
+        sources = np.where(cells != Ground.UNKNOWN, Source.PARALLAX, Source.NONE).astype(np.uint8)
+        sources[walked] = Source.WALKED
         if self._view is not None:
-            _by_colour(self._view, self._cells_of_pixels(), cells, sources)
+            _by_colour(self._view, self._cells_of_pixels(), measured, cells, sources)
         return Chart(cells, sources, heights, self._corner, self._at)
 
 
@@ -330,9 +387,13 @@ def _moved[T: (np.float32, np.float64)](
 
 
 def _by_colour(
-    view: View, where: NDArray[np.intp], cells: NDArray[np.uint8], sources: NDArray[np.uint8]
+    view: View,
+    where: NDArray[np.intp],
+    measured: Mask,
+    cells: NDArray[np.uint8],
+    sources: NDArray[np.uint8],
 ) -> None:
-    """Fill unknown cells of the current picture by colour, in place.
+    """Fill the cells of the current picture that were never measured by colour, in place.
 
     The picture's own measured cells say which colours are ground and which are obstacles, so
     ground in the shade is learnt as ground wherever some of it was measured.
@@ -355,7 +416,7 @@ def _by_colour(
     total = cells.size
     count = np.bincount(where[open_pixels], minlength=total)
     score = np.bincount(where[open_pixels], weights=likely[colour[open_pixels]], minlength=total)
-    unknown = (cells.ravel() == Ground.UNKNOWN) & (count >= MIN_PIXELS)
+    unknown = (cells.ravel() == Ground.UNKNOWN) & ~measured.ravel() & (count >= MIN_PIXELS)
     mean = np.where(unknown, score / np.maximum(count, 1), 0.5).reshape(cells.shape)
     for found, state_of_it in (
         (mean > COLOUR_SURE, Ground.GROUND),

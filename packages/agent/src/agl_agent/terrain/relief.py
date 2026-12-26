@@ -83,6 +83,7 @@ class Reason(StrEnum):
     LITTLE_GROUND = "too few pixels agree on where the ground went"
     FIRST_FRAME = "the first frame: nothing to compare it with"
     LOST = "the picture's shift is unknown, so the map was cleared"
+    NEW_ZONE = "the character is in another zone, so the map was cleared"
     WRONG_WALK = "the ground moved by something else than the walk given"
 
 

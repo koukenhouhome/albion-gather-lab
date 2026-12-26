@@ -7,6 +7,18 @@ let fromBox = false; // on a region, which also lights the rows that read it
 let pressed = false;
 let focused = ''; // the id of the button with the keyboard focus when a swap began
 
+// The obstacle map (Issue #178) is worked out only while this is ticked; the browser remembers it.
+// Without storage (a private window) the box still works, it only forgets.
+const terrain = document.getElementById('show-terrain');
+try {
+  terrain.checked = localStorage.getItem('live-terrain') === '1';
+} catch {}
+terrain.addEventListener('change', () => {
+  try {
+    localStorage.setItem('live-terrain', terrain.checked ? '1' : '0');
+  } catch {}
+});
+
 function setFolded(body, folded) {
   body.classList.toggle('folded', folded);
 }

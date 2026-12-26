@@ -200,6 +200,10 @@ params = ["gather.side_margin", "gather.came_from_px", "gather.feet_px"]
 name = "技能栏"
 about = "Q 能不能用，有没有东西挡着按键；影子模式和自卫都用"
 
+[[helpers]]
+name = "障碍图"
+about = "从走动时的画面认出高低不平的地方；只在实时检测页勾选“显示障碍图”时计算和显示，没有规则使用它"
+
 # --- gathering rules: agl_agent.policy.Rule ------------------------------------------------------
 
 [groups.find]

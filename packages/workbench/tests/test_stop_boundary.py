@@ -49,6 +49,7 @@ ROUTES = {
     ("/systems", "GET"),
     ("/systems/state", "GET"),
     ("/live/thumb.jpg", "GET"),
+    ("/live/terrain.png", "GET"),  # the obstacle map over it (Issue #178): read only
     ("/live/flag/open", "POST"),
     ("/live/flag/cancel", "POST"),
     ("/live/flag", "POST"),

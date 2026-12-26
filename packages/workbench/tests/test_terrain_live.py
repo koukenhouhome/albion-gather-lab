@@ -1,0 +1,174 @@
+"""The obstacle map on the live page (Issue #178): only while asked, only shown."""
+
+import re
+import time
+
+import cv2
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from agl_agent.terrain import Reason, TerrainMapper, Unusable
+from agl_agent.terrain.camera import to_ground
+from agl_io.capture import Pixels
+from agl_workbench.terrain_live import IDLE_S, REASONS, STALE_S, TerrainWatch
+from agl_workbench.testing import WorkbenchRig
+
+STEP = 40
+
+
+def _ground() -> Pixels:
+    rng = np.random.default_rng(1)
+    grain = np.zeros((1400, 2600), np.float32)
+    for cells, strength in ((30, 25.0), (90, 30.0), (260, 25.0)):
+        noise = rng.normal(0, strength, (cells, 2 * cells)).astype(np.float32)
+        grain += cv2.resize(noise, (2600, 1400), interpolation=cv2.INTER_CUBIC)
+    grey = np.clip(grain + 120, 0, 255).astype(np.uint8)
+    return np.dstack([grey, grey, grey, np.full_like(grey, 255)])
+
+
+TEXTURE = _ground()
+Y, X = np.mgrid[0:1080, 0:1920].astype(np.float64)
+PLACES = to_ground(np.dstack([X, Y])) + np.array([1100.0, 800.0])
+"""Where on the texture each client pixel looks, as the game's tilted camera shows the ground."""
+
+
+def step(rig: WorkbenchRig, at: int) -> None:
+    """A quarter of a second later the picture has moved to `at`."""
+    rig.clock.advance(0.25)
+    x, y = (PLACES[..., i].astype(np.float32) for i in range(2))
+    seen = cv2.remap(TEXTURE, x + at, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    rig.push(pixels=np.asarray(seen, np.uint8))
+    rig.workbench.terrain.look_once()
+
+
+def walk(rig: WorkbenchRig, steps: int = 5) -> None:
+    rig.open_game()
+    rig.eyes.tick()
+    rig.workbench.terrain.ask()
+    for i in range(steps):
+        step(rig, i * STEP)
+
+
+def test_nothing_is_worked_out_until_the_box_is_ticked(
+    rig: WorkbenchRig, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[None] = []
+    monkeypatch.setattr(rig.workbench.terrain, "ask", lambda: asked.append(None))
+    rig.see_game()
+    page = client.get("/live").text
+    assert re.search(r'<input type="checkbox" id="show-terrain" name="terrain"[^>]*>', page)
+    assert 'id="show-terrain" name="terrain" autocomplete="off" />' in page  # not ticked
+    assert 'hx-include="#show-terrain"' in page
+    assert "terrain.png" not in client.get("/live/state").text
+    assert not asked
+    assert "障碍图：" in client.get("/live/state?terrain=on").text
+    assert asked
+
+
+def test_the_map_is_drawn_over_the_frame_shown(rig: WorkbenchRig, client: TestClient) -> None:
+    walk(rig)
+    html = client.get("/live/state?terrain=on").text
+    assert "正常更新" in html
+    found = re.search(r'src="(/live/terrain\.png\?frame=\d+)"', html)
+    assert found is not None
+    response = client.get(found[1])
+    assert response.headers["content-type"] == "image/png"
+    picture = cv2.imdecode(np.frombuffer(response.content, np.uint8), cv2.IMREAD_UNCHANGED)
+    assert picture is not None
+    assert picture.shape == (360, 640, 4)
+    blue, green, red, alpha = (int(v) for v in picture[230, 200])
+    assert green > max(blue, red)  # flat ground
+    assert 0 < alpha < 255
+    assert picture[340, 320, 3] == 0  # the skill bar stays clear
+    assert client.get("/live/terrain.png?frame=99999").status_code == 404
+
+
+def test_the_text_says_standing_still_and_how_old_the_map_is(rig: WorkbenchRig) -> None:
+    walk(rig)
+    for _ in range(8):
+        step(rig, 4 * STEP)
+    frame = rig.eyes.latest()
+    assert frame is not None
+    view = rig.workbench.terrain.view(frame)
+    assert "站着不动，所以不更新。图是 2 秒前更新的" in view.text
+    assert not view.alert
+    assert view.overlay is not None
+
+
+def test_an_old_picture_is_not_shown_as_new(rig: WorkbenchRig) -> None:
+    walk(rig)
+    rig.clock.advance(STALE_S + 1)
+    frame = rig.eyes.latest()
+    assert frame is not None
+    view = rig.workbench.terrain.view(frame)
+    assert view.alert
+    assert view.overlay is None
+    assert "没有新的画面" in view.text
+
+
+def test_a_cleared_map_says_why(rig: WorkbenchRig) -> None:
+    walk(rig)
+    rig.clock.advance(0.25)
+    noise = np.random.default_rng(2).integers(0, 255, (1080, 1920, 4), dtype=np.uint8)
+    rig.push(pixels=noise)
+    rig.workbench.terrain.look_once()
+    frame = rig.eyes.latest()
+    assert frame is not None
+    view = rig.workbench.terrain.view(frame)
+    assert view.alert
+    assert "刚刚清空" in view.text
+    assert "跟丢了位置" in view.text
+
+
+def test_a_failed_look_shows_and_the_next_one_goes_on(
+    rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    walk(rig)
+
+    def broken(*_: object) -> Unusable:
+        raise ValueError("broken")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(TerrainMapper, "see", broken)
+        step(rig, 5 * STEP)
+        frame = rig.eyes.latest()
+        assert frame is not None
+        assert rig.workbench.terrain.view(frame).text == "出错：ValueError: broken"
+    step(rig, 6 * STEP)
+    frame = rig.eyes.latest()
+    assert frame is not None
+    assert "出错" not in rig.workbench.terrain.view(frame).text
+
+
+def test_the_map_ends_when_nobody_asks_any_more(rig: WorkbenchRig) -> None:
+    terrain = rig.workbench.terrain
+    walk(rig)
+    assert terrain.look_once()
+    rig.clock.advance(IDLE_S + 1)
+    assert not terrain.look_once()
+    terrain.ask()
+    frame = rig.eyes.latest()
+    assert frame is not None
+    assert terrain.view(frame).text == "正在启动"
+
+
+def test_the_thread_starts_with_the_first_request_and_stops() -> None:
+    now = [0]
+    watch = TerrainWatch(lambda: None, now_ns=lambda: now[0])
+    assert not watch.running
+    watch.ask()
+    assert watch.running
+    now[0] = int((IDLE_S + 1) * 1e9)
+    deadline = time.monotonic() + 5
+    while watch.running and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not watch.running
+    watch.close()
+    watch.ask()
+    assert not watch.running
+
+
+def test_every_reason_a_map_is_kept_or_cleared_has_words() -> None:
+    quiet = {Reason.SHORT_WALK, Reason.LONG_WALK, Reason.FIRST_FRAME}
+    assert set(REASONS) == set(Reason) - quiet
