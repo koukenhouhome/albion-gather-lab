@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from agl_agent.nodes import RawDetection
 from agl_agent.policy import Rule
+from agl_agent.policy.loop import TERRAIN_VAR
 from agl_agent.state.combat.testing import draw_hud
 from agl_contracts import (
     Actor,
@@ -106,6 +107,32 @@ def start_slow(rig: WorkbenchRig) -> None:
     can end it, not its own rules."""
     rig.workbench.agent.start(RuleAgentTask(rig.workbench, lambda: rig.detector, tick_s=WAIT_S))
     clicked(rig)
+
+
+# --- the obstacle map on the live page is the agent's (Issue #183) ------------------------------
+
+
+def test_the_live_page_shows_the_map_the_agent_uses(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def shown() -> str:
+        ready.workbench.terrain.look_once()
+        frame = ready.eyes.latest()
+        assert frame is not None
+        return ready.workbench.terrain.view(frame).text
+
+    ready.workbench.terrain.ask()
+    assert not shown().startswith("agent")
+    ready.workbench.start_agent()  # without the switch the agent has no map
+    clicked(ready)
+    assert not shown().startswith("agent")
+    ready.workbench.stop_agent(Actor.USER, "test")
+
+    monkeypatch.setenv(TERRAIN_VAR, "1")
+    ready.workbench.start_agent()
+    until(lambda: shown().startswith("agent 正在用的图"), "the agent's map was never shown")
+    ready.workbench.stop_agent(Actor.USER, "test")
+    until(lambda: not shown().startswith("agent"), "the map outlived the run")
 
 
 # --- criterion 1 and 3: started, clicks as `agent`, each click recorded first ------------------

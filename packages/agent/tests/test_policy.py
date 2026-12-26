@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import pytest
 
+from agl_agent.click_area import clickable
 from agl_agent.nodes import RawDetection
 from agl_agent.nodes.testing import FakeNodeDetector
 from agl_agent.policy import (
@@ -34,8 +35,7 @@ from agl_agent.policy import (
     WorldPoint,
     likeness,
 )
-from agl_agent.policy.loop import View, passable
-from agl_agent.policy.machine import clickable
+from agl_agent.policy.loop import View
 from agl_agent.state import (
     CHANNELING,
     CHARACTER_SELECT,
@@ -51,7 +51,6 @@ from agl_agent.state import (
     VISIBLE,
     WINDOW_LAYER,
 )
-from agl_agent.terrain import CELL_PX, Chart, Ground
 from agl_contracts import (
     ClientBox,
     ClientPoint,
@@ -1088,22 +1087,3 @@ def test_the_same_frame_after_the_picture_was_gone_gives_no_nodes() -> None:
     assert len(detector.seen) == 1
     assert view.nodes(io, io.look()) is not None
     assert len(detector.seen) == 2
-
-
-def test_the_map_learns_from_where_the_character_walked_and_was_stopped() -> None:
-    cells = np.full((40, 40), Ground.GROUND, dtype=np.uint8)
-    heights = np.zeros((40, 40), dtype=np.float32)
-    cells[2:6, 2:6], heights[2:6, 2:6] = Ground.OBSTACLE, -0.04  # a shallow pit
-    cells[2:6, 20:24], heights[2:6, 20:24] = Ground.OBSTACLE, 0.2  # a boulder
-    cells[30, 30], heights[30, 30] = Ground.OBSTACLE, 0.2  # a speck
-    cells[20:24, 2:6], heights[20:24, 2:6] = Ground.OBSTACLE, 0.2
-    chart = Chart(cells, np.zeros_like(cells), heights, (0, 0), WorldPoint(0, 0))
-    walked = WorldPoint(3.5 * CELL_PX, 21.5 * CELL_PX)
-    bump = WorldPoint(20.5 * CELL_PX, 20.5 * CELL_PX)
-    out = passable(chart, [walked], [bump]).cells
-    assert (out[2:6, 2:6] == Ground.GROUND).all()
-    assert (out[2:6, 20:24] == Ground.OBSTACLE).all()
-    assert out[30, 30] == Ground.UNKNOWN
-    assert out[21, 3] == Ground.GROUND
-    assert out[20, 20] == Ground.OBSTACLE
-    assert cells[20, 20] == Ground.GROUND  # the map itself stays as it was

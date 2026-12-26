@@ -52,6 +52,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final
 
+from agl_agent.click_area import CLICK_AREA, clickable
+from agl_agent.motion import Odometer, Shift, WorldPoint
 from agl_agent.node_done import (
     LIVE_LABELS,
     NodeDone,
@@ -63,7 +65,6 @@ from agl_agent.node_done import (
 from agl_agent.policy.blacklist import Blacklist
 from agl_agent.policy.fight import Errand
 from agl_agent.policy.ground import GroundQuery, around
-from agl_agent.policy.motion import Odometer, Shift, WorldPoint
 from agl_agent.state import (
     CHANNELING,
     CHARACTER_SELECT,
@@ -120,11 +121,6 @@ class Rule(StrEnum):
     INPUT_REFUSED = "input_refused"
 
 
-CLICK_AREA: Final = (40, 90, 1880, 900)
-"""(x1, y1, x2, y2) in client pixels where the agent may click the ground or a node: clear of the
-top name plates and buffs, and of the skill bar at the bottom."""
-MINIMAP: Final = (1620, 760, 1920, 1080)
-"""The minimap and the line under it (docs/game/world.md): never clicked."""
 UNDERFOOT: Final = ((-100, 50), (0, 120), (100, 50))
 """Ground at the character's feet, as offsets from its client position: left, below and right,
 clear of the character and of the name plate above it."""
@@ -132,15 +128,6 @@ ASIDE: Final = (("down", 90), ("down-left", 135), ("down-right", 45), ("left", 1
 """Ways to step aside (degrees, clockwise on screen from the right), the first being the default.
 None goes up: the name plate is above the character, so what it hides is there, and walking up
 would only put the character itself over it."""
-
-
-def clickable(x: float, y: float) -> bool:
-    """Whether a client pixel lies where the agent may click."""
-    x1, y1, x2, y2 = CLICK_AREA
-    if not (x1 <= x <= x2 and y1 <= y <= y2):
-        return False
-    mx1, my1, mx2, my2 = MINIMAP
-    return not (mx1 <= x <= mx2 and my1 <= y <= my2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,7 +386,7 @@ class GatherMachine:
 
     @property
     def position(self) -> WorldPoint:
-        """The character's world position (`agl_agent.policy.motion`)."""
+        """The character's world position (`agl_agent.motion`)."""
         return self._odometer.position
 
     @property

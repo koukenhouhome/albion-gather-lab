@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final
 
-from agl_agent.policy.motion import WorldPoint
+from agl_agent.motion import WorldPoint
 from agl_contracts import FightKey, Gauge, HudReading, Situation, TargetReading, TargetStanding
 from agl_io.capture import Frame
 

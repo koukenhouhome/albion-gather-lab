@@ -21,8 +21,8 @@ from typing import Final
 import numpy as np
 from numpy.typing import NDArray
 
+from agl_agent.motion import PanEstimator
 from agl_agent.policy.ground import GroundQuery, around, likeness
-from agl_agent.policy.motion import PanEstimator
 from agl_agent.state import load_frame
 from agl_agent.terrain.camera import CHARACTER, to_ground
 from agl_agent.terrain.chart import Chart, Ground, TerrainMapper

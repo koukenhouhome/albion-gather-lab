@@ -38,6 +38,7 @@ from agl_agent.policy import (
     TargetVerdict,
 )
 from agl_agent.state.chat import ChatCheck, chat_line
+from agl_agent.terrain import MapKeeper
 from agl_contracts import (
     Action,
     ActionIntent,
@@ -124,6 +125,13 @@ class RuleAgentTask:
         if isinstance(agent, DefendingAgent):
             return AgentProgress(agent.mode, machine.nodes_done, agent.defence.fights)
         return AgentProgress(machine.mode.value, machine.nodes_done)
+
+    @property
+    def map(self) -> MapKeeper | None:
+        """The obstacle map the running agent plans on, to show it; None when it uses none."""
+        with self._lock:
+            agent = self._agent
+        return agent.map if isinstance(agent, GatherAgent) else None
 
     def run(self, port: AgentPort) -> None:
         detector = self._detector()  # seconds for the real model: before the lease is taken

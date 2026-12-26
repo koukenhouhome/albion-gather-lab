@@ -53,15 +53,16 @@ def test_the_route_takes_the_side_that_really_led_round(
     assert max(offs, key=abs) > 0, "the widest point of the way is on its right"
 
 
-def test_a_shallow_pit_neither_clears_the_map_nor_stays_an_obstacle() -> None:
-    """Issue #178: walking into the pit and out of it, the ground cannot be measured twice each."""
+def test_a_shallow_pit_neither_clears_the_map_nor_is_an_obstacle() -> None:
+    """Issue #178: walking into the pit and out of it, the ground cannot be measured twice each.
+    Issue #183: the part nobody walked on is ground too."""
     mapper = replay(frames_for(_picture(PIT), history=50))
     assert mapper.cleared is None
     chart = mapper.chart()
     # From the frame's own picture: the way through the pit, and the pit beside it.
     walked, beside = chart.to_world((1590, 810)), chart.to_world((1560, 690))
     assert chart.at(walked) == (Ground.GROUND, Source.WALKED)
-    assert chart.at(beside)[0] is Ground.OBSTACLE
+    assert chart.at(beside)[0] is Ground.GROUND
 
 
 def test_no_way_leads_onto_the_boulder() -> None:

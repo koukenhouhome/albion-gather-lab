@@ -1,8 +1,8 @@
 """The way round obstacles on a `Chart` (Issue #166).
 
 `plan_route` searches the cells with A* (eight directions) from the character to a goal and gives
-the few places to click one after the other. It only plans: nothing here sends input, and the rule
-agent does not use it yet.
+the few places to click one after the other. It only plans: nothing here sends input. The rule
+agent asks for a way when it is stuck, if that is turned on (Issue #180).
 
 - Obstacles are widened by half the character's width, except right at the character, which
   evidently stands somewhere it can stand.
@@ -11,7 +11,7 @@ agent does not use it yet.
 - The goal need not be free itself, as an ore is an obstacle too: the way ends at the nearest free
   place within `REACH_PX` of it. If there is none, or no way leads there, the answer is `NoRoute`.
 - Each place to click is seen from the one before it, on the ground and clear of the HUD and the
-  character, as `agl_agent.policy.machine.clickable` has it.
+  character, as `agl_agent.click_area.clickable` has it.
 """
 
 from __future__ import annotations
@@ -26,8 +26,8 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from agl_agent.policy.machine import clickable
-from agl_agent.policy.motion import WorldPoint
+from agl_agent.click_area import clickable
+from agl_agent.motion import WorldPoint
 from agl_agent.terrain.camera import to_client
 from agl_agent.terrain.chart import CELL_PX, Chart, Ground
 from agl_agent.terrain.relief import Mask
