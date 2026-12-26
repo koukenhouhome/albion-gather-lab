@@ -569,8 +569,8 @@ class InterruptedGathering(GatherMachine):
         self._step_ns = sight.snapshot.ts.monotonic_ns
         return super().step(sight)
 
-    def click_sent(self) -> None:
-        super().click_sent()
+    def click_sent(self, at_ns: int | None = None) -> None:
+        super().click_sent(at_ns)
         self.clicked_ns = self._step_ns
 
     @property

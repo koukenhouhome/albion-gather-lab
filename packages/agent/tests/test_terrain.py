@@ -973,12 +973,35 @@ def test_beside_a_rock_the_first_click_is_not_on_the_character() -> None:
     assert not (880 <= x <= 1040 and 315 <= y <= 560)
 
 
+def test_with_the_way_hugging_a_rock_the_character_steps_out_first() -> None:
+    # `recordings/i199/s44-01` at 154.5 s: no place of the way would do, the open ground beside it
+    # would (#199).
+    chart = chart_of((-210, -75, 30, -45))
+    route = plan_route(chart, WorldPoint(-75, -390))
+    assert isinstance(route, Route)
+    here = chart.character
+    for place in route.clicks:
+        x, y = to_client(np.array([place.x - here.x, place.y - here.y]))
+        assert not (880 <= x <= 1040 and 315 <= y <= 560)
+        here = place
+    assert route.clicks[-1].distance(WorldPoint(-75, -390)) <= 75
+    assert all(chart.at(p)[0] is not Ground.OBSTACLE for p in path_of(chart, route))
+
+
 def test_a_first_click_off_the_character_does_not_lead_through_the_rock() -> None:
     chart = chart_of((15, -120, 165, 45))
     route = plan_route(chart, WorldPoint(135, 105))
     assert isinstance(route, Route)
     first_leg = path_of(chart, route)[:60]
     assert all(chart.at(place)[0] is not Ground.OBSTACLE for place in first_leg)
+
+
+def test_the_way_keeps_off_a_place_where_something_moves() -> None:
+    goal, animal = WorldPoint(400, 7), WorldPoint(200, 7)
+    route = plan_route(chart_of(), goal, animal)
+    assert isinstance(route, Route)
+    assert min(p.distance(animal) for p in path_of(chart_of(), route)) > 60
+    assert plan_route(chart_of(), goal, WorldPoint(5000, 0)) == plan_route(chart_of(), goal)
 
 
 def test_the_way_keeps_off_other_ores_but_not_off_the_one_it_leads_to() -> None:

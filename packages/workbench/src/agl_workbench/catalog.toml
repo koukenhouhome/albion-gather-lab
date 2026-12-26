@@ -275,7 +275,7 @@ params = ["gather.stuck_s", "gather.reach_px", "gather.reach_grace_s", "gather.d
 group = "detour"
 uses = ["A", "B"]
 when = "停着不走，而且启动时打开了视差绕行（实验，默认关）、障碍图找得到路"
-does = "先走障碍图的路线，避开别的矿（包括采空的）；中途被挡住就换一条，几次不行再左右绕行"
+does = "先走障碍图的路线，避开别的矿（包括采空的）；中途被挡住就换一条，几次不行再左右绕行；途中的下一处落在角色身上，或者点击被拒绝（多半是有动物在那里走动），就从当前位置重新算一条，绕开被拒绝的地方"
 params = ["gather.stuck_s", "gather.max_routes", "gather.way_reach_px", "gather.way_short", "gather.way_still_s"]
 
 [rules.gather.step_off_target]
