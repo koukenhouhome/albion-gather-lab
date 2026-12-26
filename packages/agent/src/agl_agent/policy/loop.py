@@ -175,7 +175,8 @@ class Wayfinder:
         if query.towards is not None:
             self.map.stopped((query.towards.x, query.towards.y))
         chart = self.map.outlined()
-        route = plan_route(chart, chart.to_world((query.goal.x, query.goal.y)))
+        avoid = None if query.avoid is None else chart.to_world((query.avoid.x, query.avoid.y))
+        route = plan_route(chart, chart.to_world((query.goal.x, query.goal.y)), avoid)
         if isinstance(route, NoRoute):
             return (), f"the obstacle map has no way: {route.reason}"
         clicks = [chart.to_client(place) for place in route.clicks]

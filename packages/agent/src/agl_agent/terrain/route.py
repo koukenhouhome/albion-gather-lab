@@ -52,6 +52,8 @@ UNKNOWN_COST: Final = 3.0
 BESIDE_COST: Final = 1.6
 """Cells right beside the widened obstacles cost this much more: a little room to spare, and
 straighter ways, which take fewer clicks."""
+AVOID_PX: Final = 60.0
+"""A place to keep off, where something moves (an animal, say), is this wide to each side."""
 MIN_LEG_PX: Final = 60.0
 """A click nearer than this lands on the character itself."""
 
@@ -92,8 +94,9 @@ class Route:
         return self.unknown_px == 0.0
 
 
-def plan_route(chart: Chart, goal: WorldPoint) -> Route | NoRoute:
-    """The way from the character to within reach of `goal`, round the obstacles of the map."""
+def plan_route(chart: Chart, goal: WorldPoint, avoid: WorldPoint | None = None) -> Route | NoRoute:
+    """The way from the character to within reach of `goal`, round the obstacles of the map and
+    round `avoid`, a place to keep off this once."""
     rows, columns, inside = chart.index(
         np.array([[chart.character.x, chart.character.y], [goal.x, goal.y]])
     )
@@ -103,6 +106,12 @@ def plan_route(chart: Chart, goal: WorldPoint) -> Route | NoRoute:
     aim = (int(rows[1]), int(columns[1]))
 
     chart = _without_goal(chart, aim)
+    if avoid is not None:
+        rows, columns, inside = chart.index(np.array([[avoid.x, avoid.y]]))
+        if inside.all():
+            near = _within(chart, (int(rows[0]), int(columns[0])), AVOID_PX)
+            cells = np.where(near, Ground.OBSTACLE, chart.cells).astype(np.uint8)
+            chart = replace(chart, cells=cells)
     free = _free(chart, start)
     step = CELL_PX // chart.cell_px
     bare = _bare(chart, start, step)

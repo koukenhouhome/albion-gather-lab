@@ -143,6 +143,7 @@ class Driver:
         ground: Mapping[tuple[int, int], float] | None = None,
         mounted: bool = False,
         route: tuple[ClientPoint, ...] = (),
+        route_note: str = "",
         with_map: bool = False,
     ) -> Step:
         self.t += dt
@@ -165,6 +166,7 @@ class Driver:
             shift=shift,
             mounted=mounted,
             route=route,
+            route_note=route_note,
             with_map=with_map or bool(route),
         )
         self.query = self.machine.ground_query(sight)
@@ -972,6 +974,73 @@ def test_what_the_map_is_asked() -> None:
     assert d.run(0.5, target) == []
     d.run(0.25, target)
     assert d.route_query == RouteQuery(goal, way[0])  # what stopped it stands on the way there
+
+
+FAR_WAY = (ClientPoint(x=960, y=620), ClientPoint(x=960, y=700))
+"""Its second place shows 80 px below the character once it is at the first one: on itself."""
+
+
+def at_the_first_place(way: tuple[ClientPoint, ...]) -> Driver:
+    """Stuck on the way to the node at (1500, 470), it walked to the first place of `way`."""
+    d = Driver()
+    click(d.see([live(1500, 470)]))
+    d.machine.click_sent()
+    d.run(1.25, [live(1500, 470)])
+    click(d.see([live(1500, 470)], route=way))
+    d.machine.click_sent()
+    assert d.see(shift=Shift(0, -150)) == Step()
+    assert d.see() == Step()
+    assert d.route_query is None
+    return d
+
+
+def test_a_next_place_on_the_character_is_worked_out_anew() -> None:
+    # `recordings/i197/s43-01` at 547 s: such a click is refused or does not walk (#199).
+    d = at_the_first_place(FAR_WAY)
+    anew = (ClientPoint(x=1200, y=600), ClientPoint(x=1400, y=470))
+    step = d.see(route=anew)
+    assert d.route_query == RouteQuery(ClientPoint(x=1500, y=320), None)
+    assert click(step).at == anew[0]
+    assert "worked out anew 1 of 4" in click(step).reason
+
+
+def test_a_next_place_off_the_character_is_clicked_as_planned() -> None:
+    d = at_the_first_place((ClientPoint(x=960, y=620), ClientPoint(x=1200, y=700)))
+    step = d.see()
+    assert d.route_query is None
+    assert click(step).at == ClientPoint(x=1200, y=550)
+
+
+def test_the_way_is_worked_out_anew_only_so_often() -> None:
+    d = at_the_first_place(FAR_WAY)
+    for _ in range(4):
+        assert "worked out anew" in click(d.see(route=FAR_WAY)).reason
+        d.machine.click_sent()
+        assert d.see(shift=Shift(0, -150)) == Step()
+        assert d.see() == Step()
+    planned = click(d.see())
+    assert d.route_query is None
+    assert planned.reason.startswith(f"{Rule.DETOUR_ROUTE}: next place of the way")
+
+
+def test_a_refused_place_of_the_way_is_kept_off() -> None:
+    # In `recordings/i197/s43-01` at 743.6 s an animal walked there: the second click hit it (#199).
+    d = at_the_first_place((ClientPoint(x=960, y=620), ClientPoint(x=1200, y=700)))
+    refused = click(d.see()).at
+    d.machine.click_failed()
+    anew = (ClientPoint(x=1100, y=650), ClientPoint(x=1400, y=470))
+    step = d.see(route=anew)
+    assert d.route_query == RouteQuery(ClientPoint(x=1500, y=320), None, refused)
+    assert click(step).at == anew[0]
+
+
+def test_a_refused_place_with_no_way_past_it_is_not_clicked_again() -> None:
+    d = at_the_first_place((ClientPoint(x=960, y=620), ClientPoint(x=1200, y=700)))
+    refused = click(d.see()).at
+    d.machine.click_failed()
+    aside = click(d.see(route_note="the obstacle map has no way"))
+    assert aside.reason.startswith((Rule.DETOUR_LEFT, Rule.DETOUR_RIGHT))
+    assert aside.at != refused
 
 
 def test_beside_the_target_nothing_stopped_the_character() -> None:

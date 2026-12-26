@@ -47,6 +47,11 @@ outside the area it may click, it walks closer first instead of giving up.
 When the target is in sight close by before the way ends, it clicks the target at once (Issue #195):
 the last places of the way often lie at its foot, where a click does not walk.
 
+The way is worked out once, but the character does not stop exactly where it was meant to. When the
+next place then shows on the character itself, or the click on it was refused, the way is worked out
+anew from where the character stands (Issue #199). A click is mostly refused because something
+moves there: the new way keeps off that place, as clicking an animal attacks it.
+
 The machine is plain logic over the snapshots, node observations, picture shifts and ground
 likenesses the caller passes in, with the snapshots' monotonic clock; it sends nothing
 (`agl_agent.policy.loop` does, through the workbench). It does not look at pixels either:
@@ -89,6 +94,7 @@ from agl_agent.state import (
     SELECTED,
 )
 from agl_agent.state.screen import TARGET_PLATE
+from agl_agent.terrain.relief import CHARACTER_AREA
 from agl_agent.watchdog import DEFAULT_TIMEOUT_S, TransitionWatchdog, transition_cause
 from agl_contracts import (
     ClientPoint,
@@ -332,6 +338,8 @@ class RouteQuery:
     towards: ClientPoint | None
     """What the character walked towards when something stopped it, which the map should learn;
     None when it may just have arrived."""
+    avoid: ClientPoint | None = None
+    """Where a click was just refused, most likely because something moves there: keep off it."""
 
 
 class Side(StrEnum):
@@ -362,7 +370,9 @@ class _Target:
     on_way: bool = False
     """Whether `waypoint` is a place of the obstacle map's way."""
     way_again: bool = False
-    """A refused click of the way may be tried once more."""
+    """After a refused click of the way, the way may be tried once more."""
+    renewed: int = 0
+    """How often the way was worked out anew from where the character stood, without being stuck."""
     stepped_off: bool = False
     """Whether it stepped off the target at the end of this way, or before the first one."""
     beside: bool = False
@@ -472,6 +482,8 @@ class GatherMachine:
     def click_sent(self) -> None:
         """The last click went out."""
         self._refused = 0
+        if self._target is not None and self._mode is Mode.DETOUR:
+            self._target.way_again = True
 
     def ground_query(self, sight: Sight) -> GroundQuery | None:
         """The places whose likeness to the ground the step on `sight` may ask for, or None.
@@ -505,10 +517,26 @@ class GatherMachine:
         if self._mode is Mode.APPROACH and now - leg.last_move_ns >= 1e9:
             there = self.position.distance(target.place) <= self.params.reach_px
             return RouteQuery(goal, None if there else goal)
-        if self._mode is Mode.DETOUR and self._fell_short(target, leg, now):
-            assert target.waypoint is not None
+        if self._mode is not Mode.DETOUR or target.waypoint is None:
+            return None
+        if self._click_refused:
+            if not target.on_way or target.stepped_off or not self._may_renew(target):
+                return None
+            place = self._client(target.waypoint)
+            return RouteQuery(goal, None, None if _on_character(place) else place)
+        if self._fell_short(target, leg, now):
             return RouteQuery(goal, self._client(target.waypoint))
+        if (
+            target.way
+            and self._ready_for_next(target, leg, now)
+            and self._may_renew(target)
+            and _on_character(self._client(target.way[0]))
+        ):
+            return RouteQuery(goal, None)
         return None
+
+    def _may_renew(self, target: _Target) -> bool:
+        return target.way_again and target.renewed < self.params.max_routes
 
     def _client(self, place: WorldPoint) -> ClientPoint:
         x, y = self._odometer.to_client(place)
@@ -771,9 +799,12 @@ class GatherMachine:
                 )
             if target.waypoint is not None and target.way_again:
                 target.way_again = False
-                leg.refused = True
-                target.way.insert(0, target.waypoint)  # once more, with a newer picture
-                return self._along_the_way(target, leg, now) or Step()
+                if sight.route:
+                    return self._renew_way(target, sight, now, "the last click was refused")
+                if not sight.route_note:  # the map was not asked: once more, with a newer picture
+                    leg.refused = True
+                    target.way.insert(0, target.waypoint)
+                    return self._along_the_way(target, leg, sight, now) or Step()
             target.way.clear()
             return self._detour_or_give_up(sight, now, "the click on the detour point was refused")
         step = self._click_beside_way(target, leg, sight, now)
@@ -785,7 +816,7 @@ class GatherMachine:
             return self._detour_or_give_up(
                 sight, now, f"stopped after {walked:.0f} px of the walk to a place of the way"
             )
-        step = self._along_the_way(target, leg, now)
+        step = self._along_the_way(target, leg, sight, now)
         if step is not None:
             return step
         idle_s = (now - leg.last_move_ns) / 1e9
@@ -803,18 +834,44 @@ class GatherMachine:
             f"detour {target.detours} of 2",
         )
 
-    def _along_the_way(self, target: _Target, leg: _Leg, now: int) -> Step | None:
-        """The next click of the obstacle map's way, once this one is reached or walking stopped."""
-        if not target.way or target.waypoint is None:
-            return None
+    def _ready_for_next(self, target: _Target, leg: _Leg, now: int) -> bool:
+        """Whether the character reached this place of the way, or stopped before it."""
+        assert target.waypoint is not None
         # Never while the picture still moves: the input layer refuses such a click.
         near = self.position.distance(target.waypoint) <= self.params.way_reach_px
         settle_s = self.params.way_still_s if near else self.params.detour_settle_s
-        if (
-            now - leg.last_move_ns < settle_s * 1e9
-            and now - leg.clicked_ns < self.params.detour_max_s * 1e9
-        ):
+        return (
+            now - leg.last_move_ns >= settle_s * 1e9
+            or now - leg.clicked_ns >= self.params.detour_max_s * 1e9
+        )
+
+    def _renew_way(self, target: _Target, sight: Sight, now: int, why: str) -> Step:
+        """Go on along a way worked out from where the character stands."""
+        target.renewed += 1
+        target.waypoint, *target.way = map(self._odometer.to_world, sight.route)
+        self._leg = _Leg(now, now, self.position)
+        return Step(
+            (
+                Click(
+                    sight.route[0],
+                    "walk a new way of the obstacle map",
+                    f"{Rule.DETOUR_ROUTE}: {why}; {sight.route_note}; worked out anew "
+                    f"{target.renewed} of {self.params.max_routes}",
+                    "the character walks on round the obstacle",
+                ),
+            )
+        )
+
+    def _along_the_way(self, target: _Target, leg: _Leg, sight: Sight, now: int) -> Step | None:
+        """The next click of the obstacle map's way, once this one is reached or walking stopped."""
+        if not target.way or target.waypoint is None:
+            return None
+        if not self._ready_for_next(target, leg, now):
             return Step()
+        if sight.route and _on_character(self._client(target.way[0])):
+            return self._renew_way(
+                target, sight, now, "the next place of the way shows on the character"
+            )
         x, y = self._odometer.to_client(target.way[0])
         if not clickable(x, y):
             target.way.clear()
@@ -1379,6 +1436,12 @@ def _most_like_ground(
 
 def _shown(likeness: float | None) -> str:
     return "unknown" if likeness is None else f"{likeness:.2f}"
+
+
+def _on_character(place: ClientPoint) -> bool:
+    """Whether a place shows on the character or its name plate."""
+    x1, y1, x2, y2 = CHARACTER_AREA
+    return x1 <= place.x <= x2 and y1 <= place.y <= y2
 
 
 def _distance(point: ClientPoint, other: ClientPoint) -> float:
