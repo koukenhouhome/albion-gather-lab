@@ -707,6 +707,76 @@ def test_gathering_that_starts_on_the_way_is_not_interrupted() -> None:
     assert d.run(2.0, target, game=GATHERING) == []
 
 
+def at_the_end_of_the_way(boxes: Sequence[Box] = ()) -> tuple[Driver, Step]:
+    """Stuck on the way to the node at (1080, 330), it walks a way that ends 95 px from it, where
+    `boxes` are in view; the first step with a decision there."""
+    d = Driver()
+    target = [live(1080, 330)]
+    click(d.see(target))
+    d.machine.click_sent()
+    d.run(1.25, target)
+    click(d.see(target, route=(ClientPoint(x=1110, y=420),)))
+    d.machine.click_sent()
+    for _ in range(2):
+        assert d.see(shift=Shift(-75, 25)) == Step()  # now it should show at (930, 380)
+    return d, d.run(1.0, boxes)[0]
+
+
+def test_a_target_the_character_hides_is_clicked_only_after_a_step_off_it() -> None:
+    # `recordings/i183/s32-01` at 135.2 s: the click on the remembered place hit a rock (#184).
+    d, step = at_the_end_of_the_way()
+    off = click(step)
+    assert off.reason.startswith(f"{Rule.STEP_OFF_TARGET}: at the end of the way, the target 95 px")
+    assert off.at == ClientPoint(x=960, y=620)
+    d.machine.click_sent()
+    for _ in range(3):
+        d.see([live(910, 260)], shift=Shift(0, -40))
+    again = click(d.run(1.0, [live(910, 260)])[0])
+    assert again.reason.startswith(Rule.CLICK_AFTER_DETOUR)
+    assert again.at == ClientPoint(x=910, y=260)
+
+
+def test_a_target_in_sight_is_clicked_without_a_step_off_it() -> None:
+    _, step = at_the_end_of_the_way([live(935, 375)])
+    assert click(step).reason.startswith(Rule.CLICK_AFTER_DETOUR)
+
+
+def test_the_step_off_the_target_keeps_off_other_nodes() -> None:
+    _, step = at_the_end_of_the_way([(STUMP, 965, 640, 0.8), (STUMP, 850, 590, 0.8)])
+    assert click(step).at == ClientPoint(x=1066, y=576)
+
+
+def test_it_steps_off_the_target_once_and_then_clicks_where_it_should_be() -> None:
+    d, step = at_the_end_of_the_way()
+    click(step)
+    d.machine.click_sent()
+    d.see(shift=Shift(0, -20))
+    again = click(d.run(1.0)[0])  # stopped early: that says nothing about the way
+    assert again.reason.startswith(Rule.CLICK_AFTER_DETOUR)
+    assert again.at == ClientPoint(x=930, y=360)
+
+
+def test_a_refused_step_off_the_target_clicks_it() -> None:
+    d, step = at_the_end_of_the_way()
+    click(step)
+    d.machine.click_failed()
+    assert "the step off the target was refused" in click(d.see()).reason
+
+
+def test_gathering_that_starts_during_the_step_off_is_not_interrupted() -> None:
+    d, step = at_the_end_of_the_way()
+    click(step)
+    note(d.see(game=GATHERING), DecisionKind.WAIT, Rule.WAIT_GATHERING)
+
+
+def test_without_the_obstacle_map_it_never_steps_off_the_target() -> None:
+    d = Driver()
+    click(d.see([live(1080, 400)]))
+    assert click(d.run(4.0, [live(1080, 400)])[0]).reason.startswith(Rule.DETOUR_LEFT)
+    again = click(d.run(1.5)[0])  # the target is near and out of sight
+    assert again.reason.startswith(Rule.CLICK_AFTER_DETOUR)
+
+
 def test_a_cast_bar_on_a_side_detour_changes_nothing() -> None:
     d = Driver()  # without the obstacle map
     target = [live(1300, 470)]

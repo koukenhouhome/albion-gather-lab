@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from agl_agent.motion import Shift
-from agl_agent.terrain.chart import Chart, TerrainMapper
-from agl_agent.terrain.relief import Relief, Unusable
+from agl_agent.state.combat import mounted
+from agl_agent.terrain.chart import Box, Chart, TerrainMapper
+from agl_agent.terrain.relief import FRAME_SIZE, Relief, Unusable
 from agl_io.capture import Frame
 
 
@@ -46,6 +48,11 @@ def seconds(frame: Frame) -> float:
     return frame.meta.ts.monotonic_ns / 1e9
 
 
+def on_mount(frame: Frame) -> bool:
+    """Whether the character is on a mount, which hides more of the ground than it does on foot."""
+    return frame.pixels.shape[1::-1] == FRAME_SIZE and mounted(frame)
+
+
 class MapKeeper:
     """A `TerrainMapper` behind a lock. Sends nothing."""
 
@@ -65,7 +72,9 @@ class MapKeeper:
         """Take the next frame, with how far the picture moved since the one before."""
         with self._lock:
             started = time.perf_counter()
-            seen = self._mapper.see(frame.pixels, shift, seconds(frame), zone)
+            seen = self._mapper.see(
+                frame.pixels, shift, seconds(frame), zone, mounted=on_mount(frame)
+            )
             if isinstance(seen, Relief):
                 self._updated_s = seconds(frame)
             self._look = MapLook(frame, seen, shift, 1000 * (time.perf_counter() - started))
@@ -75,9 +84,19 @@ class MapKeeper:
         with self._lock:
             self._mapper.stopped(self._mapper.chart().to_world(towards))
 
+    def things(self, boxes: Sequence[Box]) -> None:
+        """Ores the detector found in the last frame."""
+        with self._lock:
+            self._mapper.things(boxes)
+
     def chart(self) -> Chart:
         with self._lock:
             return self._mapper.chart()
+
+    def outlined(self) -> Chart:
+        """The map to plan a way on (`TerrainMapper.outlined`)."""
+        with self._lock:
+            return self._mapper.outlined()
 
     def state(self) -> MapState | None:
         """None before the first frame."""

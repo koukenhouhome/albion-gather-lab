@@ -27,6 +27,8 @@ STUCK = (
 """(picture, the target's client position, frames to replay before it)."""
 BOULDER = "recordings/i60/s14-04/20261221-232938-876-s14-04-0170.png"
 
+RIM = "recordings/i183/s32-01/s32-01-00207.png"
+"""The character stands to the right of a boulder, before the ore it hides (Issue #184)."""
 PIT = "recordings/i172/s29-03/s29-03-00090.png"
 
 
@@ -41,7 +43,12 @@ def _picture(path: str) -> Path:
 def test_the_route_takes_the_side_that_really_led_round(
     path: str, goal: tuple[int, int], history: int
 ) -> None:
-    chart = replay(frames_for(_picture(path), history=history)).chart()
+    """As the agent plans it: the ore it wants is marked, and so is what stopped it on the way."""
+    mapper = replay(frames_for(_picture(path), history=history))
+    x, y = goal
+    mapper.things([(x - 23, y - 27, x + 23, y + 27)])  # about the size of the detector's boxes
+    mapper.stopped(mapper.chart().to_world(goal))
+    chart = mapper.outlined()
     route = plan_route(chart, chart.to_world(goal))
     assert isinstance(route, Route)
     assert 2 <= len(route.clicks) <= 7
@@ -65,6 +72,16 @@ def test_a_shallow_pit_neither_clears_the_map_nor_is_an_obstacle() -> None:
     assert chart.at(beside)[0] is Ground.GROUND
 
 
+def test_a_boulder_is_filled_up_to_its_foot() -> None:
+    mapper = replay(frames_for(_picture(RIM)))
+    before, after = mapper.chart(), mapper.outlined()
+    foot, below = before.to_world((837, 530)), before.to_world((837, 640))
+    assert before.at(foot)[0] is Ground.GROUND
+    assert after.at(foot) == (Ground.OBSTACLE, Source.OUTLINE)
+    assert after.at(below)[0] is Ground.GROUND
+    assert after.at(after.character) == (Ground.GROUND, Source.WALKED)
+
+
 def test_no_way_leads_onto_the_boulder() -> None:
-    chart = replay(frames_for(_picture(BOULDER))).chart()
+    chart = replay(frames_for(_picture(BOULDER))).outlined()
     assert plan_route(chart, chart.to_world((960, 860))) == NoRoute(Blocked.GOAL_BLOCKED)

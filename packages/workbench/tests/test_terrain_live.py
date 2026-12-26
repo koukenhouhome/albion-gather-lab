@@ -127,7 +127,7 @@ def test_a_failed_look_shows_and_the_next_one_goes_on(
 ) -> None:
     walk(rig)
 
-    def broken(*_: object) -> Unusable:
+    def broken(*_: object, **__: object) -> Unusable:
         raise ValueError("broken")
 
     with monkeypatch.context() as patch:
