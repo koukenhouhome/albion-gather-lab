@@ -7,9 +7,12 @@ from fastapi.testclient import TestClient
 
 from agl_agent.nodes.testing import FakeNodeDetector
 from agl_agent.ocr import RecognizerFactory
+from agl_agent.policy import Under
+from agl_agent.policy.pointer import pointer_over
 from agl_contracts import SessionClock
 from agl_io.capture import Pixels
 from agl_io.input import InputController, MemoryAudit
+from agl_io.pointer import PointerPicture
 from agl_io.testing import (
     CLIENT,
     GAME_PID,
@@ -75,6 +78,8 @@ class WorkbenchRig:
         )
         self.detector = FakeNodeDetector()
         """The rule agent's node detector (Issue #89): it finds what `detections` says."""
+        self.pointer: PointerPicture | None = pointer_over(Under.GROUND)
+        """What the mouse pointer looks like, wherever it is (Issue #201)."""
         self.free_bytes = 10**12
         """What the recorder sees as free disk space (Issue #68)."""
         self.config = WorkbenchConfig(token=TOKEN, data_root=directory)
@@ -97,6 +102,7 @@ class WorkbenchRig:
             alert=self._beep,
             detector=lambda: self.detector,
             agent_tick_s=0.01,
+            pointer=lambda: self.pointer,
             database=database,
             recognizer=recognizer,
         )

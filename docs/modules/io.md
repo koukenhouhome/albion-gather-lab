@@ -9,6 +9,10 @@
 - 基准测试：`uv run python -m agl_io`。
 - 测试用的假对象在 `agl_io.testing`。
 
+## 鼠标指针（#201，ADR 0001 第 1 条）
+
+`agl_io.pointer.read_pointer()` 返回屏幕上鼠标指针当前的图案（64×64，BGR，黑底，指针在左上角）；没有指针或读不到时返回 `None`。只读，不发输入，一次不到 0.2 毫秒。截屏默认不含指针（ADR 0010），所以单独向 Windows 读。图案是什么意思由调用方判断（`agl_agent.policy.pointer`）。
+
 ## 安全输入库（#6，ADR 0004）
 
 `agl_io.input` 是 agent 和工作台共用的输入库，游戏输入只经过 `InputController`。它强制执行急停、人类输入时暂停、输入租约、前台和客户区检查、频率上限、带帧引用的检查，并写只追加的审计日志。

@@ -50,7 +50,9 @@ the last places of the way often lie at its foot, where a click does not walk.
 The way is worked out once, but the character does not stop exactly where it was meant to. When the
 next place then shows on the character itself, or the click on it was refused, the way is worked out
 anew from where the character stands (Issue #199). A click is mostly refused because something
-moves there: the new way keeps off that place, as clicking an animal attacks it.
+moves there: the new way keeps off that place, as clicking an animal attacks it. An animal that
+stands still is told by the pointer before the click (Issue #201), which then counts as refused; the
+ways after that keep off every place refused on the way to this target.
 
 The machine is plain logic over the snapshots, node observations, picture shifts and ground
 likenesses the caller passes in, with the snapshots' monotonic clock; it sends nothing
@@ -122,6 +124,8 @@ class Rule(StrEnum):
     STEP_OFF_TARGET = "step_off_target"
     WALK_CLOSER = "walk_closer"
     CLICK_BESIDE_WAY = "click_beside_way"
+    LOOK_FIRST = "look_first"
+    """Written by whoever clicks for the machine, before a click on the ground (Issue #201)."""
     CLICK_AFTER_DETOUR = "click_after_detour"
     DETOUR_FAILED = "detour_failed"
     GATHER_NEVER_STARTED = "gather_never_started"
@@ -283,6 +287,9 @@ class Click:
     decision: str
     reason: str
     expect: str
+    ground: bool = True
+    """Whether it is meant for the ground, to walk there: an animal there would be attacked
+    (#201)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,8 +345,8 @@ class RouteQuery:
     towards: ClientPoint | None
     """What the character walked towards when something stopped it, which the map should learn;
     None when it may just have arrived."""
-    avoid: ClientPoint | None = None
-    """Where a click was just refused, most likely because something moves there: keep off it."""
+    avoid: tuple[ClientPoint, ...] = ()
+    """Where clicks were refused, most likely because something is there: keep off them."""
 
 
 class Side(StrEnum):
@@ -371,6 +378,8 @@ class _Target:
     """Whether `waypoint` is a place of the obstacle map's way."""
     way_again: bool = False
     """After a refused click of the way, the way may be tried once more."""
+    keep_off: list[WorldPoint] = field(default_factory=list[WorldPoint])
+    """Places of the ways to this target whose click was refused, off the character."""
     renewed: int = 0
     """How often the way was worked out anew from where the character stood, without being stuck."""
     stepped_off: bool = False
@@ -438,6 +447,8 @@ class GatherMachine:
         """Whether the step aside was taken since the last node was clicked."""
         self._click_refused = False
         """The last click of a detour was refused: go on with the next try, not from the start."""
+        self._place_taken = False
+        """Whether that was because something stands there (#201)."""
         self._detoured_on_foot = False
         """A detour was clicked on foot since the last gathering: being on a mount now means the
         click hit one."""
@@ -461,11 +472,13 @@ class GatherMachine:
     def blacklist(self) -> Blacklist:
         return self._blacklist
 
-    def click_failed(self) -> None:
+    def click_failed(self, *, taken: bool = False) -> None:
         """The last click was refused: look again (`max_refused_clicks` times in a row). A first
         click is forgotten. Once a detour was tried the target stays, with the sides tried: starting
-        afresh would try the same side again and again (#171)."""
-        self._refused += 1
+        afresh would try the same side again and again (#171).
+
+        `taken`: the input layer works, but something stands there (#201). On the way round a target
+        that does not count towards `max_refused_clicks`: the ways and sides to try are counted."""
         target = self._target
         if (
             target is not None
@@ -473,7 +486,14 @@ class GatherMachine:
             and self._mode in (Mode.DETOUR, Mode.APPROACH)
         ):
             self._click_refused = True
+            self._place_taken = taken
+            if target.on_way and target.waypoint is not None and self._mode is Mode.DETOUR:
+                if not _on_character(self._client(target.waypoint)):
+                    target.keep_off.append(target.waypoint)
+                target.way_again = target.way_again or taken
+            self._refused += not taken
             return
+        self._refused += 1
         if self._target is None:  # it was the step aside: not taken after all
             self._stepped_aside = False
         if self._mode is not Mode.FINISHED:
@@ -527,8 +547,7 @@ class GatherMachine:
         if self._click_refused:
             if not target.on_way or target.stepped_off or not self._may_renew(target):
                 return None
-            place = self._client(target.waypoint)
-            return RouteQuery(goal, None, None if _on_character(place) else place)
+            return RouteQuery(goal, None, tuple(map(self._client, target.keep_off)))
         if self._fell_short(target, leg, now):
             return RouteQuery(goal, self._client(target.waypoint))
         if (
@@ -537,7 +556,7 @@ class GatherMachine:
             and self._may_renew(target)
             and _on_character(self._client(target.way[0]))
         ):
-            return RouteQuery(goal, None)
+            return RouteQuery(goal, None, tuple(map(self._client, target.keep_off)))
         return None
 
     def _may_renew(self, target: _Target) -> bool:
@@ -806,7 +825,8 @@ class GatherMachine:
                 target.way_again = False
                 if sight.route:
                     return self._renew_way(target, sight, now, "the last click was refused")
-                if not sight.route_note:  # the map was not asked: once more, with a newer picture
+                if not sight.route_note and not self._place_taken:
+                    # The map was not asked: once more, with a newer picture.
                     leg.refused = True
                     target.way.insert(0, target.waypoint)
                     return self._along_the_way(target, leg, sight, now) or Step()
@@ -1053,6 +1073,7 @@ class GatherMachine:
                     decision,
                     reason,
                     "the character walks to the node and the gathering cast bar appears",
+                    ground=False,
                 ),
             )
         )

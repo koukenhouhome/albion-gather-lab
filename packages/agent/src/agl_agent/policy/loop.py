@@ -18,6 +18,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from typing import Final, Protocol
 
 from agl_agent.click_area import clickable
@@ -61,6 +62,16 @@ class Look:
     """The snapshot's frame with its pixels; None when the window gave no picture."""
 
 
+class Clicked(StrEnum):
+    """What came of a click."""
+
+    SENT = "sent"
+    REFUSED = "refused"
+    """By the input layer."""
+    TAKEN = "taken"
+    """Not sent: something other than ground, or nothing known, lies under the pointer there."""
+
+
 class AgentIO(Protocol):
     """What the workbench gives the agent: eyes, its hands as issuer `agent`, and the logs."""
 
@@ -77,9 +88,9 @@ class AgentIO(Protocol):
         """Run the state tree on the newest frame and keep the snapshot."""
         ...
 
-    def click(self, look: Look, at: ClientPoint, decision: str, reason: str, expect: str) -> bool:
-        """Record the decision, then click at `at` (client pixels) based on the look's frame.
-        True when the click was sent; False when the input layer refused it."""
+    def click(self, look: Look, click: Click) -> Clicked:
+        """Record the decision, then click based on the look's frame. When `click.ground` says that
+        it is meant for the ground, look at what is under the pointer there first (#201)."""
         ...
 
     def record(
@@ -175,7 +186,7 @@ class Wayfinder:
         if query.towards is not None:
             self.map.stopped((query.towards.x, query.towards.y))
         chart = self.map.outlined()
-        avoid = None if query.avoid is None else chart.to_world((query.avoid.x, query.avoid.y))
+        avoid = [chart.to_world((place.x, place.y)) for place in query.avoid]
         route = plan_route(chart, chart.to_world((query.goal.x, query.goal.y)), avoid)
         if isinstance(route, NoRoute):
             return (), f"the obstacle map has no way: {route.reason}"
@@ -247,11 +258,14 @@ def gather_step(
     step = machine.step(sight)
     for decision in step.decisions:
         match decision:
-            case Click(at=at):
-                if io.click(look, at, decision.decision, decision.reason, decision.expect):
-                    machine.click_sent(io.clock.stamp().monotonic_ns)
-                else:
-                    machine.click_failed()
+            case Click():
+                match io.click(look, decision):
+                    case Clicked.SENT:
+                        machine.click_sent(io.clock.stamp().monotonic_ns)
+                    case Clicked.REFUSED:
+                        machine.click_failed()
+                    case Clicked.TAKEN:
+                        machine.click_failed(taken=True)
             case Note():
                 record(io, look, decision)
     return step

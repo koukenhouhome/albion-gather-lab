@@ -14,6 +14,8 @@ import pytest
 from agl_agent.nodes import RawDetection
 from agl_agent.nodes.testing import FakeNodeDetector
 from agl_agent.policy import (
+    Click,
+    Clicked,
     Defence,
     DefenceMode,
     DefenceParams,
@@ -468,10 +470,10 @@ class FakeWorld:
         )
         return Look(snapshot, frame)
 
-    def click(self, look: Look, at: ClientPoint, decision: str, reason: str, expect: str) -> bool:
-        self.log.append(reason.split(":")[0])
-        self.clicks.append((at, reason))
-        return True
+    def click(self, look: Look, click: Click) -> Clicked:
+        self.log.append(click.reason.split(":")[0])
+        self.clicks.append((click.at, click.reason))
+        return Clicked.SENT
 
     def press(
         self,

@@ -14,11 +14,19 @@ from pathlib import Path
 import pytest
 
 from agl_agent.nodes.testing import FakeNodeDetector
-from agl_agent.policy import DefenceRule, DefendingAgent, FightRule, Look, Rule, TargetVerdict
+from agl_agent.policy import (
+    Click,
+    Clicked,
+    DefenceRule,
+    DefendingAgent,
+    FightRule,
+    Look,
+    Rule,
+    TargetVerdict,
+)
 from agl_agent.state import ENGAGED, classify_frame, load_frame
 from agl_agent.state.chat import ChatLine
 from agl_contracts import (
-    ClientPoint,
     DecisionKind,
     FightKey,
     FrameRef,
@@ -99,9 +107,9 @@ class Recorded:
         assert look.frame is not None
         self.log.append((look.frame.meta.frame_id, what))
 
-    def click(self, look: Look, at: ClientPoint, decision: str, reason: str, expect: str) -> bool:
-        self._write(look, f"click {reason.split(':')[0]}")
-        return True
+    def click(self, look: Look, click: Click) -> Clicked:
+        self._write(look, f"click {click.reason.split(':')[0]}")
+        return Clicked.SENT
 
     def press(
         self,

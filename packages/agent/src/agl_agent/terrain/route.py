@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import heapq
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import pairwise
@@ -100,9 +101,9 @@ class Route:
         return self.unknown_px == 0.0
 
 
-def plan_route(chart: Chart, goal: WorldPoint, avoid: WorldPoint | None = None) -> Route | NoRoute:
+def plan_route(chart: Chart, goal: WorldPoint, avoid: Sequence[WorldPoint] = ()) -> Route | NoRoute:
     """The way from the character to within reach of `goal`, round the obstacles of the map and
-    round `avoid`, a place to keep off this once."""
+    round `avoid`, places to keep off this once."""
     rows, columns, inside = chart.index(
         np.array([[chart.character.x, chart.character.y], [goal.x, goal.y]])
     )
@@ -112,8 +113,8 @@ def plan_route(chart: Chart, goal: WorldPoint, avoid: WorldPoint | None = None) 
     aim = (int(rows[1]), int(columns[1]))
 
     chart = _without_goal(chart, aim)
-    if avoid is not None:
-        rows, columns, inside = chart.index(np.array([[avoid.x, avoid.y]]))
+    for place in avoid:
+        rows, columns, inside = chart.index(np.array([[place.x, place.y]]))
         if inside.all():
             near = _within(chart, (int(rows[0]), int(columns[0])), AVOID_PX)
             cells = np.where(near, Ground.OBSTACLE, chart.cells).astype(np.uint8)

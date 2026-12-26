@@ -292,6 +292,13 @@ when = "走过障碍图的路线以后要重新点矿，矿却在不能点的位
 does = "先朝矿走近，让它进到能点的范围，再点；那里有别的矿时不走，直接放弃"
 params = ["gather.max_closer", "gather.reach_px"]
 
+[rules.gather.look_first]
+group = "detour"
+uses = ["A", "B"]
+when = "要点地面走过去（绕行、挪一步、走近）之前"
+does = "先把鼠标移过去看指针：箭头是地面，镐是矿或尸体，可以点；剑是能攻击的目标，或者认不出，就不点，绕行时重新算路线避开那里"
+params = ["gather.max_routes", "gather.max_refused_clicks"]
+
 [rules.gather.click_beside_way]
 group = "detour"
 uses = ["A", "B"]
