@@ -887,8 +887,9 @@ def create_routes(
         context = {**shell(request, workbench.status()), **flag_context(), "view": live.view()}
         return templates.TemplateResponse(request, "live.html", context)
 
-    def live_fragment(request: Request) -> Response:
-        return templates.TemplateResponse(request, "live_state.html", {"view": live.view()})
+    def live_fragment(request: Request, terrain: str = "") -> Response:
+        view = live.view(terrain=terrain == "on")
+        return templates.TemplateResponse(request, "live_state.html", {"view": view})
 
     def systems_context(status: WorkbenchStatus) -> dict[str, Any]:
         return {"view": systems.view(status, _zone_row(status.zone).text), "frame_url": frame_url}
@@ -908,6 +909,12 @@ def create_routes(
             return Response("no such picture", status_code=404, media_type="text/plain")
         frame_id, jpeg = thumb
         return Response(jpeg, media_type="image/jpeg", headers={"x-frame-id": str(frame_id)})
+
+    def live_terrain(frame: int) -> Response:
+        overlay = live.overlay(frame)
+        if overlay is None:
+            return Response("no such picture", status_code=404, media_type="text/plain")
+        return Response(overlay, media_type="image/png")
 
     def flag_context(
         marked: Look | None = None,
@@ -1199,6 +1206,7 @@ def create_routes(
     app.add_api_route("/systems", systems_page, methods=["GET"], response_model=None)
     app.add_api_route("/systems/state", systems_fragment, methods=["GET"], response_model=None)
     app.add_api_route("/live/thumb.jpg", live_thumb, methods=["GET"], response_model=None)
+    app.add_api_route("/live/terrain.png", live_terrain, methods=["GET"], response_model=None)
     app.add_api_route("/live/flag/open", open_flag, methods=["POST"], response_model=None)
     app.add_api_route("/live/flag/cancel", cancel_flag, methods=["POST"], response_model=None)
     app.add_api_route("/live/flag", save_flag, methods=["POST"], response_model=None)

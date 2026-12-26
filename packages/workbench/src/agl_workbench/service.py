@@ -205,6 +205,7 @@ from agl_workbench.status import (
     StorageStatus,
     WorkbenchStatus,
 )
+from agl_workbench.terrain_live import TerrainWatch
 from agl_workbench.zone_files import ZoneFiles
 from agl_workbench.zones import ZoneMonitor
 
@@ -388,6 +389,9 @@ class Workbench:
                 background=background,
             )
         )
+        self._terrain = TerrainWatch(
+            eyes.latest, zone=self._zone_name, now_ns=now_ns, background=background
+        )
         self._combat = CombatMonitor(
             eyes.latest,
             AvatarFiles(avatars_dir),
@@ -458,6 +462,11 @@ class Workbench:
         return self._combat
 
     @property
+    def terrain(self) -> TerrainWatch:
+        """The obstacle map of the live page; it works only while asked (Issue #178)."""
+        return self._terrain
+
+    @property
     def fight_shadow(self) -> FightShadow:
         """What the counterattack rules would do; they send nothing (Issue #139)."""
         return self._fight_shadow
@@ -504,6 +513,10 @@ class Workbench:
     def zones(self) -> ZoneMonitor:
         """Which zone the player is in, and whether self-defence is allowed there (Issue #92)."""
         return self._zones
+
+    def _zone_name(self) -> str | None:
+        zone = self._zones.current()
+        return None if zone is None else zone.name
 
     def _save_unread_zone(self, frame: Frame) -> None:
         """Keep a frame whose zone could not be read, to find out why (Issue #92)."""
@@ -705,6 +718,8 @@ class Workbench:
             # After the controller: letting go of held keys never waits for the fast look.
             with contextlib.suppress(Exception):
                 self._combat.close()
+            with contextlib.suppress(Exception):
+                self._terrain.close()
             with contextlib.suppress(Exception):
                 self._fight_shadow.close()
             with contextlib.suppress(Exception):

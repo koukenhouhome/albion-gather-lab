@@ -63,7 +63,7 @@ def test_the_page_polls_the_fragment_every_second(rig: WorkbenchRig, client: Tes
     rig.see_game()
     page = client.get("/live")
     assert page.status_code == 200
-    assert 'hx-get="/live/state" hx-trigger="every 1s"' in page.text
+    assert re.search(r'hx-get="/live/state"\s+hx-trigger="every 1s"', page.text)
     assert 'href="/live"' in client.get("/").text
 
 

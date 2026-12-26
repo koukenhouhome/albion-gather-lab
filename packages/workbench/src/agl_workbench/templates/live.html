@@ -9,12 +9,27 @@
   ><input type="checkbox" id="show-regions" checked autocomplete="off" />
   显示检测区域（绿色：区域里看到了东西；灰色：没看到）</label
 >
+<label class="show-regions"
+  ><input type="checkbox" id="show-terrain" name="terrain" autocomplete="off" /> 显示障碍图（<span
+    class="swatch ground"
+  ></span
+  >能走 <span class="swatch walked"></span>走过 <span class="swatch obstacle"></span>障碍
+  <span class="swatch unknown-ground"></span>不知道）。勾选后才计算，只显示，agent 不使用</label
+>
 <!-- Outside the polled area, so that typing survives its swaps; live.js submits it. -->
 <form id="flag-open" hx-post="/live/flag/open" hx-target="#flag-panel" hidden>
   <input type="hidden" name="frame" />
 </form>
 <div id="flag-panel">{% include "flag_panel.html" %}</div>
-<div id="live" class="poll" hx-get="/live/state" hx-trigger="every 1s" hx-sync="this:drop">
+<!-- Every second. With the box ticked the request also says `terrain=on`. -->
+<div
+  id="live"
+  class="poll"
+  hx-get="/live/state"
+  hx-trigger="every 1s"
+  hx-sync="this:drop"
+  hx-include="#show-terrain"
+>
   {% include "live_state.html" %}
 </div>
 <script src="/static/live.js" defer></script>
