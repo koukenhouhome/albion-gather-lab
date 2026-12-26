@@ -719,6 +719,77 @@ def test_gathering_that_starts_on_the_way_is_not_interrupted() -> None:
     assert d.run(2.0, target, game=GATHERING) == []
 
 
+WAY_BY_THE_TARGET = (
+    ClientPoint(x=960, y=620),
+    ClientPoint(x=1300, y=620),
+    ClientPoint(x=1300, y=470),
+)
+
+
+def on_the_way(target: Box, shift: Shift) -> Driver:
+    """Stuck on the way to the node at (1300, 470), it walked towards the first place of a way of
+    three, by `shift` twice, and sees `target`. It has only just stopped."""
+    d = Driver()
+    click(d.see([live(1300, 470)]))
+    d.machine.click_sent()
+    d.run(1.25, [live(1300, 470)])
+    click(d.see([live(1300, 470)], route=WAY_BY_THE_TARGET))
+    d.machine.click_sent()
+    for _ in range(2):
+        assert d.see([target], shift=shift) == Step()
+    return d
+
+
+def test_a_target_close_by_is_clicked_before_the_way_ends() -> None:
+    # `recordings/i193/s41-01` at 167.6 s: 148 px away, it clicked on along the way (#195).
+    target = live(1080, 390)
+    d = on_the_way(target, Shift(-110, -40))
+    beside = click(d.run(0.5, [target])[0])
+    assert beside.reason.startswith(f"{Rule.CLICK_BESIDE_WAY}: the target is in sight 144 px away")
+    assert beside.at == ClientPoint(x=1080, y=390)
+    note(d.see([target], game=GATHERING), DecisionKind.WAIT, Rule.WAIT_GATHERING)
+
+
+@pytest.mark.parametrize(
+    ("target", "shift"),
+    [
+        (live(1200, 390), Shift(-50, -40)),  # 253 px away
+        (live(1080, 390, 0.3), Shift(-110, -40)),  # not sure that it is there
+    ],
+)
+def test_a_target_far_off_or_not_in_sight_leaves_the_way_as_it_is(
+    target: Box, shift: Shift
+) -> None:
+    d = on_the_way(target, shift)
+    assert click(d.run(1.0, [target])[0]).reason.startswith(Rule.DETOUR_ROUTE)
+
+
+def test_a_target_close_by_is_not_clicked_from_where_it_was_stuck() -> None:
+    d = Driver()
+    target = [live(1100, 470)]
+    click(d.see(target))
+    d.machine.click_sent()
+    d.run(3.75, target)
+    click(d.see(target, route=WAY_BY_THE_TARGET))
+    d.machine.click_sent()
+    d.see(target, shift=Shift(0, -20))
+    again = click(d.run(1.0, target)[0])
+    assert not again.reason.startswith(Rule.CLICK_BESIDE_WAY)
+
+
+def test_a_target_close_by_is_clicked_from_the_way_only_once() -> None:
+    target = live(1080, 390)
+    d = on_the_way(target, Shift(-110, -40))
+    assert click(d.run(0.5, [target])[0]).reason.startswith(Rule.CLICK_BESIDE_WAY)
+    d.machine.click_sent()
+    assert d.run(1.25, [target]) == []  # no walking, no cast bar: something stands between
+    assert click(d.see([target], route=WAY_BY_THE_TARGET)).reason.startswith(Rule.DETOUR_ROUTE)
+    d.machine.click_sent()
+    d.see([target], shift=Shift(0, -60))
+    d.see([target], shift=Shift(0, 60))
+    assert not click(d.run(1.0, [target])[0]).reason.startswith(Rule.CLICK_BESIDE_WAY)
+
+
 def at_the_end_of_the_way(boxes: Sequence[Box] = ()) -> tuple[Driver, Step]:
     """Stuck on the way to the node at (1080, 330), it walks a way that ends 95 px from it, where
     `boxes` are in view; the first step with a decision there."""
@@ -750,7 +821,9 @@ def test_a_target_the_character_hides_is_clicked_only_after_a_step_off_it() -> N
 
 def test_a_target_in_sight_is_clicked_without_a_step_off_it() -> None:
     _, step = at_the_end_of_the_way([live(935, 375)])
-    assert click(step).reason.startswith(Rule.CLICK_AFTER_DETOUR)
+    at_once = click(step)
+    assert at_once.reason.startswith(Rule.CLICK_BESIDE_WAY)
+    assert at_once.at == ClientPoint(x=935, y=375)
 
 
 def test_the_step_off_the_target_keeps_off_other_nodes() -> None:
