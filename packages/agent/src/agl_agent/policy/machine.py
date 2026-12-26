@@ -102,6 +102,7 @@ class Rule(StrEnum):
     NODE_DONE = "node_done"
     DETOUR_LEFT = "detour_left"
     DETOUR_RIGHT = "detour_right"
+    DETOUR_ROUTE = "detour_route"
     CLICK_AFTER_DETOUR = "click_after_detour"
     DETOUR_FAILED = "detour_failed"
     GATHER_NEVER_STARTED = "gather_never_started"
@@ -191,6 +192,12 @@ class GatherParams:
     rematch_px: float = 80.0
     """When clicking a target again, a live node this close to where it should be is taken as
     the target (correcting drift of the world position)."""
+    rematch_far_px: float = 200.0
+    """With none that close, the only live node this near is the target: after a long walk
+    the remembered place was 113 px off with the node in plain view (#179)."""
+    max_routes: int = 2
+    """Ways from the obstacle map to try for one target before the two sides (#180). There are none
+    unless the loop was started with the map."""
     max_give_ups: int = 3
     """This many targets given up in a row: hand back (criterion 7)."""
     blacklist_ttl_s: float = 300.0
@@ -221,6 +228,7 @@ class GatherParams:
             self.detour_settle_s,
             self.came_from_px,
             self.way_round_px,
+            self.rematch_far_px,
             self.step_aside_px,
             self.blacklist_ttl_s,
             self.blacklist_radius_px,
@@ -289,6 +297,9 @@ class Sight:
     place that could not be judged is not in it."""
     mounted: bool = False
     """Whether the skill bar shows the character on a mount."""
+    route: tuple[ClientPoint, ...] = ()
+    """The way round to `GatherMachine.route_goal` by the obstacle map (#180), if any."""
+    route_note: str = ""
 
 
 class Side(StrEnum):
@@ -312,6 +323,8 @@ class _Target:
     place: WorldPoint
     detours: int = 0
     """Detours tried so far: 0, 1 or 2 (one a side)."""
+    routes: int = 0
+    """Ways of the obstacle map tried so far."""
     order: tuple[Side, Side] | None = None
     """The sides in the order to try them; None until it is stuck for the first time."""
     order_why: str = ""
@@ -397,7 +410,11 @@ class GatherMachine:
         afresh would try the same side again and again (#171)."""
         self._refused += 1
         target = self._target
-        if target is not None and target.detours > 0 and self._mode in (Mode.DETOUR, Mode.APPROACH):
+        if (
+            target is not None
+            and target.detours + target.routes > 0
+            and self._mode in (Mode.DETOUR, Mode.APPROACH)
+        ):
             self._click_refused = True
             return
         if self._target is None:  # it was the step aside: not taken after all
@@ -424,6 +441,18 @@ class GatherMachine:
             underfoot = tuple(ClientPoint(x=player.x + x, y=player.y + y) for x, y in UNDERFOOT)
             return GroundQuery(tuple(self._aside_points().values()), underfoot)
         return None
+
+    def route_goal(self, sight: Sight) -> ClientPoint | None:
+        """Where the target is, while the character stands still on its way and a way round may
+        be needed at this step. Ask before it, and pass the answer in with it (`Sight.route`)."""
+        target, leg = self._target, self._leg
+        if self._mode is not Mode.APPROACH or target is None or leg is None:
+            return None
+        still_ns = sight.snapshot.ts.monotonic_ns - leg.last_move_ns
+        if target.routes >= self.params.max_routes or still_ns < 1e9:
+            return None
+        x, y = self._odometer.to_client(target.place)
+        return ClientPoint(x=round(x), y=round(y))
 
     # --- one step ----------------------------------------------------------------------------
 
@@ -760,6 +789,26 @@ class GatherMachine:
     def _detour_or_give_up(self, sight: Sight, now: int, why: str) -> Step:
         target = self._target
         assert target is not None
+        if self._correct_place(sight):
+            return Step()  # look again: the ways round were asked for with the wrong place
+        if sight.route and target.routes < self.params.max_routes:
+            target.routes += 1
+            self._mode = Mode.DETOUR
+            self._detoured_on_foot = not sight.mounted
+            target.stuck_at = target.stuck_at or self.position
+            target.waypoint = self._odometer.to_world(sight.route[0])
+            self._leg = _Leg(clicked_ns=now, last_move_ns=now)
+            return Step(
+                (
+                    Click(
+                        sight.route[0],
+                        "walk the way of the obstacle map",
+                        f"{Rule.DETOUR_ROUTE}: stuck ({why}); {sight.route_note}; try "
+                        f"{target.routes} of {self.params.max_routes}",
+                        "the character walks round the obstacle",
+                    ),
+                )
+            )
         points = self._detour_points(self._odometer, target.place)
         if target.order is None:
             target.order, target.order_why = self._side_order(points, sight.ground)
@@ -897,9 +946,32 @@ class GatherMachine:
             and math.hypot(node.box.center.x - x, node.box.center.y - y) <= self.params.rematch_px
             and clickable(node.box.center.x, node.box.center.y)
         ]
-        return min(
-            near, key=lambda n: math.hypot(n.box.center.x - x, n.box.center.y - y), default=None
-        )
+        if near:
+            return min(near, key=lambda n: math.hypot(n.box.center.x - x, n.box.center.y - y))
+        far = [
+            node
+            for node in nodes.nodes
+            if node.label in LIVE_LABELS
+            and node.confidence >= self.params.min_node_confidence
+            and math.hypot(node.box.center.x - x, node.box.center.y - y)
+            <= self.params.rematch_far_px
+            and clickable(node.box.center.x, node.box.center.y)
+        ]
+        return far[0] if len(far) == 1 else None
+
+    def _correct_place(self, sight: Sight) -> bool:
+        """Put the target where it is seen if the remembered place is far off; whether it was."""
+        target = self._target
+        assert target is not None
+        x, y = self._odometer.to_client(target.place)
+        node = self._rematch(sight.nodes, x, y)
+        if node is None:
+            return False
+        at = node.box.center
+        if math.hypot(at.x - x, at.y - y) <= self.params.rematch_px:
+            return False
+        target.place = self._odometer.to_world(at)
+        return True
 
     def _give_up(self, rule: Rule, why: str, sight: Sight, now: int) -> Step:
         target = self._target

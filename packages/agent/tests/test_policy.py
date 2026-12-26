@@ -139,6 +139,7 @@ class Driver:
         dt: float = 0.25,
         ground: Mapping[tuple[int, int], float] | None = None,
         mounted: bool = False,
+        route: tuple[ClientPoint, ...] = (),
     ) -> Step:
         self.t += dt
         self.frame_id += 1
@@ -153,7 +154,7 @@ class Driver:
             elements=(),
         )
         nodes = observations(self.frame_id, ns, boxes)
-        sight = Sight(snapshot, nodes, new_frame=True, shift=shift, mounted=mounted)
+        sight = Sight(snapshot, nodes, new_frame=True, shift=shift, mounted=mounted, route=route)
         self.query = self.machine.ground_query(sight)
         if ground is not None and self.query is not None:
             answers = {ClientPoint(x=x, y=y): value for (x, y), value in ground.items()}
@@ -627,6 +628,45 @@ def test_both_detours_failing_gives_the_node_up_and_blacklists_it() -> None:
     assert given_up.frames
     # The same node is no target any more: confirming "no nodes" instead.
     note(d.see([live(1300, 470)]), DecisionKind.WAIT, Rule.CONFIRM_NO_NODES)
+
+
+def test_a_node_far_from_the_remembered_place_is_clicked_where_it_is_seen() -> None:
+    # `recordings/i172/s29-05`: remembered about 110 px off, the node in plain view (#179).
+    d = Driver()
+    click(d.see([live(1300, 470)]))
+    click(d.run(1.5, [live(1300, 470)])[0])  # detour
+    seen = [live(1390, 535)]
+    assert click(d.run(1.5, seen)[0]).at == ClientPoint(x=1390, y=535)
+
+
+def test_two_nodes_that_far_are_not_guessed_between() -> None:
+    d = Driver()
+    click(d.see([live(1300, 470)]))
+    click(d.run(1.5, [live(1300, 470)])[0])
+    seen = [live(1390, 535), live(1200, 370)]
+    assert click(d.run(1.5, seen)[0]).at == ClientPoint(x=1300, y=470)
+
+
+def test_stuck_puts_the_target_right_before_going_round() -> None:
+    d = Driver()
+    click(d.see([live(1300, 470)]))
+    seen = [live(1390, 535)]
+    assert d.run(1.5, seen) == []  # only corrects the place
+    assert click(d.see(seen)).reason.startswith(Rule.DETOUR_LEFT)
+
+
+def test_the_way_of_the_obstacle_map_comes_before_the_sides() -> None:
+    d = Driver()
+    target, way = [live(1300, 470)], (ClientPoint(x=1000, y=700), ClientPoint(x=1300, y=600))
+    click(d.see(target))
+    d.machine.click_sent()
+    for _ in range(2):
+        d.run(1.25, target)
+        detour = click(d.see(target, route=way))
+        assert (detour.reason.split(":")[0], detour.at) == (Rule.DETOUR_ROUTE, way[0])
+        assert click(d.run(1.5, target)[0]).reason.startswith(Rule.CLICK_AFTER_DETOUR)
+    d.run(1.25, target)
+    assert click(d.see(target, route=way)).reason.startswith(Rule.DETOUR_LEFT)
 
 
 def test_a_refused_detour_counts_as_tried_and_both_refused_give_up() -> None:

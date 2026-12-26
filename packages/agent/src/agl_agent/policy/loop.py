@@ -14,6 +14,7 @@ Places the machine asks about are compared with the ground on the same frame (`g
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -21,9 +22,18 @@ from typing import Final, Protocol
 
 from agl_agent.nodes import NodeDetector, observe_frame
 from agl_agent.policy.ground import likeness
-from agl_agent.policy.machine import Click, GatherMachine, GatherParams, Note, Sight, Step
+from agl_agent.policy.machine import (
+    Click,
+    GatherMachine,
+    GatherParams,
+    Note,
+    Sight,
+    Step,
+    clickable,
+)
 from agl_agent.policy.motion import FRAME_SIZE, PanEstimator, Shift
 from agl_agent.state.combat import mounted
+from agl_agent.terrain import NoRoute, TerrainMapper, plan_route
 from agl_agent.watchdog import transition_cause
 from agl_contracts import (
     ClientPoint,
@@ -37,6 +47,8 @@ from agl_io.capture import Frame
 
 TICK_S: Final = 0.25
 """How often the agent looks: as often as #88's recordings were taken (4 fps)."""
+TERRAIN_VAR: Final = "AGL_TERRAIN_DETOUR"
+"""1: go round obstacles by the parallax map first (#180). Off by default: an experiment."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +113,7 @@ class GatherAgent:
         self.params = params or GatherParams()
         self._tick_s = tick_s
         self._perf_ns = perf_ns
+        self._use_terrain = os.environ.get(TERRAIN_VAR) == "1"
         self.machine: GatherMachine | None = None
 
     def run(self, io: AgentIO) -> None:
@@ -110,15 +123,43 @@ class GatherAgent:
         machine = GatherMachine(look.snapshot.ts, self.params)
         self.machine = machine
         view = View(self._detector)
+        ways = Wayfinder() if self._use_terrain else None
         while True:
             started = self._perf_ns()
             new_frame, shift = view.move(look)
-            step = gather_step(io, look, machine, view.nodes(io, look), new_frame, shift)
+            if ways is not None and new_frame:
+                ways.see(look, shift)
+            nodes = view.nodes(io, look)
+            step = gather_step(io, look, machine, nodes, new_frame, shift, ways)
             if step.finish:
                 return
             elapsed = (self._perf_ns() - started) / 1e9
             io.wait(max(0.0, self._tick_s - elapsed))
             look = io.look()
+
+
+class Wayfinder:
+    """The obstacle map (`agl_agent.terrain`), kept up to date while the agent walks (#180)."""
+
+    def __init__(self) -> None:
+        self._mapper = TerrainMapper()
+
+    def see(self, look: Look, shift: Shift | None) -> None:
+        if look.frame is not None:
+            self._mapper.see(look.frame.pixels, shift, look.snapshot.ts.monotonic_ns / 1e9)
+
+    def way(self, goal: ClientPoint) -> tuple[tuple[ClientPoint, ...], str]:
+        """Client points to click on the way to `goal`, and a note for the decision record."""
+        chart = self._mapper.chart()
+        route = plan_route(chart, chart.to_world((goal.x, goal.y)))
+        if isinstance(route, NoRoute):
+            return (), f"the obstacle map has no way: {route.reason}"
+        clicks = [chart.to_client(place) for place in route.clicks]
+        points = tuple(ClientPoint(x=round(x), y=round(y)) for x, y in clicks if clickable(x, y))
+        return points, (
+            f"way of the obstacle map: {len(points)} clicks, {route.length_px:.0f} px, "
+            f"{route.unknown_px:.0f} px of it unknown"
+        )
 
 
 class View:
@@ -163,6 +204,7 @@ def gather_step(
     nodes: NodeObservations | None,
     new_frame: bool,
     shift: Shift | None,
+    ways: Wayfinder | None = None,
 ) -> Step:
     """One step of the gathering rules on `look`, carried out."""
     frame = look.frame
@@ -171,6 +213,10 @@ def gather_step(
     query = None if look.frame is None else machine.ground_query(sight)
     if look.frame is not None and query is not None:
         sight = replace(sight, ground=likeness(look.frame.pixels, query))
+    goal = None if ways is None else machine.route_goal(sight)
+    if ways is not None and goal is not None:
+        route, note = ways.way(goal)
+        sight = replace(sight, route=route, route_note=note)
     step = machine.step(sight)
     for decision in step.decisions:
         match decision:
