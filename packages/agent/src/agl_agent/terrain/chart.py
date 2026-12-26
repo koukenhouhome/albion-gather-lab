@@ -35,7 +35,9 @@ with its height and where that came from.
   A measurement that fails is thrown away and the map stays, but the earlier frames are not
   compared with again. `MAX_MISSES` failures in a row, as in the middle of a ramp, clear what
   was measured, but not where the character walked: the picture's shift still tells its place
-  (Issue #188). A new zone or a frame whose shift is unknown clear everything.
+  (Issue #188). A shift that is unknown, or over a long time (`SURE_SHIFT_S`), has to be confirmed
+  against the last frame (`_bridge`, Issue #193); else everything is cleared. So it is in a new
+  zone.
   `TerrainMapper.cleared` says why.
 
 Coordinates: `WorldPoint` in world pixels, relative to where this mapper started (or was last
@@ -83,6 +85,7 @@ from agl_agent.terrain.relief import (
     View,
     measure,
     shrink,
+    walk_across_a_gap,
 )
 
 CELL_PX: Final = 15
@@ -126,6 +129,12 @@ tilts half the picture into an obstacle."""
 CLEAR_HEIGHT: Final = 0.1
 """Beyond this, up or down, a cell is an obstacle on any weight. On the frame where that error was
 seen (`i172/s29-03`) it made ground look up to 0.08 high; the mountain there began at 0.1."""
+SURE_SHIFT_S: Final = 0.4
+"""The picture's shift is taken as it is when the last frame is no older than this. On the run it
+was never unknown or wrong after 0.25 s; after 0.5 s it was unknown in one case of six and more
+than 25 px off in one of thirteen, and it once was 200 px off after 1.25 s."""
+SAME_SHIFT_PX: Final = 20.0
+"""Two measurements of one shift that differ by less than this agree."""
 MAX_MISSES: Final = 4
 """This many measurements in a row that fail mean the heights no longer fit: about a second of
 walking. Stepping into a pit or out of it takes two."""
@@ -360,6 +369,8 @@ class TerrainMapper:
             self._zone = zone
         if self._view is None:
             return self._start(view, Reason.FIRST_FRAME, at_s)
+        if shift is None or at_s - self._now_s > SURE_SHIFT_S:
+            shift = self._bridge(view, shift)
         if shift is None:
             why = self._lose(Unusable(Reason.LOST), at_s)
             self._start(view, Reason.LOST, at_s)
@@ -389,6 +400,20 @@ class TerrainMapper:
             self._keys.clear()
         self._keys.append(_Key(view, self._at, self._level))
         return relief
+
+    def _bridge(self, view: View, shift: Shift | None) -> Shift | None:
+        """How far the picture moved since the last frame, when that is long ago: `shift` is then
+        often unknown, and now and then wrong (Issue #193). None unless something confirms it: the
+        relief, or two ways of measuring the shift that agree."""
+        if self._view is None:
+            return None
+        x, y = walk_across_a_gap(self._view, view)
+        relief = measure(self._view, view, (x, y))
+        if isinstance(relief, Relief):
+            return Shift(-relief.walk[0], -relief.walk[1])
+        if shift is not None and math.hypot(shift.dx + x, shift.dy + y) < SAME_SHIFT_PX:
+            return shift
+        return None
 
     def _start(self, view: View, reason: Reason, at_s: float) -> Unusable:
         self._view = view
