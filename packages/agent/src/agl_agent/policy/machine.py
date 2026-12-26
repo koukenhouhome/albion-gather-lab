@@ -38,6 +38,10 @@ the one whose detour point looks more like the ground the character came over; e
 about the same or cannot be judged, the left. It is an order only: each side is tried once. The
 step aside before handing back is for nodes the character's own name plate hides.
 
+At the end of a way of the obstacle map the character may stand right before its target and hide it
+(Issue #184). The remembered place is not exact enough to click then: beside a rock the click lands
+on the rock. So it steps off first, once for each way, and clicks the node where it is seen.
+
 The machine is plain logic over the snapshots, node observations, picture shifts and ground
 likenesses the caller passes in, with the snapshots' monotonic clock; it sends nothing
 (`agl_agent.policy.loop` does, through the workbench). It does not look at pixels either:
@@ -104,6 +108,7 @@ class Rule(StrEnum):
     DETOUR_LEFT = "detour_left"
     DETOUR_RIGHT = "detour_right"
     DETOUR_ROUTE = "detour_route"
+    STEP_OFF_TARGET = "step_off_target"
     CLICK_AFTER_DETOUR = "click_after_detour"
     DETOUR_FAILED = "detour_failed"
     GATHER_NEVER_STARTED = "gather_never_started"
@@ -172,7 +177,8 @@ class GatherParams:
     """Stuck this close to where it was stuck before: the side that led round then comes first.
     The two detour points are twice this apart, so it cannot take one side for the other."""
     step_aside_px: float = 150.0
-    """How far to step aside before handing back: more than the name plate is wide or high."""
+    """How far to step aside before handing back, and off a target the character hides: more than
+    the name plate is wide or high."""
     detour_settle_s: float = 0.75
     """After walking towards a detour point, this long without walking means it got there (or
     as far as it could)."""
@@ -335,6 +341,8 @@ class _Target:
     """Whether `waypoint` is a place of the obstacle map's way."""
     way_again: bool = False
     """A refused click of the way may be tried once more."""
+    stepped_off: bool = False
+    """Whether it stepped off the target at the end of this way."""
     order: tuple[Side, Side] | None = None
     """The sides in the order to try them; None until it is stuck for the first time."""
     order_why: str = ""
@@ -453,6 +461,9 @@ class GatherMachine:
         if self._mode is Mode.SEEK and self._empty is not None and not self._stepped_aside:
             underfoot = tuple(ClientPoint(x=player.x + x, y=player.y + y) for x, y in UNDERFOOT)
             return GroundQuery(tuple(self._aside_points().values()), underfoot)
+        if self._mode is Mode.DETOUR and target is not None and self._may_step_off(target):
+            underfoot = tuple(ClientPoint(x=player.x + x, y=player.y + y) for x, y in UNDERFOOT)
+            return GroundQuery(tuple(self._aside_points().values()), underfoot)
         return None
 
     def route_query(self, sight: Sight) -> RouteQuery | None:
@@ -476,7 +487,7 @@ class GatherMachine:
 
     def _fell_short(self, target: _Target, leg: _Leg, now: int) -> bool:
         """Whether something stopped the character early on its walk to a place of the way."""
-        if not target.on_way or target.waypoint is None or leg.refused:
+        if not target.on_way or target.waypoint is None or leg.refused or target.stepped_off:
             return False
         if now - leg.last_move_ns < self.params.detour_settle_s * 1e9:
             return False
@@ -659,9 +670,7 @@ class GatherMachine:
         self._stepped_aside = True
         self._empty = (now, 0)
         points = self._aside_points()
-        alike = {way: sight.ground.get(point) for way, point in points.items()}
-        way = max(points, key=lambda w: -1.0 if (a := alike[w]) is None else a)  # ties: the first
-        seen = ", ".join(f"{w} {_shown(a)}" for w, a in alike.items())
+        way, seen = _most_like_ground(points, sight.ground)
         return Step(
             (
                 Click(
@@ -718,6 +727,10 @@ class GatherMachine:
         assert leg is not None
         if self._click_refused:  # that side is used up: the other one, or give up
             self._click_refused = False
+            if target.on_way and target.stepped_off:
+                return self._click_again(
+                    sight, now, f"{Rule.CLICK_AFTER_DETOUR}: the step off the target was refused"
+                )
             if target.waypoint is not None and target.way_again:
                 target.way_again = False
                 leg.refused = True
@@ -738,6 +751,9 @@ class GatherMachine:
         settled = idle_s >= (self.params.detour_settle_s if leg.moved else self.params.stuck_s)
         if not settled and now - leg.clicked_ns < self.params.detour_max_s * 1e9:
             return Step()
+        step = self._step_off_target(target, sight, now)
+        if step is not None:
+            return step
         return self._click_again(
             sight,
             now,
@@ -771,6 +787,48 @@ class GatherMachine:
                     "walk on along the way of the obstacle map",
                     f"{Rule.DETOUR_ROUTE}: next place of the way; {len(target.way)} more after it",
                     "the character walks on round the obstacle",
+                ),
+            )
+        )
+
+    def _may_step_off(self, target: _Target) -> bool:
+        """Whether the character stands at the end of the obstacle map's way, close enough to the
+        target to hide it, and has not stepped off yet."""
+        return (
+            target.on_way
+            and not target.way
+            and not target.stepped_off
+            and self.position.distance(target.place) <= self.params.reach_px
+        )
+
+    def _step_off_target(self, target: _Target, sight: Sight, now: int) -> Step | None:
+        """Walk a little when the character hides the target; None when it does not, or when every
+        way off leads onto another node."""
+        if sight.nodes is None or not self._may_step_off(target):
+            return None
+        if self._rematch(sight.nodes, *self._odometer.to_client(target.place)) is not None:
+            return None
+        nodes = [node.box.center for node in sight.nodes.nodes]
+        points = {
+            way: point
+            for way, point in self._aside_points().items()
+            if all(_distance(point, node) > self.params.rematch_px for node in nodes)
+        }
+        if not points:
+            return None
+        way, seen = _most_like_ground(points, sight.ground)
+        target.stepped_off = True
+        self._leg = _Leg(now, now, self.position)
+        return Step(
+            (
+                Click(
+                    points[way],
+                    "step off the target, which the character hides",
+                    f"{Rule.STEP_OFF_TARGET}: at the end of the way, the target "
+                    f"{self.position.distance(target.place):.0f} px away but not in sight; "
+                    f"{self.params.step_aside_px:g} px {way}; likeness to the ground at the "
+                    f"feet: {seen}",
+                    "the target node shows up",
                 ),
             )
         )
@@ -875,6 +933,7 @@ class GatherMachine:
             self._detoured_on_foot = not sight.mounted
             target.stuck_at = target.stuck_at or self.position
             target.on_way = target.way_again = True
+            target.stepped_off = False
             target.waypoint, *target.way = map(self._odometer.to_world, sight.route)
             self._leg = _Leg(now, now, self.position)
             return Step(
@@ -1166,6 +1225,15 @@ def _target_plate_up(snapshot: StateSnapshot) -> bool:
             if isinstance(value, int | float):
                 return TARGET_PLATE.holds(value)
     return False
+
+
+def _most_like_ground(
+    points: Mapping[str, ClientPoint], ground: Mapping[ClientPoint, float]
+) -> tuple[str, str]:
+    """The way whose point looks most like ground, the first of equals; and how all of them do."""
+    alike = {way: ground.get(point) for way, point in points.items()}
+    way = max(points, key=lambda w: -1.0 if (a := alike[w]) is None else a)
+    return way, ", ".join(f"{w} {_shown(a)}" for w, a in alike.items())
 
 
 def _shown(likeness: float | None) -> str:

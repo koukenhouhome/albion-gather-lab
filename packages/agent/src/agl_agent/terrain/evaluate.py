@@ -4,7 +4,8 @@ A labelled frame has sixteen places on a ring 212 px around the character, place
 degrees clockwise on screen from the right, each an 80x80 px patch judged by eye: `G` at least
 about 80 % ground, `O` at most about half, `M` in between (not scored). The rules are those of
 #113 (docs/trials/2026-12-25-ground-likeness.md). The frames before it are replayed through
-`TerrainMapper`, as the agent would have seen them; then the map is read at the same patches.
+`TerrainMapper`, as the agent would have seen them; then the map it would plan a way on is read at
+the same patches. The ores are not marked: the detector does not run here.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from agl_agent.policy.ground import GroundQuery, around, likeness
 from agl_agent.state import load_frame
 from agl_agent.terrain.camera import CHARACTER, to_ground
 from agl_agent.terrain.chart import Chart, Ground, TerrainMapper
+from agl_agent.terrain.keeper import on_mount
 from agl_agent.terrain.relief import Relief
 from agl_agent.terrain.route import plan_route
 
@@ -65,11 +67,14 @@ class Score:
     sides: Counter[str] = field(default_factory=Counter[str])
     look_ms: list[float] = field(default_factory=list[float])
     """One update of the map plus one route, for the frames that were measured."""
+    outline_ms: list[float] = field(default_factory=list[float])
+    """Drawing the outlines once (`TerrainMapper.outlined`), as before planning a way."""
 
     def __iadd__(self, other: Score) -> Score:
         self.places += other.places
         self.sides += other.sides
         self.look_ms += other.look_ms
+        self.outline_ms += other.outline_ms
         return self
 
 
@@ -106,10 +111,10 @@ def replay(paths: Sequence[Path], look_ms: list[float] | None = None) -> Terrain
     together with the map and one route from it."""
     pan, mapper = PanEstimator(), TerrainMapper()
     for i, path in enumerate(paths):
-        pixels = load_frame(path, i).pixels
-        shift = pan.update(pixels)
+        frame = load_frame(path, i)
+        shift = pan.update(frame.pixels)
         start = time.perf_counter()
-        seen = mapper.see(pixels, shift, i * FRAME_S)
+        seen = mapper.see(frame.pixels, shift, i * FRAME_S, mounted=on_mount(frame))
         if look_ms is not None and isinstance(seen, Relief):
             chart = mapper.chart()
             plan_route(chart, chart.to_world((1500.0, 300.0)))
@@ -157,7 +162,10 @@ def side_is_left(chart: Chart, pixels: NDArray[np.uint8], direction: int) -> boo
 def score_frame(labelled: Labelled, data_root: Path) -> Score:
     paths = frames_for(data_root / labelled.picture, backwards=labelled.backwards)
     score = Score()
-    chart = replay(paths, score.look_ms).chart()
+    mapper = replay(paths, score.look_ms)
+    start = time.perf_counter()
+    chart = mapper.outlined()
+    score.outline_ms.append(1000 * (time.perf_counter() - start))
     for k, label in enumerate(labelled.places):
         if label != "M":
             score.places[label + verdict(chart, k)] += 1
@@ -184,6 +192,9 @@ def format_score(name: str, score: Score) -> Iterator[str]:
     if score.look_ms:
         middle, slow = np.percentile(score.look_ms, [50, 95])
         yield f"  update and route: median {middle:.0f} ms, 95 % within {slow:.0f} ms"
+    if score.outline_ms:
+        middle, slow = np.median(score.outline_ms), max(score.outline_ms)
+        yield f"  outlines: median {middle:.0f} ms, at most {slow:.0f} ms"
 
 
 def _share(part: int, whole: int) -> str:

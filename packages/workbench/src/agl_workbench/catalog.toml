@@ -275,8 +275,15 @@ params = ["gather.stuck_s", "gather.reach_px", "gather.reach_grace_s", "gather.d
 group = "detour"
 uses = ["A", "B"]
 when = "停着不走，而且启动时打开了视差绕行（实验，默认关）、障碍图找得到路"
-does = "先走障碍图的路线，避开别的矿；中途被挡住就换一条，几次不行再左右绕行"
+does = "先走障碍图的路线，避开别的矿（包括采空的）；中途被挡住就换一条，几次不行再左右绕行"
 params = ["gather.stuck_s", "gather.max_routes", "gather.way_reach_px", "gather.way_short", "gather.way_still_s"]
+
+[rules.gather.step_off_target]
+group = "detour"
+uses = ["A", "B"]
+when = "走完障碍图的路线停下，原来的矿应该就在手边却看不到（多半被角色自己挡住）"
+does = "往最像地面的方向挪一步，避开别的矿，看到矿再点；每条路线最多挪一次"
+params = ["gather.reach_px", "gather.step_aside_px", "gather.detour_settle_s", "gather.rematch_px"]
 
 [rules.gather.click_after_detour]
 group = "detour"

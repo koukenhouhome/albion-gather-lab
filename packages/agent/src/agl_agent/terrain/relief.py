@@ -20,7 +20,7 @@ rest against it. Nothing here guesses: too short a walk, too few matches or too 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final
 
@@ -69,7 +69,13 @@ HUD_MARGIN_PX: Final = 4
 """Added around every shape: the matching looks at patches, so what stands still in the picture
 also spoils the pixels beside it."""
 CHARACTER_AREA: Final = (880, 315, 1040, 560)
-"""(x1, y1, x2, y2) in client pixels: the character with its name plate."""
+"""(x1, y1, x2, y2) in client pixels: the character with its name plate. Nothing is clicked there.
+On a mount all of it is hidden, as before Issue #184: only one pair of frames shows how far a mount
+reaches, and it is no smaller."""
+NAME_PLATE: Final = (880, 316, 1040, 386)
+ON_FOOT: Final = ((948, 440), (86, 76))
+"""What the character hides on foot, besides its name plate: an ellipse (middle, half its width and
+height). It moves with the character; the rest of `CHARACTER_AREA` is ground that can be seen."""
 
 MIN_WALK_PX: Final = 40.0
 """Shorter walks tell too little: a thing 3 % as high as the camera moves 1.2 px more."""
@@ -85,7 +91,7 @@ character: its shadow or lamplight, a mount, a name plate (those would be near -
 GROUND_PX: Final = 2.0
 """A pixel within this of the walk counts as ground when the walk is worked out."""
 MIN_KNOWN: Final = 0.25
-"""Of the pixels in `TERRAIN`, how many must match for the pair to count."""
+"""Of the pixels in `View.terrain`, how many must match for the pair to count."""
 MIN_GROUND: Final = 0.2
 """Of the matched pixels, how many must agree on the walk."""
 MAX_WALK_ERROR_PX: Final = 45.0
@@ -128,6 +134,8 @@ class View:
     colours: Image
     """BGR."""
     grey: Image
+    terrain: Mask = field(default_factory=lambda: TERRAIN)
+    """False where the HUD or the character is: those pixels are never terrain."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,14 +156,14 @@ class Relief:
         return math.hypot(*self.walk)
 
 
-def shrink(pixels: NDArray[np.uint8]) -> View | Unusable:
-    """The view of a whole client frame (BGRA or BGR pixels)."""
+def shrink(pixels: NDArray[np.uint8], *, mounted: bool = False) -> View | Unusable:
+    """The view of a whole client frame (BGRA or BGR pixels), the character on foot or `mounted`."""
     height, width = pixels.shape[:2]
     if (width, height) != FRAME_SIZE:
         return Unusable(Reason.FRAME_SIZE, f"{width}x{height}")
     small = cv2.resize(pixels, (WIDTH, HEIGHT), interpolation=cv2.INTER_AREA)
     colours = np.asarray(np.ascontiguousarray(small[:, :, :3]), dtype=np.uint8)
-    return View(colours, _grey(colours))
+    return View(colours, _grey(colours), TERRAIN_MOUNTED if mounted else TERRAIN)
 
 
 def _grey(colours: Image) -> Image:
@@ -167,8 +175,8 @@ def _client_grid() -> NDArray[np.float64]:
     return np.dstack([columns, rows]) * SHRINK + (SHRINK - 1) / 2
 
 
-def _terrain_mask() -> Mask:
-    """Drawn at full size; a pixel of the view is terrain when nothing touches its nine."""
+def _hud_mask() -> Mask:
+    """True where the HUD leaves the picture free."""
     covered = np.zeros((HEIGHT * SHRINK, WIDTH * SHRINK), dtype=np.uint8)
     for shape in HUD_SHAPES:
         if len(shape) == 2:
@@ -179,8 +187,24 @@ def _terrain_mask() -> Mask:
         cv2.circle(covered, (x, y), radius, 1, cv2.FILLED)
     side = 2 * HUD_MARGIN_PX + 1
     covered = cv2.dilate(covered, np.ones((side, side), dtype=np.uint8))
-    x1, y1, x2, y2 = CHARACTER_AREA
-    covered[y1:y2, x1:x2] = 1
+    return _uncovered(np.asarray(covered, dtype=np.uint8))
+
+
+def _character_mask(*, mounted: bool) -> Mask:
+    """True where the character leaves the picture free."""
+    covered = np.zeros((HEIGHT * SHRINK, WIDTH * SHRINK), dtype=np.uint8)
+    if mounted:
+        x1, y1, x2, y2 = CHARACTER_AREA
+        covered[y1:y2, x1:x2] = 1
+    else:
+        x1, y1, x2, y2 = NAME_PLATE
+        covered[y1:y2, x1:x2] = 1
+        cv2.ellipse(covered, ON_FOOT[0], ON_FOOT[1], 0, 0, 360, 1, cv2.FILLED)
+    return _uncovered(covered)
+
+
+def _uncovered(covered: Image) -> Mask:
+    """Drawn at full size; a pixel of the view is free when nothing touches its nine."""
     blocks = covered.reshape(HEIGHT, SHRINK, WIDTH, SHRINK)
     return np.asarray(blocks.max(axis=(1, 3)) == 0, dtype=np.bool_)
 
@@ -192,8 +216,12 @@ GROUND: Final = to_ground(CLIENT).astype(np.float32)
 NEARNESS: Final = nearness(CLIENT).astype(np.float32)
 _COLUMNS: Final = np.tile(np.arange(WIDTH, dtype=np.float32), (HEIGHT, 1))
 _ROWS: Final = np.tile(np.arange(HEIGHT, dtype=np.float32)[:, None], (1, WIDTH))
-TERRAIN: Final = _terrain_mask()
-"""False where the HUD or the character is: those pixels are never terrain."""
+NO_HUD: Final = _hud_mask()
+"""False where the HUD is."""
+TERRAIN: Final[Mask] = NO_HUD & _character_mask(mounted=False)
+"""False where the HUD or the character on foot is: those pixels are never terrain."""
+TERRAIN_MOUNTED: Final[Mask] = NO_HUD & _character_mask(mounted=True)
+"""The same on a mount."""
 
 
 def measure(earlier: View, later: View, walk: tuple[float, float]) -> Relief | Unusable:
@@ -208,9 +236,10 @@ def measure(earlier: View, later: View, walk: tuple[float, float]) -> Relief | U
     if length > MAX_WALK_PX:
         return Unusable(Reason.LONG_WALK, f"{length:.0f} px")
 
-    moved_x, moved_y, known = _match(earlier.grey, later.grey, walk)
-    if known.sum() < MIN_KNOWN * TERRAIN.sum():
-        return Unusable(Reason.FEW_MATCHES, f"{known.sum() / TERRAIN.sum():.0%}")
+    moved_x, moved_y, known = _match(earlier, later, walk)
+    terrain = later.terrain.sum()
+    if known.sum() < MIN_KNOWN * terrain:
+        return Unusable(Reason.FEW_MATCHES, f"{known.sum() / terrain:.0%}")
 
     found, share = _walk_of_the_ground(
         np.column_stack((moved_x[known], moved_y[known])), NEARNESS[known], walk
@@ -233,13 +262,13 @@ def measure(earlier: View, later: View, walk: tuple[float, float]) -> Relief | U
     return Relief(height, known, found, share)
 
 
-def _match(earlier: Image, later: Image, walk: tuple[float, float]) -> tuple[Floats, Floats, Mask]:
+def _match(earlier: View, later: View, walk: tuple[float, float]) -> tuple[Floats, Floats, Mask]:
     """How far each pixel of the later view has moved on the ground since the earlier one, x and
     y in ground pixels and in the direction of the walk, and which pixels are sure."""
     guess = _expected_flow(walk)
     dis = cv2.DISOpticalFlow.create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
-    back = np.asarray(dis.calc(later, earlier, guess.copy()), dtype=np.float32)
-    forth = np.asarray(dis.calc(earlier, later, -guess), dtype=np.float32)
+    back = np.asarray(dis.calc(later.grey, earlier.grey, guess.copy()), dtype=np.float32)
+    forth = np.asarray(dis.calc(earlier.grey, later.grey, -guess), dtype=np.float32)
     was_x, was_y = _COLUMNS + back[..., 0], _ROWS + back[..., 1]
     returned = cv2.remap(
         forth,
@@ -250,10 +279,10 @@ def _match(earlier: Image, later: Image, walk: tuple[float, float]) -> tuple[Flo
         borderValue=(1e4, 1e4, 0, 0),
     )
     off_x, off_y = back[..., 0] + returned[..., 0], back[..., 1] + returned[..., 1]
-    terrain_then = cv2.remap(TERRAIN.astype(np.uint8), was_x, was_y, cv2.INTER_NEAREST)
+    terrain_then = cv2.remap(earlier.terrain.astype(np.uint8), was_x, was_y, cv2.INTER_NEAREST)
     known = np.asarray(
         (off_x * off_x + off_y * off_y < (MAX_MISMATCH_PX / SHRINK) ** 2)
-        & TERRAIN
+        & later.terrain
         & (terrain_then > 0),
         dtype=np.bool_,
     )

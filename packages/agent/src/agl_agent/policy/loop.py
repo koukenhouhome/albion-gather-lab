@@ -142,6 +142,8 @@ class GatherAgent:
             if ways is not None and new_frame:
                 ways.see(look, shift)
             nodes = view.nodes(io, look)
+            if ways is not None and new_frame:
+                ways.note(nodes)
             step = gather_step(io, look, machine, nodes, new_frame, shift, ways)
             if step.finish:
                 return
@@ -160,18 +162,20 @@ class Wayfinder:
         if look.frame is not None:
             self.map.see(look.frame, shift)
 
-    def way(
-        self, query: RouteQuery, nodes: NodeObservations | None
-    ) -> tuple[tuple[ClientPoint, ...], str]:
+    def note(self, nodes: NodeObservations | None) -> None:
+        """Mark the nodes of the frame last seen, live or used up: they stop the character, and a
+        click on a used one does not walk (`recordings/i183/s31-01`)."""
+        if nodes is not None:
+            boxes = (node.box for node in nodes.nodes)
+            self.map.things([(box.x1, box.y1, box.x2, box.y2) for box in boxes])
+
+    def way(self, query: RouteQuery) -> tuple[tuple[ClientPoint, ...], str]:
         """Client points to click on the way to the goal, now that the character stands still, and
-        a note for the decision record. The way keeps off the other nodes: a used one is too low
-        for the map, and a click on it does not walk (`recordings/i183/s31-01`)."""
+        a note for the decision record."""
         if query.towards is not None:
             self.map.stopped((query.towards.x, query.towards.y))
-        chart = self.map.chart()
-        boxes = () if nodes is None else tuple(node.box for node in nodes.nodes)
-        others = [chart.to_world((b.center.x, y)) for b in boxes for y in (b.center.y, b.y2)]
-        route = plan_route(chart, chart.to_world((query.goal.x, query.goal.y)), others)
+        chart = self.map.outlined()
+        route = plan_route(chart, chart.to_world((query.goal.x, query.goal.y)))
         if isinstance(route, NoRoute):
             return (), f"the obstacle map has no way: {route.reason}"
         clicks = [chart.to_client(place) for place in route.clicks]
@@ -235,7 +239,7 @@ def gather_step(
         sight = replace(sight, ground=likeness(look.frame.pixels, query))
     wanted = None if ways is None else machine.route_query(sight)
     if ways is not None and wanted is not None:
-        route, note = ways.way(wanted, nodes)
+        route, note = ways.way(wanted)
         sight = replace(sight, route=route, route_note=note)
     step = machine.step(sight)
     for decision in step.decisions:

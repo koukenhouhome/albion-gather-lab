@@ -18,6 +18,11 @@ with its height and where that came from.
   a shallow pit looks like an obstacle until somebody has walked through it.
 - Where something stopped the character is an obstacle, whatever was measured (`stopped`, Issue
   #180), except for the cells it walked over.
+- The foot of every ore the detector finds is an obstacle (`things`, Issue #184): it is too low for
+  the parallax, above all once the ore is used up, but it stops the character.
+- Parallax finds the middle and the top of a big rock better than its rim. Before a way is planned,
+  `outlined` fills every raised piece up to its outline in the picture (`outline`), and behind the
+  character with straight lines between the ends that show. This takes too long for every frame.
 - What looks like an obstacle on too little data is unknown (`OBSTACLE_WEIGHT`).
 - The grid follows the character and has a fixed size; cells not seen for `KEEP_S` are dropped.
   A measurement that fails is thrown away and the map stays, but the earlier frames are not
@@ -36,6 +41,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Final
@@ -49,7 +55,8 @@ from agl_agent.terrain.camera import Points, to_client, to_ground
 from agl_agent.terrain.relief import (
     GROUND,
     MAX_WALK_PX,
-    TERRAIN,
+    NO_HUD,
+    SHRINK,
     Mask,
     Reason,
     Relief,
@@ -115,6 +122,30 @@ MIDDLES: Final[Points] = (
 MIN_PIXELS: Final = 4
 """Pixels of the shrunken frame a cell needs in one measurement (it covers about 25)."""
 
+THING_SIDE_PX: Final = 22
+THING_UP_PX: Final = 6
+THING_DOWN_PX: Final = 25
+"""How far the foot of an ore reaches beyond the detector's box, which holds only the crystals, in
+client pixels: judged by eye on 11 boxes (#184)."""
+
+OUTLINE_CELLS_KNOWN: Final = 4
+"""Pixels of the shrunken frame a cell needs for the outline to change it."""
+OUTLINE_STEP_PX: Final = 5.0
+"""An outline is used again until the character has moved this far or something was measured."""
+PIECE_PIXELS: Final = (250, 60000)
+"""Raised pieces of this many pixels of the shrunken frame are outlined: smaller ones have too few
+colours to learn from, and larger ones (a cliff, a quarter of the picture) take too long."""
+CORE_PIXELS: Final = 4
+"""A raised piece without its rim of this width is a rock for sure."""
+RIM_PIXELS: Final = 14
+"""What is further from a raised piece than this does not belong to it."""
+AROUND_PIXELS: Final = 25
+"""Picture around a piece that shows what the ground looks like; more than `RIM_PIXELS`."""
+OUTLINE_ROUNDS: Final = 2
+"""More take longer and change little."""
+BEHIND_PIXELS: Final = 20
+"""How far from the character the ends are taken that the lines behind it join."""
+
 COLOUR_BINS: Final = 32
 COLOUR_SURE: Final = 0.85
 """How clearly a colour must belong to ground or to obstacles before it fills a cell."""
@@ -140,6 +171,15 @@ class Source(IntEnum):
     """The character has been there."""
     STOPPED = 4
     """Something there stopped the character."""
+    THING = 5
+    """The foot of an ore the detector found."""
+    OUTLINE = 6
+    """Inside or outside the outline of a raised thing in the picture, or behind the character
+    between what shows of one."""
+
+
+type Box = tuple[float, float, float, float]
+"""(x1, y1, x2, y2) in client pixels."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +257,13 @@ class TerrainMapper:
         self._seen_s = np.full((SIZE, SIZE), -math.inf, dtype=np.float64)
         self._walked_s = np.full((SIZE, SIZE), -math.inf, dtype=np.float64)
         self._stopped_s = np.full((SIZE, SIZE), -math.inf, dtype=np.float64)
+        self._things_s = np.full((SIZE, SIZE), -math.inf, dtype=np.float64)
+        self._rims_s = np.full((SIZE, SIZE), -math.inf, dtype=np.float64)
+        """When the outline of something raised took a cell in ..."""
+        self._cuts_s = np.full((SIZE, SIZE), -math.inf, dtype=np.float64)
+        """... or left it out."""
+        self._outlined_at: WorldPoint | None = None
+        """Where the outlines were last drawn; None when something was measured since."""
         self._now_s = -math.inf
         self._misses = 0
         self._marked = self._at
@@ -232,14 +279,20 @@ class TerrainMapper:
         return self._at
 
     def see(
-        self, pixels: NDArray[np.uint8], shift: Shift | None, at_s: float, zone: str | None = None
+        self,
+        pixels: NDArray[np.uint8],
+        shift: Shift | None,
+        at_s: float,
+        zone: str | None = None,
+        *,
+        mounted: bool = False,
     ) -> Relief | Unusable:
         """Take the next frame (BGRA or BGR) with how far the picture moved since the last one.
 
         Returns what was measured on it, or why nothing was; the map keeps what it had, except
         where the module docstring says it is cleared. `zone` None means "not read", not a change.
         """
-        view = shrink(pixels)
+        view = shrink(pixels, mounted=mounted)
         if isinstance(view, Unusable):
             return self._lose(view, at_s)
         return self.see_view(view, shift, at_s, zone)
@@ -253,10 +306,10 @@ class TerrainMapper:
                 self._lose(Unusable(Reason.NEW_ZONE, zone), at_s)
             self._zone = zone
         if self._view is None:
-            return self._start(view, Reason.FIRST_FRAME)
+            return self._start(view, Reason.FIRST_FRAME, at_s)
         if shift is None:
             why = self._lose(Unusable(Reason.LOST), at_s)
-            self._start(view, Reason.LOST)
+            self._start(view, Reason.LOST, at_s)
             return why
 
         self._view = view
@@ -277,14 +330,15 @@ class TerrainMapper:
             self._misses += 1
             if self._misses >= MAX_MISSES:
                 self._lose(relief, at_s)
-                self._start(view, relief.reason)
+                self._start(view, relief.reason, at_s)
                 return relief
             self._keys.clear()
         self._keys.append(_Key(view, self._at))
         return relief
 
-    def _start(self, view: View, reason: Reason) -> Unusable:
+    def _start(self, view: View, reason: Reason, at_s: float) -> Unusable:
         self._view = view
+        self._now_s = at_s
         self._keys.append(_Key(view, self._at))
         return Unusable(reason)
 
@@ -314,6 +368,9 @@ class TerrainMapper:
         self._seen_s = _moved(self._seen_s, rows, columns, -math.inf)
         self._walked_s = _moved(self._walked_s, rows, columns, -math.inf)
         self._stopped_s = _moved(self._stopped_s, rows, columns, -math.inf)
+        self._things_s = _moved(self._things_s, rows, columns, -math.inf)
+        self._rims_s = _moved(self._rims_s, rows, columns, -math.inf)
+        self._cuts_s = _moved(self._cuts_s, rows, columns, -math.inf)
 
     def _mark_walked(self, at_s: float) -> None:
         """Mark the way since the last mark, a straight line."""
@@ -339,7 +396,51 @@ class TerrainMapper:
         off = (MIDDLES + np.array(self._corner)) * CELL_PX - ahead
         self._stopped_s[np.hypot(off[..., 0], off[..., 1]) <= size_px] = self._now_s
 
+    def things(self, boxes: Sequence[Box]) -> None:
+        """Mark the foot of each ore, from the detector's boxes in the last frame. It stays marked
+        as long as a measured cell does, seen again or not: a used ore is often not detected."""
+        self._follow()
+        where = self._cells_of_pixels()
+        for x1, y1, x2, y2 in boxes:
+            top, bottom = max(0.0, y1 - THING_UP_PX), max(0.0, y2 + THING_DOWN_PX)
+            left, right = max(0.0, x1 - THING_SIDE_PX), max(0.0, x2 + THING_SIDE_PX)
+            foot = where[
+                int(top) // SHRINK : int(bottom) // SHRINK + 1,
+                int(left) // SHRINK : int(right) // SHRINK + 1,
+            ]
+            self._things_s.ravel()[foot] = self._now_s
+
+    def outlined(self) -> Chart:
+        """The map to plan a way on: `chart` with every raised thing filled up to its outline in
+        the last frame. Takes a few hundred milliseconds unless nothing changed since the last
+        time. The outlines stay on the map, so `chart` has them from then on too."""
+        at = self._outlined_at
+        if self._view is not None and (at is None or at.distance(self._at) > OUTLINE_STEP_PX):
+            self._draw_outlines(self._view)
+            self._outlined_at = self._at
+        return self.chart()
+
+    def _draw_outlines(self, view: View) -> None:
+        self._follow()
+        cells, sources, _ = self._measured()
+        raised = (cells == Ground.OBSTACLE) & (self._things_s == -math.inf)
+        where = self._cells_of_pixels()
+        inside, hidden = outline(view, raised.ravel()[where])
+        seen = view.terrain | hidden
+        count = np.bincount(where[seen], minlength=SIZE * SIZE).reshape(SIZE, SIZE)
+        rock = np.bincount(where[inside], minlength=SIZE * SIZE).reshape(SIZE, SIZE)
+        behind = np.bincount(where[hidden], minlength=SIZE * SIZE).reshape(SIZE, SIZE) > 0
+        known = count >= OUTLINE_CELLS_KNOWN
+        in_it = known & (2 * rock > count)
+        # Behind the character, what was measured before it stood there counts for more.
+        out_of_it = known & ~in_it & ~behind
+        self._rims_s[out_of_it] = -math.inf
+        self._cuts_s[in_it] = -math.inf
+        self._rims_s[in_it & ~raised] = self._now_s
+        self._cuts_s[out_of_it & raised & (sources != Source.WALKED)] = self._now_s
+
     def _add(self, relief: Relief, at_s: float) -> None:
+        self._outlined_at = None
         where = self._cells_of_pixels()[relief.known]
         count = np.bincount(where, minlength=SIZE * SIZE).reshape(SIZE, SIZE)
         total = np.bincount(
@@ -365,11 +466,30 @@ class TerrainMapper:
         self._weight[old] = 0.0
         self._sum[old] = 0.0
         self._walked_s[self._walked_s < at_s - KEEP_S] = -math.inf
-        self._stopped_s[self._stopped_s < at_s - KEEP_S] = -math.inf
+        for marks in (self._stopped_s, self._things_s, self._rims_s, self._cuts_s):
+            marks[marks < at_s - KEEP_S] = -math.inf
 
     def chart(self) -> Chart:
         """The map as it is now, with the last frame's colours for the cells left unknown."""
         self._follow()
+        cells, sources, heights = self._measured()
+        # After the colours, which would learn from it: a rock may look like the ground around.
+        walked = sources == Source.WALKED
+        cut = (self._cuts_s > -math.inf) & (self._cuts_s >= self._seen_s) & ~walked
+        cells[cut] = Ground.GROUND
+        sources[cut] = Source.OUTLINE
+        for marks, source in (
+            (self._rims_s, Source.OUTLINE),
+            (self._things_s, Source.THING),
+            (self._stopped_s, Source.STOPPED),
+        ):
+            marked = (marks > -math.inf) & ~walked
+            cells[marked] = Ground.OBSTACLE
+            sources[marked] = source
+        return Chart(cells, sources, heights, self._corner, self._at)
+
+    def _measured(self) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.float32]]:
+        """(cells, sources, heights) by parallax, colour and where the character walked."""
         measured = self._weight > 0
         heights = np.full((SIZE, SIZE), np.nan, dtype=np.float32)
         heights[measured] = self._sum[measured] / self._weight[measured]
@@ -388,11 +508,70 @@ class TerrainMapper:
         sources[walked] = Source.WALKED
         if self._view is not None:
             _by_colour(self._view, self._cells_of_pixels(), measured, cells, sources)
-        # After the colours, which would learn from it: a rock may look like the ground around.
-        stopped = (self._stopped_s > -math.inf) & ~walked
-        cells[stopped] = Ground.OBSTACLE
-        sources[stopped] = Source.STOPPED
-        return Chart(cells, sources, heights, self._corner, self._at)
+        return cells, sources, heights
+
+
+def outline(view: View, raised: Mask) -> tuple[Mask, Mask]:
+    """(what belongs to a raised thing, what the character hides), both for each pixel of the view.
+
+    `raised` says it roughly. GrabCut learns the colours of each piece from its middle and those of
+    the ground from around it, and moves the edge to where the colours change, by `RIM_PIXELS` at
+    most. The part behind the character is what lies between the ends of the piece that show beside
+    it (their convex hull). Two pieces that meet nowhere in sight are not joined: they may be two
+    rocks, with the character in the gap.
+    """
+    cv2.setRNGSeed(0)  # GrabCut picks its first colours at random: the same picture, the same edge
+    lab = np.asarray(cv2.cvtColor(view.colours, cv2.COLOR_BGR2LAB), dtype=np.uint8)
+    # Stronger local contrast in brightness: a rock in the evening light has the sand's colour.
+    lab[..., 0] = cv2.createCLAHE(3.0, (8, 8)).apply(lab[..., 0])
+    hidden = np.asarray(NO_HUD & ~view.terrain, dtype=np.bool_)
+    beside = _wider(hidden, 2)
+    ends = _wider(hidden, BEHIND_PIXELS)
+    raised = np.asarray(raised & view.terrain, dtype=np.bool_)
+    result = raised.copy()
+    count, pieces, stats, _ = cv2.connectedComponentsWithStats(
+        raised.astype(np.uint8), connectivity=8
+    )
+    for i in range(1, count):
+        x, y, width, height, area = (int(v) for v in stats[i])
+        if not PIECE_PIXELS[0] <= area <= PIECE_PIXELS[1]:
+            continue
+        part = (
+            slice(max(0, y - AROUND_PIXELS), y + height + AROUND_PIXELS),
+            slice(max(0, x - AROUND_PIXELS), x + width + AROUND_PIXELS),
+        )
+        piece = np.asarray(pieces[part] == i, dtype=np.bool_)
+        found = _cut_out(np.ascontiguousarray(lab[part]), piece, raised[part] & ~piece)
+        if found is None:
+            continue
+        found &= view.terrain[part]
+        result[part][piece] = False
+        result[part][found] = True
+        if (found & beside[part]).any():
+            corners = np.argwhere(found & ends[part])[:, ::-1].astype(np.int32)
+            between = np.zeros(piece.shape, dtype=np.uint8)
+            cv2.fillConvexPoly(between, cv2.convexHull(corners), 1)
+            result[part][(between > 0) & hidden[part]] = True
+    return result, hidden
+
+
+def _cut_out(picture: NDArray[np.uint8], piece: Mask, others: Mask) -> Mask | None:
+    """The piece with its edge where the colours change; None when there is nothing to go by."""
+    core = ~_wider(~piece, CORE_PIXELS)
+    never = ~_wider(piece, RIM_PIXELS) | others
+    if not core.any() or not never.any():
+        return None
+    marks = np.where(piece, cv2.GC_PR_FGD, cv2.GC_PR_BGD).astype(np.uint8)
+    marks[never] = cv2.GC_BGD
+    marks[core] = cv2.GC_FGD
+    colours = np.zeros((1, 65)), np.zeros((1, 65))
+    cv2.grabCut(picture, marks, (0, 0, 0, 0), *colours, OUTLINE_ROUNDS, cv2.GC_INIT_WITH_MASK)
+    return np.asarray((marks == cv2.GC_FGD) | (marks == cv2.GC_PR_FGD), dtype=np.bool_)
+
+
+def _wider(mask: Mask, pixels: int) -> Mask:
+    square = np.ones((2 * pixels + 1, 2 * pixels + 1), dtype=np.uint8)
+    return np.asarray(cv2.dilate(mask.astype(np.uint8), square) > 0, dtype=np.bool_)
 
 
 def _bumps(heights: NDArray[np.float32]) -> NDArray[np.float32]:
@@ -455,7 +634,7 @@ def _by_colour(
     step = 256 // COLOUR_BINS
     colour = (lab[..., 1] // step * COLOUR_BINS + lab[..., 2] // step) * 4 + lab[..., 0] // 64
     state = cells.ravel()[where]
-    state[~TERRAIN] = Ground.UNKNOWN
+    state[~view.terrain] = Ground.UNKNOWN
     bins = COLOUR_BINS * COLOUR_BINS * 4
     ground = np.bincount(colour[state == Ground.GROUND], minlength=bins).astype(np.float64)
     other = np.bincount(colour[state == Ground.OBSTACLE], minlength=bins).astype(np.float64)
@@ -465,7 +644,7 @@ def _by_colour(
     both = ground + other
     likely = np.where(both > 1e-4, ground / np.maximum(both, 1e-9), 0.5)
 
-    open_pixels = (state == Ground.UNKNOWN) & TERRAIN
+    open_pixels = (state == Ground.UNKNOWN) & view.terrain
     total = cells.size
     count = np.bincount(where[open_pixels], minlength=total)
     score = np.bincount(where[open_pixels], weights=likely[colour[open_pixels]], minlength=total)

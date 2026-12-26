@@ -10,6 +10,8 @@ agent asks for a way when it is stuck, if that is turned on (Issue #180).
   there is no other or it is much longer; `Route.unknown_px` says how far it does.
 - The goal need not be free itself, as an ore is an obstacle too: the way ends at the nearest free
   place within `REACH_PX` of it. If there is none, or no way leads there, the answer is `NoRoute`.
+- The ore at the goal does not block its own way: what the map holds as the foot of an ore there
+  (`Source.THING`) does not count. The way keeps off all the others.
 - Each place to click is seen from the one before it, on the ground and clear of the HUD and the
   character, as `agl_agent.click_area.clickable` has it.
 """
@@ -18,7 +20,6 @@ from __future__ import annotations
 
 import heapq
 import math
-from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Final
@@ -30,7 +31,7 @@ from numpy.typing import NDArray
 from agl_agent.click_area import clickable
 from agl_agent.motion import WorldPoint
 from agl_agent.terrain.camera import to_client
-from agl_agent.terrain.chart import CELL_PX, Chart, Ground
+from agl_agent.terrain.chart import CELL_PX, Chart, Ground, Source
 from agl_agent.terrain.relief import CHARACTER_AREA, Mask
 
 BODY_PX: Final = 30.0
@@ -39,8 +40,9 @@ START_PX: Final = 45.0
 """This near to the character, obstacles are not widened: it may be touching one."""
 REACH_PX: Final = 75.0
 """Being this near to the goal is being there: half an ore, half the character, and some."""
-AVOID_PX: Final = 40.0
-"""How far round a thing to avoid counts as an obstacle: half an ore, and some."""
+GOAL_PX: Final = 90.0
+"""The foot of an ore this near to the goal is the goal's own: it reaches some 70 px from the middle
+of the ore, and the goal may be a little off."""
 UNKNOWN_COST: Final = 3.0
 BESIDE_COST: Final = 1.6
 """Cells right beside the widened obstacles cost this much more: a little room to spare, and
@@ -85,10 +87,8 @@ class Route:
         return self.unknown_px == 0.0
 
 
-def plan_route(chart: Chart, goal: WorldPoint, avoid: Iterable[WorldPoint] = ()) -> Route | NoRoute:
-    """The way from the character to within reach of `goal`, round the obstacles of the map and
-    round `avoid`, things the caller knows of; those at the goal itself do not count."""
-    chart = _with_things(chart, [place for place in avoid if place.distance(goal) > REACH_PX])
+def plan_route(chart: Chart, goal: WorldPoint) -> Route | NoRoute:
+    """The way from the character to within reach of `goal`, round the obstacles of the map."""
     rows, columns, inside = chart.index(
         np.array([[chart.character.x, chart.character.y], [goal.x, goal.y]])
     )
@@ -97,6 +97,7 @@ def plan_route(chart: Chart, goal: WorldPoint, avoid: Iterable[WorldPoint] = ())
     start = (int(rows[0]), int(columns[0]))
     aim = (int(rows[1]), int(columns[1]))
 
+    chart = _without_goal(chart, aim)
     free = _free(chart, start)
     near = _within(chart, aim, REACH_PX)
     if not (near & free).any():
@@ -117,16 +118,9 @@ def _route(chart: Chart, linked: Mask, start: Cell, end: Cell) -> Route:
     return Route(clicks, length, over_unknown)
 
 
-def _with_things(chart: Chart, places: Sequence[WorldPoint]) -> Chart:
-    if not places:
-        return chart
-    height, width = chart.cells.shape
-    columns = (np.arange(width, dtype=np.float64) + chart.corner[0] + 0.5) * CELL_PX
-    rows = (np.arange(height, dtype=np.float64)[:, None] + chart.corner[1] + 0.5) * CELL_PX
-    cells = chart.cells.copy()
-    for place in places:
-        cells[np.hypot(columns - place.x, rows - place.y) <= AVOID_PX] = Ground.OBSTACLE
-    return replace(chart, cells=cells)
+def _without_goal(chart: Chart, aim: Cell) -> Chart:
+    own = (chart.sources == Source.THING) & _within(chart, aim, GOAL_PX)
+    return replace(chart, cells=np.where(own, Ground.GROUND, chart.cells).astype(np.uint8))
 
 
 def _free(chart: Chart, start: Cell) -> Mask:
