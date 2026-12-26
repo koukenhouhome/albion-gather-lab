@@ -184,9 +184,12 @@ class GatherParams:
     the remembered place was 113 px off with the node in plain view (#179)."""
     way_reach_px: float = 45.0
     """This close to a place of the way, go on to the next one."""
+    way_short: float = 0.5
+    """Stopped before this share of the walk to a place of the way: something is in the way there,
+    ask for another one. A share, because far places are a third off on `Odometer`'s flat world."""
     way_still_s: float = 0.4
     """There, stand still this long before the next click."""
-    max_routes: int = 2
+    max_routes: int = 4
     """Ways from the obstacle map to try for one target before the two sides (#180). There are none
     unless the loop was started with the map."""
     max_give_ups: int = 3
@@ -289,8 +292,18 @@ class Sight:
     mounted: bool = False
     """Whether the skill bar shows the character on a mount."""
     route: tuple[ClientPoint, ...] = ()
-    """The way round to `GatherMachine.route_goal` by the obstacle map (#180), if any."""
+    """The way round to `GatherMachine.route_query`'s goal by the obstacle map (#180), if any."""
     route_note: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class RouteQuery:
+    """A way round that may be needed at this step (client pixels)."""
+
+    goal: ClientPoint
+    towards: ClientPoint | None
+    """What the character walked towards when something stopped it, which the map should learn;
+    None when it may just have arrived."""
 
 
 class Side(StrEnum):
@@ -318,6 +331,8 @@ class _Target:
     """Ways of the obstacle map tried so far."""
     way: list[WorldPoint] = field(default_factory=list[WorldPoint])
     """The rest of the obstacle map's way after `waypoint`."""
+    on_way: bool = False
+    """Whether `waypoint` is a place of the obstacle map's way."""
     way_again: bool = False
     """A refused click of the way may be tried once more."""
     order: tuple[Side, Side] | None = None
@@ -344,6 +359,7 @@ class _Leg:
 
     clicked_ns: int
     last_move_ns: int
+    start: WorldPoint
     moved: bool = False
 
 
@@ -437,17 +453,35 @@ class GatherMachine:
             return GroundQuery(tuple(self._aside_points().values()), underfoot)
         return None
 
-    def route_goal(self, sight: Sight) -> ClientPoint | None:
-        """Where the target is, while the character stands still on its way and a way round may
-        be needed at this step. Ask before it, and pass the answer in with it (`Sight.route`)."""
-        target, leg = self._target, self._leg
-        if self._mode is not Mode.APPROACH or target is None or leg is None:
+    def route_query(self, sight: Sight) -> RouteQuery | None:
+        """The way round that may be needed at this step, while the character stands still. Ask
+        before it, and pass the answer in with it (`Sight.route`)."""
+        target, leg, now = self._target, self._leg, sight.snapshot.ts.monotonic_ns
+        if target is None or leg is None or target.routes >= self.params.max_routes:
             return None
-        still_ns = sight.snapshot.ts.monotonic_ns - leg.last_move_ns
-        if target.routes >= self.params.max_routes or still_ns < 1e9:
-            return None
-        x, y = self._odometer.to_client(target.place)
+        goal = self._client(target.place)
+        if self._mode is Mode.APPROACH and now - leg.last_move_ns >= 1e9:
+            there = self.position.distance(target.place) <= self.params.reach_px
+            return RouteQuery(goal, None if there else goal)
+        if self._mode is Mode.DETOUR and self._fell_short(target, leg, now):
+            assert target.waypoint is not None
+            return RouteQuery(goal, self._client(target.waypoint))
+        return None
+
+    def _client(self, place: WorldPoint) -> ClientPoint:
+        x, y = self._odometer.to_client(place)
         return ClientPoint(x=round(x), y=round(y))
+
+    def _fell_short(self, target: _Target, leg: _Leg, now: int) -> bool:
+        """Whether something stopped the character early on its walk to a place of the way."""
+        if not target.on_way or target.waypoint is None:
+            return False
+        if now - leg.last_move_ns < self.params.detour_settle_s * 1e9:
+            return False
+        if self.position.distance(target.waypoint) <= self.params.way_reach_px:
+            return False
+        walked = leg.start.distance(self.position)
+        return walked < self.params.way_short * leg.start.distance(target.waypoint)
 
     # --- one step ----------------------------------------------------------------------------
 
@@ -685,6 +719,12 @@ class GatherMachine:
                 return self._along_the_way(target, leg, now) or Step()
             target.way.clear()
             return self._detour_or_give_up(sight, now, "the click on the detour point was refused")
+        if self._fell_short(target, leg, now):
+            walked = leg.start.distance(self.position)
+            target.way.clear()
+            return self._detour_or_give_up(
+                sight, now, f"stopped after {walked:.0f} px of the walk to a place of the way"
+            )
         step = self._along_the_way(target, leg, now)
         if step is not None:
             return step
@@ -717,7 +757,7 @@ class GatherMachine:
             target.way.clear()
             return None
         target.waypoint = target.way.pop(0)
-        self._leg = _Leg(clicked_ns=now, last_move_ns=now)
+        self._leg = _Leg(now, now, self.position)
         return Step(
             (
                 Click(
@@ -785,7 +825,7 @@ class GatherMachine:
 
     def _click_target(self, at: ClientPoint, now: int, decision: str, reason: str) -> Step:
         self._mode = Mode.APPROACH
-        self._leg = _Leg(clicked_ns=now, last_move_ns=now)
+        self._leg = _Leg(now, now, self.position)
         self._tracker = NodeDoneTracker(now, self.params.node_done)
         return Step(
             (
@@ -828,9 +868,9 @@ class GatherMachine:
             self._mode = Mode.DETOUR
             self._detoured_on_foot = not sight.mounted
             target.stuck_at = target.stuck_at or self.position
-            target.way_again = True
+            target.on_way = target.way_again = True
             target.waypoint, *target.way = map(self._odometer.to_world, sight.route)
-            self._leg = _Leg(clicked_ns=now, last_move_ns=now)
+            self._leg = _Leg(now, now, self.position)
             return Step(
                 (
                     Click(
@@ -856,8 +896,9 @@ class GatherMachine:
             rule = Rule.DETOUR_LEFT if side is Side.LEFT else Rule.DETOUR_RIGHT
             self._mode = Mode.DETOUR
             self._detoured_on_foot = not sight.mounted
+            target.on_way = False
             target.waypoint = self._odometer.to_world(point)
-            self._leg = _Leg(clicked_ns=now, last_move_ns=now)
+            self._leg = _Leg(now, now, self.position)
             return Step(
                 (
                     Click(

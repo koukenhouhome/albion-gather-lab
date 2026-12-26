@@ -29,6 +29,7 @@ from agl_agent.policy.machine import (
     GatherMachine,
     GatherParams,
     Note,
+    RouteQuery,
     Sight,
     Step,
 )
@@ -159,11 +160,18 @@ class Wayfinder:
         if look.frame is not None:
             self.map.see(look.frame, shift)
 
-    def way(self, goal: ClientPoint) -> tuple[tuple[ClientPoint, ...], str]:
-        """Client points to click on the way to `goal`, now that the character is stopped, and a
-        note for the decision record."""
-        chart, end = self.map.stopped((goal.x, goal.y))
-        route = plan_route(chart, end)
+    def way(
+        self, query: RouteQuery, nodes: NodeObservations | None
+    ) -> tuple[tuple[ClientPoint, ...], str]:
+        """Client points to click on the way to the goal, now that the character stands still, and
+        a note for the decision record. The way keeps off the other nodes: a used one is too low
+        for the map, and a click on it does not walk (`recordings/i183/s31-01`)."""
+        if query.towards is not None:
+            self.map.stopped((query.towards.x, query.towards.y))
+        chart = self.map.chart()
+        boxes = () if nodes is None else tuple(node.box for node in nodes.nodes)
+        others = [chart.to_world((b.center.x, y)) for b in boxes for y in (b.center.y, b.y2)]
+        route = plan_route(chart, chart.to_world((query.goal.x, query.goal.y)), others)
         if isinstance(route, NoRoute):
             return (), f"the obstacle map has no way: {route.reason}"
         clicks = [chart.to_client(place) for place in route.clicks]
@@ -225,9 +233,9 @@ def gather_step(
     query = None if look.frame is None else machine.ground_query(sight)
     if look.frame is not None and query is not None:
         sight = replace(sight, ground=likeness(look.frame.pixels, query))
-    goal = None if ways is None else machine.route_goal(sight)
-    if ways is not None and goal is not None:
-        route, note = ways.way(goal)
+    wanted = None if ways is None else machine.route_query(sight)
+    if ways is not None and wanted is not None:
+        route, note = ways.way(wanted, nodes)
         sight = replace(sight, route=route, route_note=note)
     step = machine.step(sight)
     for decision in step.decisions:

@@ -362,8 +362,13 @@ def test_what_stopped_the_character_is_an_obstacle_until_the_map_is_cleared() ->
     ahead, walked = WorldPoint(190, 0), WorldPoint(90, 0)
     before = mapper.chart()
     assert before.at(ahead)[0] is Ground.GROUND
-    mapper.stopped(WorldPoint(200, 0))  # too near for anything to stand between
+    mapper.stopped(WorldPoint(140, 0))  # too near for anything to stand between
     assert np.array_equal(mapper.chart().cells, before.cells)
+
+    mapper.stopped(WorldPoint(90, 110))  # a short walk: something small
+    chart = mapper.chart()
+    assert chart.at(WorldPoint(90, 60))[1] is Source.STOPPED
+    assert chart.at(WorldPoint(90, 120))[1] is not Source.STOPPED
 
     mapper.stopped(WorldPoint(400, 0))
     chart = mapper.chart()
@@ -460,6 +465,14 @@ def test_a_free_way_is_one_click() -> None:
     assert len(route.clicks) == 1
     assert route.sure
     assert route.length_px == pytest.approx(math.hypot(292, 92), abs=CELL_PX)
+
+
+def test_the_way_keeps_off_things_the_caller_knows_of() -> None:
+    thing, goal = WorldPoint(150, 10), WorldPoint(300, 10)
+    route = plan_route(chart_of(), goal, [thing])
+    assert isinstance(route, Route)
+    assert min(p.distance(thing) for p in path_of(chart_of(), route)) > 55
+    assert plan_route(chart_of(), goal, [goal]) == plan_route(chart_of(), goal)
 
 
 def test_the_way_leads_round_a_wall_with_room_for_the_character() -> None:

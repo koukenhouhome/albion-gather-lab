@@ -105,6 +105,9 @@ STOP_AHEAD_PX: Final = 100.0
 STOP_PX: Final = 85.0
 """Where the character is stopped, something about this big (radius) stands this far ahead, whatever
 the parallax says: a boulder in the shade measures as flat ground (`recordings/i180/s30-02`)."""
+NEAR_STOP_AHEAD_PX: Final = 60.0
+NEAR_STOP_PX: Final = 40.0
+"""The same on a short walk, between places close by: a gap too narrow for the character."""
 MIDDLES: Final[Points] = (
     np.dstack(np.meshgrid(np.arange(SIZE), np.arange(SIZE))).astype(np.float64) + 0.5
 )
@@ -327,11 +330,14 @@ class TerrainMapper:
         self._follow()
         way = np.array([goal.x - self._at.x, goal.y - self._at.y])
         far = float(np.hypot(*way))
+        ahead_px, size_px = STOP_AHEAD_PX, STOP_PX
         if far <= STOP_AHEAD_PX + STOP_PX:
+            ahead_px, size_px = NEAR_STOP_AHEAD_PX, NEAR_STOP_PX
+        if far < ahead_px:
             return
-        ahead = np.array([self._at.x, self._at.y]) + way * (STOP_AHEAD_PX / far)
+        ahead = np.array([self._at.x, self._at.y]) + way * (ahead_px / far)
         off = (MIDDLES + np.array(self._corner)) * CELL_PX - ahead
-        self._stopped_s[np.hypot(off[..., 0], off[..., 1]) <= STOP_PX] = self._now_s
+        self._stopped_s[np.hypot(off[..., 0], off[..., 1]) <= size_px] = self._now_s
 
     def _add(self, relief: Relief, at_s: float) -> None:
         where = self._cells_of_pixels()[relief.known]

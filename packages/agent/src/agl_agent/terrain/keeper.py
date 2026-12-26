@@ -10,7 +10,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from agl_agent.motion import Shift, WorldPoint
+from agl_agent.motion import Shift
 from agl_agent.terrain.chart import Chart, TerrainMapper
 from agl_agent.terrain.relief import Relief, Unusable
 from agl_io.capture import Frame
@@ -70,13 +70,14 @@ class MapKeeper:
                 self._updated_s = seconds(frame)
             self._look = MapLook(frame, seen, shift, 1000 * (time.perf_counter() - started))
 
-    def stopped(self, goal: tuple[float, float]) -> tuple[Chart, WorldPoint]:
-        """The character was stopped on its way to this client pixel: marks what stands there.
-        Returns the map after it and the goal's place on it."""
+    def stopped(self, towards: tuple[float, float]) -> None:
+        """The character was stopped on its way to this client pixel: marks what stands there."""
         with self._lock:
-            place = self._mapper.chart().to_world(goal)
-            self._mapper.stopped(place)
-            return self._mapper.chart(), place
+            self._mapper.stopped(self._mapper.chart().to_world(towards))
+
+    def chart(self) -> Chart:
+        with self._lock:
+            return self._mapper.chart()
 
     def state(self) -> MapState | None:
         """None before the first frame."""

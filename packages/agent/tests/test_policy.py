@@ -36,6 +36,7 @@ from agl_agent.policy import (
     likeness,
 )
 from agl_agent.policy.loop import View
+from agl_agent.policy.machine import RouteQuery
 from agl_agent.state import (
     CHANNELING,
     CHARACTER_SELECT,
@@ -125,6 +126,8 @@ class Driver:
     machine: GatherMachine = field(init=False)
     query: GroundQuery | None = None
     """What the machine wanted judged at the last look."""
+    route_query: RouteQuery | None = None
+    """The way round it asked for at the last look."""
 
     def __post_init__(self) -> None:
         self.machine = GatherMachine(Timestamp(monotonic_ns=T0, session_ns=0), self.params)
@@ -156,6 +159,7 @@ class Driver:
         nodes = observations(self.frame_id, ns, boxes)
         sight = Sight(snapshot, nodes, new_frame=True, shift=shift, mounted=mounted, route=route)
         self.query = self.machine.ground_query(sight)
+        self.route_query = self.machine.route_query(sight)
         if ground is not None and self.query is not None:
             answers = {ClientPoint(x=x, y=y): value for (x, y), value in ground.items()}
             sight = replace(
@@ -656,18 +660,62 @@ def test_stuck_puts_the_target_right_before_going_round() -> None:
 
 
 def test_the_way_of_the_obstacle_map_comes_before_the_sides() -> None:
-    d = Driver()
-    target, way = [live(1300, 470)], (ClientPoint(x=1000, y=700), ClientPoint(x=1300, y=600))
+    d = Driver(GatherParams(max_routes=2))
+    target, way = [live(1300, 470)], (ClientPoint(x=960, y=620), ClientPoint(x=960, y=770))
     click(d.see(target))
     d.machine.click_sent()
     for _ in range(2):
         d.run(1.25, target)
         detour = click(d.see(target, route=way))
         assert (detour.reason.split(":")[0], detour.at) == (Rule.DETOUR_ROUTE, way[0])
-        assert click(d.run(0.75, target)[0]).at == way[1]
-        assert click(d.run(1.5, target)[0]).reason.startswith(Rule.CLICK_AFTER_DETOUR)
+        # It gets there (150 px down), so the next place shows where the first one did.
+        d.run(0.75, target, shift=Shift(0, -50))
+        assert click(d.run(0.5, target)[0]).at == way[0]
+        d.run(0.75, target, shift=Shift(0, -50))
+        d.run(0.75, target)
+        # Back to where it was stuck, for the second round.
+        d.run(1.0, target, shift=Shift(0, 75))
     d.run(1.25, target)
     assert click(d.see(target, route=way)).reason.startswith(Rule.DETOUR_LEFT)
+
+
+def test_a_place_of_the_way_that_is_not_reached_asks_for_another_way() -> None:
+    # In `recordings/i183/s31-01` it clicked on along the way without having moved (#183).
+    d = Driver()
+    target, way = [live(1300, 470)], (ClientPoint(x=960, y=620), ClientPoint(x=1300, y=620))
+    click(d.see(target))
+    d.run(1.25, target)
+    click(d.see(target, route=way))
+    d.machine.click_sent()
+    assert d.see(target, shift=Shift(0, -20)) == Step()
+    assert d.run(0.5, target) == []
+    again = (ClientPoint(x=960, y=320), ClientPoint(x=1300, y=320))
+    detour = click(d.see(target, route=again))
+    assert detour.at == again[0]
+    assert "stopped after 20 px" in detour.reason
+    assert "try 2 of 4" in detour.reason
+
+
+def test_what_the_map_is_asked() -> None:
+    d = Driver()
+    target, way = [live(1300, 470)], (ClientPoint(x=960, y=620), ClientPoint(x=1300, y=620))
+    click(d.see(target))
+    d.run(0.5, target)
+    assert d.route_query is None  # not still for long enough
+    d.run(0.75, target)
+    goal = ClientPoint(x=1300, y=470)
+    assert d.route_query == RouteQuery(goal, goal)
+    click(d.see(target, route=way))
+    assert d.run(0.5, target) == []
+    d.run(0.25, target)
+    assert d.route_query == RouteQuery(goal, way[0])  # what stopped it stands on the way there
+
+
+def test_beside_the_target_nothing_stopped_the_character() -> None:
+    d = Driver()
+    click(d.see([live(1010, 470)]))
+    d.run(1.25, [live(1010, 470)])
+    assert d.route_query == RouteQuery(ClientPoint(x=1010, y=470), None)
 
 
 def test_a_refused_detour_counts_as_tried_and_both_refused_give_up() -> None:
