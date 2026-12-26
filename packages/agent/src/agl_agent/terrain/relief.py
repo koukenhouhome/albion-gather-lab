@@ -35,7 +35,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from agl_agent.terrain.camera import CHARACTER, TILT_X, TILT_Y, nearness, to_ground
+from agl_agent.terrain.camera import CHARACTER, TILT_X, TILT_Y, nearness, to_client, to_ground
 
 FRAME_SIZE: Final = (1920, 1080)
 """The client size the camera and the masked areas are calibrated for."""
@@ -167,9 +167,9 @@ class Relief:
     known: Mask
     walk: tuple[float, float]
     """The walk as the ground shows it, in world pixels: more exact than the one given. When the
-    character climbed it is the one given, the shift of the picture: how much of that is walk
-    depends on where the camera stands, which is not calibrated, so a way up a slope is drawn a
-    little to one side."""
+    character climbed it is the one given, the shift of the picture: how much of the ground's shift
+    is walk depends on where the camera stands, which is not calibrated, so a way up a slope is
+    drawn a little to one side."""
     ground_share: float
     """Of the matched pixels, how many moved like the ground."""
     climb: float = 0.0
@@ -316,6 +316,38 @@ def measure(earlier: View, later: View, walk: tuple[float, float]) -> Relief | U
     if growth == 0.0:
         return Relief(height, known, found, share)
     return Relief(height, known, walk, share, climb=growth / (1.0 + growth))
+
+
+def walk_across_a_gap(earlier: View, later: View) -> tuple[float, float]:
+    """A guess at the walk between two frames too far apart for `agl_agent.motion` (Issue #193).
+
+    On the ground plane everything flat moves alike, also over half the picture, so two large
+    areas are compared there instead of four small ones in the picture. Nothing here tells a good
+    guess from a bad one: `measure` does, with this as the walk given.
+    """
+    walks: list[tuple[float, float]] = []
+    for rows, columns, window in _GAP_AREAS:
+        then, now = (
+            np.asarray(cv2.remap(view.grey, columns, rows, cv2.INTER_LINEAR), dtype=np.float64)
+            for view in (earlier, later)
+        )
+        (x, y), _ = cv2.phaseCorrelate(then, now, window)
+        walks.append((-x * GAP_CELL_PX, -y * GAP_CELL_PX))
+    return (walks[0][0] + walks[1][0]) / 2, (walks[0][1] + walks[1][1]) / 2
+
+
+def _gap_area(x1: int, x2: int) -> tuple[Floats, Floats, NDArray[np.float64]]:
+    """(rows, columns) of a view for each place of an area beside the character, on the ground
+    plane, and the window for comparing it."""
+    y, x = np.mgrid[-330:330:GAP_CELL_PX, x1:x2:GAP_CELL_PX].astype(np.float64)
+    client = to_client(np.dstack([x, y]))
+    pixels = np.asarray((client - (SHRINK - 1) / 2) / SHRINK, dtype=np.float32)
+    window = cv2.createHanningWindow((x.shape[1], x.shape[0]), cv2.CV_64F)
+    return pixels[..., 1], pixels[..., 0], np.asarray(window, dtype=np.float64)
+
+
+GAP_CELL_PX: Final = 4
+_GAP_AREAS: Final = (_gap_area(-680, -90), _gap_area(90, 680))
 
 
 def _against(

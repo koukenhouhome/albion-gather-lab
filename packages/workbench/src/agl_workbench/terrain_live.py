@@ -37,7 +37,8 @@ from agl_agent.terrain.relief import GROUND, NO_HUD, Mask, terrain_in
 from agl_io.capture import Frame
 
 LOOK_PERIOD_S: Final = 0.25
-"""The pace of the recordings the map was tuned on."""
+"""From one look to the next, the time it takes included: the pace of the recordings the map was
+tuned on. After half a second on the run the picture's shift is often unknown (Issue #193)."""
 IDLE_S: Final = 5.0
 """How long after the last `ask` the thread goes on; the page asks every second."""
 STALE_S: Final = 2.0
@@ -141,8 +142,13 @@ class TerrainWatch:
             return self._thread is not None
 
     def _loop(self) -> None:
-        while self.look_once() and not self._stop.wait(LOOK_PERIOD_S):
-            pass
+        while True:
+            started_ns = self._now_ns()
+            if not self.look_once():
+                return
+            took_s = (self._now_ns() - started_ns) / 1e9
+            if self._stop.wait(max(0.0, LOOK_PERIOD_S - took_s)):
+                return
 
     # --- one look ------------------------------------------------------------------------------
 

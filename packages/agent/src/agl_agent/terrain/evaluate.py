@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import math
+import re
 import time
 from collections import Counter
 from collections.abc import Iterator, Sequence
@@ -43,6 +44,9 @@ KNOWN_SHARE: Final = 0.3
 SIDE_MARGIN: Final = 0.15
 """How far the obstacle shares of the two sides must differ to choose between them."""
 FRAME_S: Final = 0.25
+CAPTURED: Final = re.compile(r"f(\d+)")
+"""A frame saved with a decision: its number, of 60 a second. These are seconds or minutes apart,
+those of a recording `FRAME_S`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,8 +117,10 @@ def replay(paths: Sequence[Path], look_ms: list[float] | None = None) -> Terrain
     for i, path in enumerate(paths):
         frame = load_frame(path, i)
         shift = pan.update(frame.pixels)
+        number = CAPTURED.fullmatch(path.stem)
+        at_s = i * FRAME_S if number is None else int(number.group(1)) / 60
         start = time.perf_counter()
-        seen = mapper.see(frame.pixels, shift, i * FRAME_S, mounted=on_mount(frame))
+        seen = mapper.see(frame.pixels, shift, at_s, mounted=on_mount(frame))
         if look_ms is not None and isinstance(seen, Relief):
             chart = mapper.chart()
             plan_route(chart, chart.to_world((1500.0, 300.0)))

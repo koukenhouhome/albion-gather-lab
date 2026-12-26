@@ -344,6 +344,50 @@ def test_a_lost_position_and_a_new_zone_clear_the_map() -> None:
     assert not mapper.chart().cells.any()
 
 
+def test_a_gap_in_the_frames_is_bridged_when_the_ground_confirms_it() -> None:
+    # On the run the shift is unknown after a frame or two were missed (`i190/s40-01`, #193).
+    mapper = TerrainMapper()
+    walk(mapper, STEPS, (ROCK_RIGHT,))
+    mapper.stopped(WorldPoint(90, 400))
+    seen = mapper.see(draw((60, -170), (ROCK_RIGHT,)), None, 2)
+    assert isinstance(seen, Relief)
+    assert mapper.cleared is None
+    chart = mapper.chart()
+    assert chart.character.distance(WorldPoint(60, -170)) < 5
+    for place in (WorldPoint(0, 0), WorldPoint(90, 0), WorldPoint(75, -85)):
+        assert chart.at(place) == (Ground.GROUND, Source.WALKED), place
+    assert chart.at(WorldPoint(90, 100)) == (Ground.OBSTACLE, Source.STOPPED)
+
+
+def test_a_wrong_shift_over_a_gap_is_put_right() -> None:
+    # 1.25 s apart the shift was 200 px off (`20261224-082518-9ad6/f30574`), and sure of itself.
+    mapper = TerrainMapper()
+    walk(mapper, STEPS, (ROCK_RIGHT,))
+    mapper.see(draw((60, -170), (ROCK_RIGHT,)), Shift(-60, 40), 2)
+    assert mapper.cleared is None
+    assert mapper.chart().character.distance(WorldPoint(60, -170)) < 5
+
+
+@pytest.mark.parametrize("shift", [None, Shift(-60, 40)])
+def test_standing_still_for_long_keeps_the_place(shift: Shift | None) -> None:
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    mapper.see(draw(STEPS[-1]), Shift(0, 0), 60)
+    assert mapper.cleared is None
+    assert mapper.chart().character.distance(WorldPoint(90, 0)) < 1
+    mapper.see(draw(STEPS[-1]), shift, 120)  # nothing confirms this one
+    assert mapper.cleared is not None
+
+
+def test_a_gap_to_another_picture_clears_the_map() -> None:
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    lost = mapper.see(noise(7), None, 2)
+    assert isinstance(lost, Unusable)
+    assert lost.reason is Reason.LOST
+    assert not mapper.chart().cells.any()
+
+
 def test_the_reason_the_map_was_cleared_is_kept() -> None:
     mapper = TerrainMapper()
     walk(mapper, STEPS)
@@ -363,7 +407,7 @@ def test_one_failed_measurement_keeps_the_map_and_the_next_ones_go_on() -> None:
     mapper = TerrainMapper()
     walk(mapper, STEPS)
     before = mapper.chart()
-    failed = mapper.see(noise(3), Shift(-60, 0), 2)
+    failed = mapper.see(noise(3), Shift(-60, 0), 1)
     assert isinstance(failed, Unusable)
     assert mapper.cleared is None
     kept = mapper.chart()
@@ -371,7 +415,7 @@ def test_one_failed_measurement_keeps_the_map_and_the_next_ones_go_on() -> None:
     # Nothing measured is lost but the odd cell that the walk moved off the grid.
     assert (~np.isnan(kept.heights)).sum() > 0.99 * (~np.isnan(before.heights)).sum()
     # The bad frame is the only one left to compare with; from the next on it goes well again.
-    seen = [mapper.see(draw((150 + 60.0 * i, 0)), Shift(-60, 0), 3 + i) for i in range(1, 4)]
+    seen = [mapper.see(draw((150 + 60.0 * i, 0)), Shift(-60, 0), 1 + i * 0.25) for i in range(1, 4)]
     assert isinstance(seen[0], Unusable)
     assert isinstance(seen[-1], Relief)
     assert mapper.cleared is None
@@ -382,11 +426,11 @@ def test_failures_in_a_row_clear_the_heights_but_not_the_way_walked() -> None:
     mapper = TerrainMapper()
     walk(mapper, STEPS)
     for i in range(MAX_MISSES - 1):
-        mapper.see(noise(i), Shift(-60, 0), 2 + i)
+        mapper.see(noise(i), Shift(-60, 0), 1 + i * 0.25)
         assert mapper.chart().cells.any()
-    last = mapper.see(noise(99), Shift(-60, 0), 9)
+    last = mapper.see(noise(99), Shift(-60, 0), 1.75)
     assert isinstance(last, Unusable)
-    assert mapper.cleared == (9, last)
+    assert mapper.cleared == (1.75, last)
     chart = mapper.chart()
     assert np.isnan(chart.heights).all()
     assert chart.character.distance(WorldPoint(90 + 60 * MAX_MISSES, 0)) < 2
@@ -394,7 +438,9 @@ def test_failures_in_a_row_clear_the_heights_but_not_the_way_walked() -> None:
         assert chart.at(WorldPoint(x, 0)) == (Ground.GROUND, Source.WALKED), x
     assert set(np.unique(chart.sources)) <= {Source.NONE, Source.COLOUR, Source.WALKED}
     # It measures again from there on, and the way is marked without a gap.
-    seen = [mapper.see(draw((330 + 60.0 * i, 0)), Shift(-60, 0), 10 + i) for i in range(1, 4)]
+    seen = [
+        mapper.see(draw((330 + 60.0 * i, 0)), Shift(-60, 0), 1.75 + i * 0.25) for i in range(1, 4)
+    ]
     assert isinstance(seen[-1], Relief)
     assert mapper.chart().at(WorldPoint(360, 0)) == (Ground.GROUND, Source.WALKED)
     # Without a shift the place is lost, and the way with it.
@@ -488,7 +534,7 @@ def test_what_stopped_the_character_is_an_obstacle_until_the_map_is_cleared() ->
 
     mapper.stopped(WorldPoint(600, 0))
     assert (mapper.chart().sources == Source.STOPPED).any()
-    mapper.see(draw(STEPS[-1]), None, 5)  # lost: the old places mean nothing any more
+    mapper.see(noise(5), None, 5)  # lost: the old places mean nothing any more
     assert not (mapper.chart().sources == Source.STOPPED).any()
 
 

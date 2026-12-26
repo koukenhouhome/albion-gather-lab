@@ -1,6 +1,7 @@
 """The obstacle map on the live page (Issue #178): only while asked, only shown."""
 
 import re
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -19,6 +20,7 @@ from agl_io.capture import Pixels
 from agl_workbench.terrain_live import (
     COLOURS,
     IDLE_S,
+    LOOK_PERIOD_S,
     ORE_COLOUR,
     OUTLINED_COLOUR,
     REASONS,
@@ -63,6 +65,31 @@ def walk(rig: WorkbenchRig, steps: int = 5) -> None:
     rig.workbench.terrain.ask()
     for i in range(steps):
         step(rig, i * STEP)
+
+
+def test_a_slow_look_does_not_put_off_the_next_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After half a second on the run the picture's shift is often unknown (Issue #193)."""
+    took_s = [0.1, 0.4, 0.0]
+    waits: list[float] = []
+    now_ns = 0
+
+    class Stop(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            waits.append(-1.0 if timeout is None else timeout)
+            return False
+
+    def look() -> bool:
+        nonlocal now_ns
+        now_ns += round(took_s.pop(0) * 1e9)
+        return bool(took_s)
+
+    monkeypatch.setattr("agl_workbench.terrain_live.threading.Event", Stop)
+    watch = TerrainWatch(lambda: None, now_ns=lambda: now_ns)
+    monkeypatch.undo()
+    monkeypatch.setattr(watch, "look_once", look)
+    watch.ask()
+    watch.close()
+    assert waits == pytest.approx([LOOK_PERIOD_S - 0.1, 0.0])
 
 
 def test_nothing_is_worked_out_until_the_box_is_ticked(
