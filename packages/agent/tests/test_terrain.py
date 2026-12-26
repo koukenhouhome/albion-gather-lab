@@ -27,9 +27,9 @@ from agl_agent.terrain import (
     plan_route,
 )
 from agl_agent.terrain.camera import CHARACTER, nearness, to_client, to_ground
-from agl_agent.terrain.chart import KEEP_S, KEY_FRAMES, SIZE
+from agl_agent.terrain.chart import KEEP_S, KEY_FRAMES, MAX_MISSES, SIZE
 from agl_agent.terrain.evaluate import frames_for, load_labels, patch
-from agl_agent.terrain.relief import View, measure, shrink
+from agl_agent.terrain.relief import TERRAIN, View, measure, shrink
 
 type Pixels = NDArray[np.uint8]
 type Box = tuple[float, float, float, float, float]
@@ -152,8 +152,43 @@ def test_the_hud_and_the_character_are_never_known() -> None:
     relief = measure(view(draw((0, 0))), view(draw((90, 0))), (90, 0))
     assert isinstance(relief, Relief)
     assert not relief.known[470 // 3, 960 // 3]
-    assert not relief.known[:40, :100].any()
-    assert not relief.known[850 // 3 :, 1600 // 3 :].any()
+    assert not relief.known[~TERRAIN].any()
+    assert relief.known[1040 // 3, 1400 // 3]  # ground beside the skill bar
+
+
+@pytest.mark.parametrize(
+    "hud",
+    [
+        *((45, 45), (140, 60), (211, 29), (27, 117)),  # portrait, bars, buttons
+        *((1480, 27), (1893, 27), (1893, 88), (1700, 82), (1700, 150)),  # buttons, quests
+        *((40, 838), (140, 950), (140, 1050)),  # chat
+        *((641, 1031), (932, 1031), (1295, 1031)),  # skills
+        *((1765, 925), (1640, 925), (1890, 925), (1765, 1020)),  # minimap
+        *((1794, 816), (1890, 883), (1860, 991), (1765, 1050)),  # its buttons and line
+        (960, 470),  # the character
+    ],
+)
+def test_the_hud_is_no_terrain(hud: tuple[int, int]) -> None:
+    x, y = hud
+    assert not TERRAIN[y // 3, x // 3]
+
+
+@pytest.mark.parametrize(
+    "ground",
+    [
+        *((300, 40), (100, 120), (1450, 30), (1700, 230)),  # beside the top corners
+        *((300, 950), (140, 800)),  # beside and above the chat
+        *((560, 1040), (1400, 1040), (960, 980), (677, 1004), (968, 1068)),  # round the skills
+        *((1620, 840), (1620, 1010), (1700, 830), (1900, 1010)),  # the minimap's corners
+    ],
+)
+def test_the_ground_beside_the_hud_is_terrain(ground: tuple[int, int]) -> None:
+    x, y = ground
+    assert TERRAIN[y // 3, x // 3]
+
+
+def test_the_hud_covers_a_small_part_of_the_picture() -> None:
+    assert 0.8 < TERRAIN.mean() < 0.95
 
 
 def test_a_mob_that_moves_across_the_walk_is_not_terrain() -> None:
@@ -238,19 +273,91 @@ def test_a_lost_position_and_a_new_zone_clear_the_map() -> None:
     assert not mapper.chart().cells.any()
 
 
-def test_ground_that_is_not_where_the_shifts_say_clears_the_map() -> None:
+def test_the_reason_the_map_was_cleared_is_kept() -> None:
     mapper = TerrainMapper()
     walk(mapper, STEPS)
-    result = mapper.see(draw((400, 300)), Shift(-60, 0), 2)
-    assert isinstance(result, Unusable)
+    assert mapper.cleared is None
+    mapper.see(draw(STEPS[-1]), Shift(0, 0), 2, "Fractured Ground")
+    mapper.see(draw(STEPS[-1]), Shift(0, 0), 3, "Prospector's Hope")
+    mapper.see(draw(STEPS[-1]), Shift(0, 0), 4)
+    assert mapper.cleared is not None
+    assert (mapper.cleared[0], mapper.cleared[1].reason) == (3, Reason.NEW_ZONE)
+
+
+def noise(seed: int) -> Pixels:
+    return np.random.default_rng(seed).integers(0, 255, (1080, 1920, 3), dtype=np.uint8)
+
+
+def test_one_failed_measurement_keeps_the_map_and_the_next_ones_go_on() -> None:
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    before = mapper.chart()
+    failed = mapper.see(noise(3), Shift(-60, 0), 2)
+    assert isinstance(failed, Unusable)
+    assert mapper.cleared is None
+    kept = mapper.chart()
+    assert kept.at(WorldPoint(-200, 100))[0] is Ground.GROUND
+    # Nothing measured is lost but the odd cell that the walk moved off the grid.
+    assert (~np.isnan(kept.heights)).sum() > 0.99 * (~np.isnan(before.heights)).sum()
+    # The bad frame is the only one left to compare with; from the next on it goes well again.
+    seen = [mapper.see(draw((150 + 60.0 * i, 0)), Shift(-60, 0), 3 + i) for i in range(1, 4)]
+    assert isinstance(seen[0], Unusable)
+    assert isinstance(seen[-1], Relief)
+    assert mapper.cleared is None
+
+
+def test_failures_in_a_row_clear_the_map() -> None:
+    mapper = TerrainMapper()
+    walk(mapper, STEPS)
+    for i in range(MAX_MISSES - 1):
+        mapper.see(noise(i), Shift(-60, 0), 2 + i)
+        assert mapper.chart().cells.any()
+    last = mapper.see(noise(99), Shift(-60, 0), 9)
+    assert isinstance(last, Unusable)
+    assert mapper.cleared == (9, last)
     assert not mapper.chart().cells.any()
+
+
+def test_where_the_character_walked_is_ground_whatever_was_measured() -> None:
+    # A low plate over the way stands for the shallow pit: it is not level, but can be walked on.
+    plate: Box = (150, -150, 450, 150, 0.06)
+    mapper = TerrainMapper()
+    walk(mapper, STEPS, (plate,))
+    ahead = WorldPoint(240, -10)
+    assert mapper.chart().at(ahead)[0] is Ground.OBSTACLE
+    at, i = 90.0, 0
+    while at < 330:
+        at, i = at + 30, i + 1
+        mapper.see(draw((at, 0), (plate,)), Shift(-30, 0), 1 + i * 0.25)
+    chart = mapper.chart()
+    assert chart.at(ahead) == (Ground.GROUND, Source.WALKED)
+    assert chart.at(WorldPoint(7, 7)) == (Ground.GROUND, Source.WALKED)
+    assert chart.at(WorldPoint(240, -80))[0] is Ground.OBSTACLE  # beside the way: as measured
+
+
+def test_too_little_data_makes_an_obstacle_only_of_what_clearly_stands_out() -> None:
+    low: Box = (*ROCK_RIGHT[:4], 0.06)
+    shows = WorldPoint(240, -80)
+    mapper = TerrainMapper()
+    walk(mapper, [(0, 0), (55, 0)], (low,))
+    assert (mapper.chart().cells == Ground.GROUND).any()
+    assert mapper.chart().at(shows)[0] is Ground.UNKNOWN
+    mapper.see(draw((110, 0), (low,)), Shift(-55, 0), 1)
+    assert mapper.chart().at(shows) == (Ground.OBSTACLE, Source.PARALLAX)
+
+    mapper = TerrainMapper()
+    walk(mapper, [(0, 0), (55, 0)], (ROCK_RIGHT,))
+    assert (mapper.chart().cells == Ground.OBSTACLE).any()
 
 
 def test_old_cells_are_dropped() -> None:
     mapper = TerrainMapper()
     walk(mapper, STEPS)
     mapper.see(draw(STEPS[-1]), Shift(0, 0), KEEP_S + 2)
-    assert not mapper.chart().cells.any()
+    chart = mapper.chart()
+    assert np.isnan(chart.heights).all()
+    assert chart.at(WorldPoint(0, 0))[0] is Ground.UNKNOWN  # walked, but too long ago
+    assert chart.at(WorldPoint(90, 0)) == (Ground.GROUND, Source.WALKED)  # it stands there
 
 
 def test_the_map_and_the_kept_frames_stay_the_same_size() -> None:
@@ -267,7 +374,7 @@ def test_the_map_and_the_kept_frames_stay_the_same_size() -> None:
 
 def test_colour_fills_only_what_parallax_left_open(walked: Chart) -> None:
     measured = ~np.isnan(walked.heights)
-    assert (walked.sources[measured] == Source.PARALLAX).all()
+    assert (walked.sources[measured] != Source.COLOUR).all()
     assert (walked.sources[~measured] != Source.PARALLAX).all()
     by_colour = walked.sources == Source.COLOUR
     assert by_colour.any()

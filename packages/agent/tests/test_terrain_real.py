@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from agl_agent.terrain import Blocked, NoRoute, Route, plan_route
+from agl_agent.terrain import Blocked, Ground, NoRoute, Route, Source, plan_route
 from agl_agent.terrain.camera import CHARACTER
 from agl_agent.terrain.evaluate import frames_for, replay
 
@@ -26,6 +26,8 @@ STUCK = (
 )
 """(picture, the target's client position, frames to replay before it)."""
 BOULDER = "recordings/i60/s14-04/20261221-232938-876-s14-04-0170.png"
+
+PIT = "recordings/i172/s29-03/s29-03-00090.png"
 
 
 def _picture(path: str) -> Path:
@@ -49,6 +51,17 @@ def test_the_route_takes_the_side_that_really_led_round(
         for x, y in map(chart.to_client, route.clicks)
     ]
     assert max(offs, key=abs) > 0, "the widest point of the way is on its right"
+
+
+def test_a_shallow_pit_neither_clears_the_map_nor_stays_an_obstacle() -> None:
+    """Issue #178: walking into the pit and out of it, the ground cannot be measured twice each."""
+    mapper = replay(frames_for(_picture(PIT), history=50))
+    assert mapper.cleared is None
+    chart = mapper.chart()
+    # From the frame's own picture: the way through the pit, and the pit beside it.
+    walked, beside = chart.to_world((1590, 810)), chart.to_world((1560, 690))
+    assert chart.at(walked) == (Ground.GROUND, Source.WALKED)
+    assert chart.at(beside)[0] is Ground.OBSTACLE
 
 
 def test_no_way_leads_onto_the_boulder() -> None:

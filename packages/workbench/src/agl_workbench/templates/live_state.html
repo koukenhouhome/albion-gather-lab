@@ -32,6 +32,9 @@
       height="270"
       alt="第 {{ view.frame_id }} 帧的缩略图"
     />
+    {% if view.terrain and view.terrain.overlay %}
+    <img class="terrain" src="/live/terrain.png?frame={{ view.frame_id }}" alt="障碍图" />
+    {% endif %}
     <svg
       class="regions"
       viewBox="0 0 {{ view.frame_size[0] }} {{ view.frame_size[1] }}"
@@ -68,7 +71,11 @@
   {% endif %}
 </div>
 
-{% if view.zone %}
+{% if view.terrain %}
+<p class="terrain-now {{ 'alert-text' if view.terrain.alert else '' }}">
+  障碍图：{{ view.terrain.text }}
+</p>
+{% endif %} {% if view.zone %}
 <p class="zone" data-features="zone_line">
   当前地图（小地图下面那一行）：<span class="{{ 'held' if view.zone.seen else 'unknown' }}"
     >{{ view.zone.text }}</span

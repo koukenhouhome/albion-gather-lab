@@ -113,8 +113,8 @@ layers = ["agl_workbench", "agl_agent", "agl_io", "agl_contracts"]
 
 # ADR 0012, decision 9 (revised for #89, #92 and #127): the workbench imports the agent's public
 # interfaces (`agl_agent.state`, the rule agent `agl_agent.policy` it hosts, the node detector it
-# loads, the text recogniser `agl_agent.ocr`, the zone reader `agl_agent.zone`), never its
-# evaluation tools.
+# loads, the text recogniser `agl_agent.ocr`, the zone reader `agl_agent.zone`, the obstacle map
+# `agl_agent.terrain` it shows), never its evaluation tools.
 [[tool.importlinter.contracts]]
 name = "ADR 0012 workbench uses the agent's public interfaces, not its evaluation tools"
 type = "forbidden"
@@ -128,6 +128,8 @@ forbidden_modules = [
   "agl_agent.nodes.__main__",
   "agl_agent.ocr.__main__",
   "agl_agent.ocr.evaluate",
+  "agl_agent.terrain.__main__",
+  "agl_agent.terrain.evaluate",
   "agl_agent.zone.__main__",
   "agl_agent.zone.evaluate",
 ]
@@ -155,6 +157,20 @@ source_modules = [
   "agl_workbench.fight_shadow",
   "agl_workbench.fight_report",
 ]
+forbidden_modules = [
+  "agl_io.input",
+  "agl_workbench.agent_host",
+  "agl_workbench.agent_task",
+  "agl_workbench.hands",
+  "agl_workbench.service",
+]
+
+# Issue #178, criterion 8: the obstacle map is only shown. Neither the map nor what draws it on the
+# live page can reach the input layer.
+[[tool.importlinter.contracts]]
+name = "Issue #178 the obstacle map cannot send input"
+type = "forbidden"
+source_modules = ["agl_agent.terrain", "agl_workbench.terrain_live"]
 forbidden_modules = [
   "agl_io.input",
   "agl_workbench.agent_host",

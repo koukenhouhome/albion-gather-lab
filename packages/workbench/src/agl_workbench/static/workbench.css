@@ -401,6 +401,43 @@ main.wide {
   height: calc(100% - 2px);
 }
 
+/* The obstacle map (Issue #178), under the regions. The legend repeats the colours of
+   `agl_workbench.terrain_live.COLOURS`. */
+.terrain {
+  position: absolute;
+  inset: 1px;
+  width: calc(100% - 2px);
+  height: calc(100% - 2px);
+  image-rendering: pixelated;
+}
+
+main:has(#show-terrain:not(:checked)) :is(.terrain, .terrain-now) {
+  display: none;
+}
+
+.swatch {
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  border-radius: 2px;
+}
+
+.swatch.ground {
+  background: rgb(60 200 60);
+}
+
+.swatch.walked {
+  background: rgb(0 200 255);
+}
+
+.swatch.obstacle {
+  background: rgb(235 50 50);
+}
+
+.swatch.unknown-ground {
+  background: rgb(150 150 150);
+}
+
 main:has(#show-regions:not(:checked)) .regions {
   display: none;
 }

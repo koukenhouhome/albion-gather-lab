@@ -34,19 +34,42 @@ FRAME_SIZE: Final = (1920, 1080)
 """The client size the camera and the masked areas are calibrated for."""
 SHRINK: Final = 3
 WIDTH: Final = FRAME_SIZE[0] // SHRINK
-HEIGHT: Final = 960 // SHRINK
-"""Only the first 960 rows of a frame are used: below them is the skill bar."""
+HEIGHT: Final = FRAME_SIZE[1] // SHRINK
 
-NOT_TERRAIN: Final = (
-    (0, 0, 330, 130),
-    (1440, 0, 1920, 45),
-    (1500, 130, 1920, 260),
-    (0, 830, 290, 960),
-    (1500, 750, 1920, 960),
-    (880, 315, 1040, 560),
+type Shape = tuple[tuple[int, int], ...]
+"""Corners in client pixels: two are the opposite corners of a rectangle, more a polygon."""
+
+HUD_SHAPES: Final[tuple[Shape, ...]] = (
+    ((60, 12), (222, 78)),  # name, health and energy
+    ((1465, 6), (1712, 56)),  # buttons, top right
+    ((1732, 4), (1866, 54)),
+    ((1504, 66), (1884, 98)),  # quests: the title, and the lines under it
+    ((1528, 98), (1884, 200)),
+    ((14, 828), (270, 850)),  # chat: the tabs and the box
+    ((8, 850), (274, 1066)),
+    ((1764, 816), (1914, 925), (1764, 1036), (1610, 925)),  # the minimap with its letters
+    ((1626, 1034), (1902, 1068)),  # the line under it
 )
-"""(x1, y1, x2, y2) in client pixels: the HUD above the skill bar, and the character with
-its name plate (last)."""
+HUD_CIRCLES: Final[tuple[tuple[int, int, int], ...]] = (
+    (45, 45, 38),  # the portrait
+    (211, 29, 20),
+    (27, 117, 19),
+    (1893, 27, 19),
+    (1893, 88, 20),
+    *((x, 1031, 33) for x in (641, 714, 786, 859, 932, 1004, 1077, 1150, 1222, 1295)),  # skills
+    (1794, 816, 20),  # the minimap's buttons
+    (1826, 840, 19),
+    (1859, 861, 19),
+    (1890, 883, 19),
+    (1860, 991, 13),
+    (1885, 991, 13),
+)
+"""(x, y, radius) in client pixels."""
+HUD_MARGIN_PX: Final = 4
+"""Added around every shape: the matching looks at patches, so what stands still in the picture
+also spoils the pixels beside it."""
+CHARACTER_AREA: Final = (880, 315, 1040, 560)
+"""(x1, y1, x2, y2) in client pixels: the character with its name plate."""
 
 MIN_WALK_PX: Final = 40.0
 """Shorter walks tell too little: a thing 3 % as high as the camera moves 1.2 px more."""
@@ -62,7 +85,7 @@ character: its shadow or lamplight, a mount, a name plate (those would be near -
 GROUND_PX: Final = 2.0
 """A pixel within this of the walk counts as ground when the walk is worked out."""
 MIN_KNOWN: Final = 0.25
-"""Of the pixels outside `NOT_TERRAIN`, how many must match for the pair to count."""
+"""Of the pixels in `TERRAIN`, how many must match for the pair to count."""
 MIN_GROUND: Final = 0.2
 """Of the matched pixels, how many must agree on the walk."""
 MAX_WALK_ERROR_PX: Final = 45.0
@@ -83,6 +106,7 @@ class Reason(StrEnum):
     LITTLE_GROUND = "too few pixels agree on where the ground went"
     FIRST_FRAME = "the first frame: nothing to compare it with"
     LOST = "the picture's shift is unknown, so the map was cleared"
+    NEW_ZONE = "the character is in another zone, so the map was cleared"
     WRONG_WALK = "the ground moved by something else than the walk given"
 
 
@@ -99,7 +123,7 @@ class Unusable:
 
 @dataclass(frozen=True, slots=True)
 class View:
-    """What the terrain needs of a frame: its upper 960 rows, shrunk three times (640x320)."""
+    """What the terrain needs of a frame: the picture, shrunk three times (640x360)."""
 
     colours: Image
     """BGR."""
@@ -129,7 +153,7 @@ def shrink(pixels: NDArray[np.uint8]) -> View | Unusable:
     height, width = pixels.shape[:2]
     if (width, height) != FRAME_SIZE:
         return Unusable(Reason.FRAME_SIZE, f"{width}x{height}")
-    small = cv2.resize(pixels[: HEIGHT * SHRINK], (WIDTH, HEIGHT), interpolation=cv2.INTER_AREA)
+    small = cv2.resize(pixels, (WIDTH, HEIGHT), interpolation=cv2.INTER_AREA)
     colours = np.asarray(np.ascontiguousarray(small[:, :, :3]), dtype=np.uint8)
     return View(colours, _grey(colours))
 
@@ -144,14 +168,25 @@ def _client_grid() -> NDArray[np.float64]:
 
 
 def _terrain_mask() -> Mask:
-    mask = np.ones((HEIGHT, WIDTH), dtype=np.bool_)
-    for x1, y1, x2, y2 in NOT_TERRAIN:
-        mask[y1 // SHRINK : -(-y2 // SHRINK), x1 // SHRINK : -(-x2 // SHRINK)] = False
-    return mask
+    """Drawn at full size; a pixel of the view is terrain when nothing touches its nine."""
+    covered = np.zeros((HEIGHT * SHRINK, WIDTH * SHRINK), dtype=np.uint8)
+    for shape in HUD_SHAPES:
+        if len(shape) == 2:
+            cv2.rectangle(covered, shape[0], shape[1], 1, cv2.FILLED)
+        else:
+            cv2.fillPoly(covered, [np.array(shape, dtype=np.int32)], 1)
+    for x, y, radius in HUD_CIRCLES:
+        cv2.circle(covered, (x, y), radius, 1, cv2.FILLED)
+    side = 2 * HUD_MARGIN_PX + 1
+    covered = cv2.dilate(covered, np.ones((side, side), dtype=np.uint8))
+    x1, y1, x2, y2 = CHARACTER_AREA
+    covered[y1:y2, x1:x2] = 1
+    blocks = covered.reshape(HEIGHT, SHRINK, WIDTH, SHRINK)
+    return np.asarray(blocks.max(axis=(1, 3)) == 0, dtype=np.bool_)
 
 
 CLIENT: Final = _client_grid()
-"""The client pixel at the middle of each pixel of a view, shape (320, 640, 2)."""
+"""The client pixel at the middle of each pixel of a view, shape (360, 640, 2)."""
 GROUND: Final = to_ground(CLIENT).astype(np.float32)
 """The same places as ground offsets from the character."""
 NEARNESS: Final = nearness(CLIENT).astype(np.float32)
