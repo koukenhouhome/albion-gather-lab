@@ -10,7 +10,9 @@ uses, as issuer `agent`:
   `intent_id` is written (no record, no input; ADR 0012 decision 6);
 - decisions without input through `Workbench.agent_decision`, with `decider=agent` and the rule's
   name as the reason;
-- the game brought to the foreground when it is behind, as `act` does for Claude (Issue #39).
+- the game brought to the foreground when it is behind, as `act` does for Claude (Issue #39);
+- before a click on the ground, a move there and a look at the mouse pointer, which says whether
+  the click would attack something (Issue #201).
 
 When the lease is taken away (the emergency stop, human input, the guard's `engaged`), the port
 raises `AgentLostInput`; the task writes a `hand_back` decision saying why and lets the exception
@@ -24,25 +26,29 @@ import threading
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final
 
 from agl_agent.nodes import NodeDetector
 from agl_agent.policy import (
     TICK_S,
+    Click,
+    Clicked,
     DefenceIO,
     DefendingAgent,
     GatherAgent,
     GatherParams,
     Look,
+    Rule,
     TargetVerdict,
+    Under,
+    what_is_under,
 )
 from agl_agent.state.chat import ChatCheck, chat_line
 from agl_agent.terrain import MapKeeper
 from agl_contracts import (
     Action,
     ActionIntent,
-    ClientPoint,
     DecisionKind,
     FightKey,
     FrameRef,
@@ -51,10 +57,12 @@ from agl_contracts import (
     Key,
     KeyHold,
     MouseClick,
+    MouseMove,
     SessionClock,
 )
 from agl_io.capture import Frame
-from agl_io.input import ExecutionResult
+from agl_io.input import ExecutionResult, Reason
+from agl_io.pointer import PointerPicture, read_pointer
 from agl_workbench.agent_host import AgentLostInput, AgentPort, AgentStopping
 from agl_workbench.keys import key_named
 from agl_workbench.self_defence import KEY_FRAME_AGE_S, SelfDefenceRefusedError, locked
@@ -76,6 +84,11 @@ FIGHT_KEYS: Final[Mapping[FightKey, Key]] = {
     FightKey.SPACE: key_named("space"),
 }
 
+POINTER_S: Final = 0.05
+"""How long the pointer rests on a place before it is looked at: the game changes it within 11 to
+17 ms (Issue #201)."""
+
+type PointerReader = Callable[[], PointerPicture | None]
 type DetectorFactory = Callable[[], NodeDetector]
 
 
@@ -100,15 +113,17 @@ class RuleAgentTask:
         tick_s: float | None = None,
         self_defence: bool = False,
         chat: ChatCheck = chat_line,
+        pointer: PointerReader = read_pointer,
     ) -> None:
         """`self_defence` lets it strike back (Issue #140); `chat` replaces the look at the chat
-        line in tests."""
+        line in tests, `pointer` the one at the mouse pointer."""
         self._workbench = workbench
         self._detector = detector
         self._params = params
         self._tick_s = tick_s
         self.self_defence = self_defence
         self._chat = chat
+        self._pointer = pointer
         self._agent: GatherAgent | DefendingAgent | None = None
         self._lock = threading.Lock()
 
@@ -142,7 +157,9 @@ class RuleAgentTask:
             agent = GatherAgent(detector, self._params, tick_s=tick_s)
         with self._lock:
             self._agent = agent
-        io = WorkbenchIO(self._workbench, port, self_defence=self.self_defence)
+        io = WorkbenchIO(
+            self._workbench, port, self_defence=self.self_defence, pointer=self._pointer
+        )
         try:
             agent.run(io)
         except AgentStopping:
@@ -156,13 +173,25 @@ class RuleAgentTask:
             raise
 
 
+def _clicked(result: ExecutionResult) -> Clicked:
+    if result.ok:
+        return Clicked.SENT
+    return Clicked.TAKEN if result.reason is Reason.SITUATION_CHANGED else Clicked.REFUSED
+
+
 class WorkbenchIO(DefenceIO):
     """The agent's eyes, hands and logs, through the workbench and the agent's port."""
 
     def __init__(
-        self, workbench: Workbench, port: AgentPort, *, self_defence: bool = False
+        self,
+        workbench: Workbench,
+        port: AgentPort,
+        *,
+        self_defence: bool = False,
+        pointer: PointerReader = read_pointer,
     ) -> None:
         self._self_defence = self_defence
+        self._pointer = pointer
         self._workbench = workbench
         self._port = port
         self._frames: OrderedDict[int, Frame] = OrderedDict()
@@ -203,22 +232,56 @@ class WorkbenchIO(DefenceIO):
         self._last = look
         return look
 
-    def click(self, look: Look, at: ClientPoint, decision: str, reason: str, expect: str) -> bool:
+    def click(self, look: Look, click: Click) -> Clicked:
         frame = look.frame
         if frame is None or look.snapshot.frame is None:
-            return False  # nothing to base input on; the machine looks again
+            return Clicked.REFUSED  # nothing to base input on; the machine looks again
+        if not click.ground:
+            return _clicked(self._recorded(look, frame, MouseClick(at=click.at), click))
+        # Rest the pointer there first: the game changes it over what can be attacked (#201). The
+        # move is an action of its own, with a record and every check of the input layer.
+        first = replace(
+            click,
+            decision="rest the pointer there before the click",
+            reason=f"{Rule.LOOK_FIRST}: before {click.reason}",
+            expect="the pointer shows what lies there",
+        )
+        if not self._recorded(look, frame, MouseMove(to=click.at), first).ok:
+            return Clicked.REFUSED
+        self._port.wait(POINTER_S)
+        at = MouseClick(at=click.at)
+        return _clicked(self._recorded(look, frame, at, click, last_look=self._not_ground_there))
+
+    def _recorded(
+        self,
+        look: Look,
+        frame: Frame,
+        action: Action,
+        why: Click,
+        *,
+        last_look: Callable[[], str | None] | None = None,
+    ) -> ExecutionResult:
+        """Record the decision, then act."""
         intent_id = f"agent-{uuid.uuid4().hex[:12]}"
         self._workbench.agent_decision(
             DecisionKind.INPUT,
             look.snapshot.snapshot_id,
-            decision,
-            reason,
+            why.decision,
+            why.reason,
             intent_id=intent_id,
-            expect=expect,
+            expect=why.expect,
         )
         if not self._workbench.game_in_front():
             self._port.focus_game()
-        return self._execute(intent_id, frame, MouseClick(at=at)).ok
+        return self._execute(intent_id, frame, action, last_look=last_look)
+
+    def _not_ground_there(self) -> str | None:
+        """Why not to click where the pointer rests; None over ground, and over an ore: the way to
+        one may end on it."""
+        under = what_is_under(self._pointer())
+        if under in (Under.GROUND, Under.RESOURCE):
+            return None
+        return f"the pointer shows {under.value} there, not ground"
 
     def target(self, frame: Frame, reading: HudReading) -> TargetVerdict:
         return self._workbench.target_verdict(frame, reading)

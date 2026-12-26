@@ -18,6 +18,7 @@ from agl_agent.nodes.testing import FakeNodeDetector
 from agl_agent.policy import (
     Blacklist,
     Click,
+    Clicked,
     Errand,
     GatherAgent,
     GatherMachine,
@@ -1030,8 +1031,81 @@ def test_a_refused_place_of_the_way_is_kept_off() -> None:
     d.machine.click_failed()
     anew = (ClientPoint(x=1100, y=650), ClientPoint(x=1400, y=470))
     step = d.see(route=anew)
-    assert d.route_query == RouteQuery(ClientPoint(x=1500, y=320), None, refused)
+    assert d.route_query == RouteQuery(ClientPoint(x=1500, y=320), None, (refused,))
     assert click(step).at == anew[0]
+
+
+def test_places_that_are_taken_are_all_kept_off_and_do_not_end_the_run() -> None:
+    # Two moas stood on the way in `recordings/i199/s45-01` (#201).
+    d = at_the_first_place((ClientPoint(x=960, y=620), ClientPoint(x=1200, y=700)))
+    places = [click(d.see()).at]
+    for n in range(4):
+        d.machine.click_failed(taken=True)
+        way = (ClientPoint(x=1100 + 40 * n, y=650), ClientPoint(x=1400, y=470))
+        step = d.see(route=way)
+        assert d.route_query == RouteQuery(ClientPoint(x=1500, y=320), None, tuple(places))
+        assert click(step).at == way[0]
+        places.append(way[0])
+    # That was as often as it may; then the sides, and at last the node is given up.
+    seen: list[str] = []
+    for _ in range(5):
+        d.machine.click_failed(taken=True)
+        decision = only(d.see())
+        seen.append(decision.reason.split(":")[0])
+        if isinstance(decision, Note):
+            break
+    assert seen[-1] == Rule.DETOUR_FAILED
+
+
+def test_a_way_after_being_stopped_keeps_off_the_places_taken_before() -> None:
+    d = at_the_first_place((ClientPoint(x=960, y=620), ClientPoint(x=1200, y=700)))
+    taken = click(d.see()).at
+    d.machine.click_failed(taken=True)
+    anew = (ClientPoint(x=1300, y=650), ClientPoint(x=1400, y=470))
+    click(d.see(route=anew))
+    d.machine.click_sent()
+    d.run(0.75)  # it does not get anywhere
+    assert d.route_query == RouteQuery(ClientPoint(x=1500, y=320), anew[0], (taken,))
+
+
+def test_a_step_off_that_is_taken_says_nothing_about_the_place_it_stands_on() -> None:
+    d, step = at_the_end_of_the_way()
+    assert click(step).reason.startswith(Rule.STEP_OFF_TARGET)
+    d.machine.click_failed(taken=True)
+    click(d.see([live(930, 380)]))
+    d.machine.click_sent()
+    d.run(3.0, [live(930, 380)])
+    assert d.route_query is not None
+    assert d.route_query.avoid == ()
+
+
+def test_a_step_off_that_is_taken_before_any_detour_keeps_the_target() -> None:
+    d = Driver()
+    click(d.see([live(1040, 420)], with_map=True))
+    d.machine.click_sent()
+    off = click(d.run(1.75, with_map=True)[0])  # beside the node, hiding it
+    assert off.reason.startswith(Rule.STEP_OFF_TARGET)
+    d.machine.click_failed(taken=True)
+    again = click(d.see(with_map=True))
+    assert again.reason.startswith(Rule.CLICK_AFTER_DETOUR)
+    d.machine.click_sent()
+    later = [only(s).reason.split(":")[0] for s in d.run(12.0, with_map=True)]
+    assert later[0] in (Rule.DETOUR_LEFT, Rule.DETOUR_RIGHT)  # on to the counted tries
+    assert Rule.CLICK_NEAREST_NODE not in later
+
+
+def test_a_place_that_is_taken_counts_when_it_is_not_on_the_way_round() -> None:
+    d = Driver()
+    assert d.run(3.0) != []
+    for _ in range(3):
+        d.machine.click_failed(taken=True)
+    note(d.see(), DecisionKind.HAND_BACK, Rule.INPUT_REFUSED)
+
+
+def test_only_clicks_on_a_node_are_not_meant_for_the_ground() -> None:
+    d = Driver()
+    assert not click(d.see([live(1300, 470)])).ground
+    assert click(d.run(1.5, [live(1300, 470)])[0]).ground
 
 
 def test_a_refused_place_with_no_way_past_it_is_not_clicked_again() -> None:
@@ -1391,7 +1465,7 @@ class FakeIO:
         self.calls: list[str] = []
         self.clicks: list[ClientPoint] = []
         self.notes: list[tuple[DecisionKind, str]] = []
-        self.accept = True
+        self.answer = Clicked.SENT
         self._clock = SessionClock(lambda: self.now_ns)
 
     @property
@@ -1415,10 +1489,10 @@ class FakeIO:
         )
         return Look(snapshot, frame)
 
-    def click(self, look: Look, at: ClientPoint, decision: str, reason: str, expect: str) -> bool:
+    def click(self, look: Look, click: Click) -> Clicked:
         self.calls.append("click")
-        self.clicks.append(at)
-        return self.accept
+        self.clicks.append(click.at)
+        return self.answer
 
     def record(
         self,
@@ -1448,17 +1522,17 @@ def test_the_loop_takes_input_and_hands_back_when_nothing_is_in_view() -> None:
 
 def test_the_loop_clicks_what_the_detector_finds_and_retries_a_refused_click() -> None:
     io = FakeIO()
-    io.accept = False
+    io.answer = Clicked.REFUSED
     node = RawDetection(class_id=0, confidence=0.9, x1=1177, y1=373, x2=1223, y2=427)
     agent = GatherAgent(FakeNodeDetector(detections=[node]), tick_s=0)
 
-    def stop_after_two_clicks(look: Look, at: ClientPoint, *_: object) -> bool:
-        io.clicks.append(at)
+    def stop_after_two_clicks(look: Look, click: Click) -> Clicked:
+        io.clicks.append(click.at)
         if len(io.clicks) == 2:
             raise RuntimeError("enough")
-        return False
+        return Clicked.REFUSED
 
-    io.click = stop_after_two_clicks  # type: ignore[method-assign]
+    io.click = stop_after_two_clicks
     with pytest.raises(RuntimeError, match="enough"):
         agent.run(io)
     assert io.clicks == [ClientPoint(x=1200, y=400)] * 2

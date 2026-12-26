@@ -36,7 +36,7 @@ from agl_agent.policy.fight import (
     nowhere_allowed,
 )
 from agl_agent.policy.ground import GroundQuery, likeness
-from agl_agent.policy.loop import TICK_S, AgentIO, GatherAgent, Look
+from agl_agent.policy.loop import TICK_S, AgentIO, Clicked, GatherAgent, Look
 from agl_agent.policy.machine import (
     Click,
     GatherMachine,
@@ -48,6 +48,7 @@ from agl_agent.policy.machine import (
     Sight,
     Step,
 )
+from agl_agent.policy.pointer import Under, what_is_under
 
 __all__ = [
     "TICK_S",
@@ -55,6 +56,7 @@ __all__ = [
     "AgentIO",
     "Blacklist",
     "Click",
+    "Clicked",
     "Defence",
     "DefenceIO",
     "DefenceMode",
@@ -85,8 +87,10 @@ __all__ = [
     "Step",
     "TargetCheck",
     "TargetVerdict",
+    "Under",
     "WorldPoint",
     "likeness",
     "nothing_confirmed",
     "nowhere_allowed",
+    "what_is_under",
 ]

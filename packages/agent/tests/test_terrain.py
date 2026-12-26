@@ -998,10 +998,10 @@ def test_a_first_click_off_the_character_does_not_lead_through_the_rock() -> Non
 
 def test_the_way_keeps_off_a_place_where_something_moves() -> None:
     goal, animal = WorldPoint(400, 7), WorldPoint(200, 7)
-    route = plan_route(chart_of(), goal, animal)
+    route = plan_route(chart_of(), goal, [animal])
     assert isinstance(route, Route)
     assert min(p.distance(animal) for p in path_of(chart_of(), route)) > 60
-    assert plan_route(chart_of(), goal, WorldPoint(5000, 0)) == plan_route(chart_of(), goal)
+    assert plan_route(chart_of(), goal, [WorldPoint(5000, 0)]) == plan_route(chart_of(), goal)
 
 
 def test_the_way_keeps_off_other_ores_but_not_off_the_one_it_leads_to() -> None:

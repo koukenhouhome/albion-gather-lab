@@ -15,8 +15,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agl_agent.nodes import RawDetection
-from agl_agent.policy import Rule
+from agl_agent.policy import Rule, Under
 from agl_agent.policy.loop import TERRAIN_VAR
+from agl_agent.policy.pointer import pointer_over
 from agl_agent.state.combat.testing import draw_hud
 from agl_contracts import (
     Actor,
@@ -30,12 +31,13 @@ from agl_contracts import (
 )
 from agl_io.capture import Pixels
 from agl_io.input import AuditLog, LeaseDeniedError, Reason
+from agl_io.pointer import PointerPicture
 from agl_io.testing import GEOMETRY
 from agl_workbench.agent_host import AgentOutcome
 from agl_workbench.agent_task import RuleAgentTask
 from agl_workbench.decisions import DecisionLog
 from agl_workbench.evidence import clip_dir
-from agl_workbench.reconcile import reconcile
+from agl_workbench.reconcile import match, reconcile
 from agl_workbench.service import AgentUnavailableError, Workbench
 from agl_workbench.testing import BASE_URL, WorkbenchRig, call_mcp
 
@@ -274,10 +276,35 @@ def test_no_nodes_in_view_hands_back_and_finishes(ready: WorkbenchRig) -> None:
     kinds = [(r.kind, r.reason.split(":")[0]) for r in agent_decisions(ready)]
     assert kinds == [
         (DecisionKind.WAIT, Rule.CONFIRM_NO_NODES),
+        (DecisionKind.INPUT, Rule.LOOK_FIRST),
         (DecisionKind.INPUT, Rule.STEP_ASIDE),
         (DecisionKind.HAND_BACK, Rule.NO_NODES_IN_VIEW),
     ]
     assert ready.controller.status().lease_holder is None
+
+
+@pytest.mark.parametrize("pointer", [pointer_over(Under.ENEMY), None])
+def test_ground_is_not_clicked_when_the_pointer_does_not_show_ground(
+    ready: WorkbenchRig, pointer: PointerPicture | None
+) -> None:
+    """An animal, or a pointer nobody knows (Issue #201): the pointer moves there, no click does."""
+    ready.pointer = pointer
+    ready.detector.detections = []
+    ready.workbench.start_agent()
+    until(lambda: bool(agent_decisions(ready)), "no wait recorded")
+    deadline = time.monotonic() + WAIT_S
+    while (run := ready.workbench.agent.join(0.05)) and run.outcome is AgentOutcome.RUNNING:
+        assert time.monotonic() < deadline, "the task did not end"
+        ready.clock.advance(0.4)
+        ready.push(pixels=in_game())
+    actions = agent_actions(ready)
+    done = [a.intent.action.action_type for a in actions if a.intent and a.outcome == "executed"]
+    refused = [a.reason for a in actions if a.outcome == "rejected"]
+    assert set(done) == {"mouse_move"}
+    assert set(refused) == {Reason.SITUATION_CHANGED.value}
+    assert agent_decisions(ready)[-1].reason.startswith(Rule.INPUT_REFUSED)  # not for ever
+    matched = match(ready.audit.records, ready.decisions.records, decider=Issuer.AGENT)
+    assert matched.clean  # a record for each move and each click
 
 
 def test_a_node_done_is_recorded_at_once_and_its_clip_saved_behind(ready: WorkbenchRig) -> None:

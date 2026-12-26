@@ -148,9 +148,10 @@ from agl_io.input import (
     Reason,
     SafetyConfig,
 )
+from agl_io.pointer import read_pointer
 from agl_io.window import GameProbe
 from agl_workbench.agent_host import AgentHost, AgentOutcome
-from agl_workbench.agent_task import AgentProgress, DetectorFactory, RuleAgentTask
+from agl_workbench.agent_task import AgentProgress, DetectorFactory, PointerReader, RuleAgentTask
 from agl_workbench.archive.known import KnownMonster
 from agl_workbench.archive.monitor import ArchiveMonitor
 from agl_workbench.avatars import AvatarFiles
@@ -282,6 +283,7 @@ class Workbench:
         no_detector: str = "the workbench was started without a node detector",
         agent_params: GatherParams | None = None,
         agent_tick_s: float | None = None,
+        pointer: PointerReader = read_pointer,
         safety: SafetyConfig | None = None,
         database: Database | None = None,
         recognizer: RecognizerFactory | None = None,
@@ -319,6 +321,7 @@ class Workbench:
         self._no_detector = no_detector
         self._agent_params = agent_params
         self._agent_tick_s = agent_tick_s
+        self._pointer = pointer
         self._safety = safety or SafetyConfig()
         self._node_watch = NodeWatch(now_ns)
         self._agent_task: RuleAgentTask | None = None
@@ -613,6 +616,7 @@ class Workbench:
             self._agent_params,
             tick_s=self._agent_tick_s,
             self_defence=self_defence,
+            pointer=self._pointer,
         )
         self._agent.start(task)
         self._agent_task = task
