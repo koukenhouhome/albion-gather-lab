@@ -2,6 +2,7 @@
 
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 
 import agl_workbench
 from agl_agent.motion import Shift, WorldPoint
-from agl_agent.terrain import Chart, Ground, Reason, Source, TerrainMapper, Unusable
+from agl_agent.terrain import Chart, Ground, MapKeeper, Reason, Source, TerrainMapper, Unusable
 from agl_agent.terrain.camera import to_ground
 from agl_agent.terrain.relief import TERRAIN
 from agl_io.capture import Pixels
@@ -24,6 +25,7 @@ from agl_workbench.terrain_live import (
     STALE_S,
     TerrainWatch,
     overlay_png,
+    say,
 )
 from agl_workbench.testing import WorkbenchRig
 
@@ -153,6 +155,27 @@ def test_a_cleared_map_says_why(rig: WorkbenchRig) -> None:
     assert view.alert
     assert "刚刚清空" in view.text
     assert "跟丢了位置" in view.text
+
+
+def test_cleared_heights_are_told_from_a_cleared_map(rig: WorkbenchRig) -> None:
+    walk(rig)
+    state = MapKeeper()
+    frame = rig.eyes.latest()
+    assert frame is not None
+    state.see(frame, None)
+    found = state.state()
+    assert found is not None
+    at_s = found.look.at_s
+    for reason, now, later in (
+        (Reason.LITTLE_GROUND, "刚刚清空高低，走过的路还在", "3 秒前清空过高低："),
+        (Reason.NEW_ZONE, "刚刚清空，重新开始", "3 秒前清空过："),
+    ):
+        why = Unusable(reason)
+        cleared = replace(found, look=replace(found.look, seen=why), cleared=(at_s, why))
+        assert now in say(cleared, at_s)[0]
+        still = replace(cleared, look=replace(found.look, seen=Unusable(Reason.SHORT_WALK)))
+        still = replace(still, cleared=(at_s - 3, why))
+        assert later in say(still, at_s)[0]
 
 
 def test_a_failed_look_shows_and_the_next_one_goes_on(

@@ -39,7 +39,13 @@ from agl_agent.terrain.chart import (
     OBSTACLE_CELLS,
 )
 from agl_agent.terrain.evaluate import frames_for, load_labels, patch
-from agl_agent.terrain.outline import closed_regions, ore_outline, raised_regions
+from agl_agent.terrain.outline import (
+    WAY_REACH,
+    closed_regions,
+    ore_outline,
+    raised_regions,
+    walked_regions,
+)
 from agl_agent.terrain.relief import (
     CHARACTER_AREA,
     NO_HUD,
@@ -326,7 +332,8 @@ def test_one_failed_measurement_keeps_the_map_and_the_next_ones_go_on() -> None:
     assert mapper.cleared is None
 
 
-def test_failures_in_a_row_clear_the_map() -> None:
+def test_failures_in_a_row_clear_the_heights_but_not_the_way_walked() -> None:
+    # Up a ramp the ground could not be measured, but the shift was known (`i188/s37-01`, #188).
     mapper = TerrainMapper()
     walk(mapper, STEPS)
     for i in range(MAX_MISSES - 1):
@@ -335,6 +342,18 @@ def test_failures_in_a_row_clear_the_map() -> None:
     last = mapper.see(noise(99), Shift(-60, 0), 9)
     assert isinstance(last, Unusable)
     assert mapper.cleared == (9, last)
+    chart = mapper.chart()
+    assert np.isnan(chart.heights).all()
+    assert chart.character.distance(WorldPoint(90 + 60 * MAX_MISSES, 0)) < 2
+    for x in (0, 90, 200, 330):  # before the failures and during them
+        assert chart.at(WorldPoint(x, 0)) == (Ground.GROUND, Source.WALKED), x
+    assert set(np.unique(chart.sources)) <= {Source.NONE, Source.COLOUR, Source.WALKED}
+    # It measures again from there on, and the way is marked without a gap.
+    seen = [mapper.see(draw((330 + 60.0 * i, 0)), Shift(-60, 0), 10 + i) for i in range(1, 4)]
+    assert isinstance(seen[-1], Relief)
+    assert mapper.chart().at(WorldPoint(360, 0)) == (Ground.GROUND, Source.WALKED)
+    # Without a shift the place is lost, and the way with it.
+    mapper.see(noise(5), None, 20)
     assert not mapper.chart().cells.any()
 
 
@@ -508,7 +527,8 @@ def scene(rock: tuple[int, int, int, int]) -> tuple[View, Mask]:
 def judge(picture: View, raised: Mask) -> Mask:
     """What is raised when the parallax found `raised` and all the rest of it to be ground."""
     seen = picture.terrain
-    found = raised_regions(picture.colours, raised, ~raised, seen, NO_HUD & ~seen)
+    region = closed_regions(picture.colours)
+    found = raised_regions(picture.colours, region, raised, ~raised, seen, NO_HUD & ~seen)
     assert found is not None
     return found
 
@@ -554,13 +574,15 @@ def test_closed_regions_cover_the_picture_and_keep_to_the_edges() -> None:
 def test_too_little_measured_gives_no_regions_and_leaves_the_map() -> None:
     picture, rock = scene((480, 180, 40, 30))
     nothing = np.zeros_like(rock)
-    seen = picture.terrain
-    assert raised_regions(picture.colours, nothing, ~rock, seen, nothing) is None
-    assert raised_regions(picture.colours, rock, nothing, seen, nothing) is None
+    seen, region = picture.terrain, closed_regions(picture.colours)
+    assert raised_regions(picture.colours, region, nothing, ~rock, seen, nothing) is None
+    assert raised_regions(picture.colours, region, rock, nothing, seen, nothing) is None
     mapper = TerrainMapper()
     walk(mapper, STEPS)
-    before = mapper.chart()
-    assert np.array_equal(mapper.outlined().cells, before.cells)
+    before, after = mapper.chart(), mapper.outlined()
+    known = before.cells != Ground.UNKNOWN
+    assert np.array_equal(after.cells[known], before.cells[known])
+    assert (after.cells[~known] != Ground.OBSTACLE).all()  # at most ground beside the way
 
 
 def test_the_outline_leaves_the_ground_the_character_stands_on() -> None:
@@ -619,6 +641,41 @@ def test_outlines_are_drawn_again_only_when_something_changed(
     mapper.see(draw((120, 0), (ROCK_RIGHT,)), Shift(-30, 0), 3)
     mapper.outlined()
     assert len(drawn) == 2
+
+
+def test_a_region_is_walkable_near_the_way_through_it_and_no_other() -> None:
+    region = np.zeros((360, 640), np.intp)
+    region[:, 300:] = 1
+    region[:, 420:] = 2
+    walked = np.zeros((360, 640), np.bool_)
+    walked[100:114, 310:400] = True  # a strip that only touches the third region with its rim
+    walked[100:114, 400:422] = True
+    free = walked_regions(region, walked)
+    assert free[107, 350]
+    assert free[107 + int(WAY_REACH) - 2, 350]
+    assert not free[107 + int(WAY_REACH) + 6, 350]
+    assert not free[region != 1].any()
+    assert not walked_regions(region, np.zeros_like(walked)).any()
+
+
+def test_a_ramp_the_character_walked_up_is_ground_beside_its_way_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A smooth plate that is measured as raised stands for the ramp; all of it counts as raised.
+    def all_of_it(*args: Any) -> Mask:
+        return np.ones((360, 640), np.bool_)
+
+    monkeypatch.setattr("agl_agent.terrain.chart.raised_regions", all_of_it)
+    mapper = TerrainMapper()
+    plate: Box = (-900, -250, 900, 250, 0.06)
+    walk(mapper, STEPS, (plate,))
+    assert mapper._view is not None  # pyright: ignore[reportPrivateUsage]
+    mapper._view.colours[:] = (110, 110, 150)  # pyright: ignore[reportPrivateUsage]
+    beside, far = WorldPoint(45, 70), WorldPoint(45, 190)
+    assert mapper.chart().at(beside)[0] is Ground.OBSTACLE
+    chart = mapper.outlined()
+    assert chart.at(beside) == (Ground.GROUND, Source.OUTLINE)
+    assert chart.at(far)[0] is Ground.OBSTACLE
 
 
 # The outline of an ore (Issue #188) ---------------------------------------------------------------

@@ -11,6 +11,9 @@ to where the picture has one, in three steps on the shrunken view:
 3. Each region is raised as a whole or not at all, by the share of its pixels that step 1 took in.
    A region that reaches behind the character is judged by what shows of it.
 
+`walked_regions` is the exception: a region the character walked through can be walked on, near its
+way. A ramp is measured as raised, and yet the character has just come up it.
+
 `ore_outline` cuts out one ore with its foot at full size, from the detector's box, which holds only
 the crystals.
 
@@ -59,6 +62,15 @@ RAISED_SHARE: Final = 0.5
 SEEN_SHARE: Final = 0.3
 """What shows of a region must be this much of what shows and what the character hides together."""
 
+WAY_PIXELS: Final = 3
+"""The walked strip without its rim of this width is the way itself: beside a rock the rim lies on
+the rock."""
+WAY_IN_REGION: Final = 30
+"""A region with more pixels of the way than this was walked through."""
+WAY_REACH: Final = 40.0
+"""So far from the way it can be walked on: 120 client pixels. Without a limit one region could join
+a ramp with the cliff it leads up."""
+
 ORE_MIN_PX: Final = 40.0
 """Smaller boxes count as this big: a used-up ore is low."""
 ORE_ROUNDS: Final = 5
@@ -80,23 +92,41 @@ class Patch:
 
 
 def raised_regions(
-    colours: Image, raised: Mask, ground: Mask, seen: Mask, hidden: Mask
+    colours: Image,
+    region: NDArray[np.intp],
+    raised: Mask,
+    ground: Mask,
+    seen: Mask,
+    hidden: Mask,
 ) -> Mask | None:
     """The pixels of a view that belong to something raised; None when too little was measured.
 
-    `raised` and `ground` are what is known roughly, `seen` the pixels that show the terrain and
-    `hidden` those behind the character. Pixels in neither (the HUD) are never raised.
+    `region` is what `closed_regions` gave for the same `colours`. `raised` and `ground` are what is
+    known roughly, `seen` the pixels that show the terrain and `hidden` those behind the character.
+    Pixels in neither (the HUD) are never raised.
     """
     cut = _cut(colours, raised & seen, ground & seen, seen)
     if cut is None:
         return None
-    region = closed_regions(colours)
     count = int(region.max()) + 1
     shows = np.bincount(region[seen], minlength=count)
     covered = np.bincount(region[hidden], minlength=count)
     taken = np.bincount(region[seen & cut], minlength=count)
     whole = (taken > RAISED_SHARE * shows) & (shows >= SEEN_SHARE * (shows + covered))
     return np.asarray(whole[region] & (seen | hidden), dtype=np.bool_)
+
+
+def walked_regions(region: NDArray[np.intp], walked: Mask) -> Mask:
+    """The pixels near the character's way in the closed regions it leads through."""
+    way = np.asarray(
+        cv2.erode(walked.astype(np.uint8), np.ones((2 * WAY_PIXELS + 1,) * 2, dtype=np.uint8)) > 0,
+        dtype=np.bool_,
+    )
+    through = np.bincount(region[way], minlength=int(region.max()) + 1) > WAY_IN_REGION
+    if not through.any():
+        return np.zeros_like(walked)
+    far = cv2.distanceTransform((~way).astype(np.uint8), cv2.DIST_L2, 3)
+    return np.asarray(through[region] & (far < WAY_REACH), dtype=np.bool_)
 
 
 def _cut(colours: Image, raised: Mask, ground: Mask, seen: Mask) -> Mask | None:

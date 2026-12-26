@@ -16,6 +16,8 @@ with its height and where that came from.
   and only when that colour clearly belongs to one side; it never changes a measured cell.
 - Where the character itself walked is ground, whatever the heights and colours say (Issue #178):
   a shallow pit looks like an obstacle until somebody has walked through it.
+- So is what belongs with its way: the closed regions of the picture that the way leads through, up
+  to 120 px beside it (`outline.walked_regions`, Issue #188), once a way is planned.
 - Where something stopped the character is an obstacle, whatever was measured (`stopped`, Issue
   #180), except for the cells it walked over.
 - Every ore the detector finds is an obstacle with its foot (`things`, Issue #184): it is too low
@@ -30,8 +32,10 @@ with its height and where that came from.
 - The grid follows the character and has a fixed size; cells not seen for `KEEP_S` are dropped.
   A measurement that fails is thrown away and the map stays, but the earlier frames are not
   compared with again: stepping into a pit or out of it lowers or lifts the camera, and pictures
-  from before and after then never agree. `MAX_MISSES` failures in a row, a new zone or a frame
-  whose shift is unknown clear everything. `TerrainMapper.cleared` says why.
+  from before and after then never agree. `MAX_MISSES` failures in a row, as on a ramp, clear what
+  was measured, but not where the character walked: the picture's shift still tells its place
+  (Issue #188). A new zone or a frame whose shift is unknown clear everything.
+  `TerrainMapper.cleared` says why.
 
 Coordinates: `WorldPoint` in world pixels, relative to where this mapper started (or was last
 cleared). The mapper keeps its own position, corrected by the ground itself at every measurement;
@@ -55,7 +59,13 @@ from numpy.typing import NDArray
 
 from agl_agent.motion import Shift, WorldPoint
 from agl_agent.terrain.camera import Points, to_client, to_ground
-from agl_agent.terrain.outline import Box, ore_outline, raised_regions
+from agl_agent.terrain.outline import (
+    Box,
+    closed_regions,
+    ore_outline,
+    raised_regions,
+    walked_regions,
+)
 from agl_agent.terrain.relief import (
     FRAME_SIZE,
     GROUND,
@@ -116,8 +126,8 @@ CLEAR_HEIGHT: Final = 0.1
 """Beyond this, up or down, a cell is an obstacle on any weight. On the frame where that error was
 seen (`i172/s29-03`) it made ground look up to 0.08 high; the mountain there began at 0.1."""
 MAX_MISSES: Final = 4
-"""This many measurements in a row that fail mean the position is lost: about a second of walking.
-Stepping into a pit or out of it takes two."""
+"""This many measurements in a row that fail mean the heights no longer fit: about a second of
+walking. Stepping into a pit or out of it takes two."""
 WALKED_PX: Final = 20.0
 """Cells whose middle the character passed within this distance count as walked: a little less than
 half its width, so that a rock it brushed past stays one."""
@@ -183,8 +193,8 @@ class Source(IntEnum):
     THING = 5
     """An ore the detector found, with its foot."""
     OUTLINE = 6
-    """In a closed region of the picture that is raised, or measured as an obstacle but in one that
-    is not."""
+    """In a closed region of the picture that is raised; or ground, in one that is not although it
+    was measured so, or in one that the character walked through."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,7 +277,8 @@ class TerrainMapper:
     def __init__(self) -> None:
         self._zone: str | None = None
         self.cleared: tuple[float, Unusable] | None = None
-        """When, and why, the map was last cleared; None when it never was."""
+        """When, and why, the map or what it had measured was last cleared; None when it never
+        was."""
         self._clear()
 
     def _clear(self) -> None:
@@ -286,7 +297,7 @@ class TerrainMapper:
         self._rims_s = np.full((FINE_SIZE, FINE_SIZE), -math.inf, dtype=np.float64)
         """When the outline of something raised took a fine cell in ..."""
         self._cuts_s = np.full((FINE_SIZE, FINE_SIZE), -math.inf, dtype=np.float64)
-        """... or left out one that was measured as raised."""
+        """... or found that it is ground."""
         self._outlined_at: WorldPoint | None = None
         """Where the outlines were last drawn; None when something was measured since."""
         self._now_s = -math.inf
@@ -298,6 +309,16 @@ class TerrainMapper:
         self._clear()
         self.cleared = (at_s, why)
         return why
+
+    def _lose_heights(self, why: Unusable, at_s: float) -> None:
+        """Forget what was measured and the outlines made from it, but not the character's place,
+        its way, what stopped it and the ores: those rest on the picture's shift, which is known."""
+        self._weight[:] = self._sum[:] = 0.0
+        self._seen_s[:] = self._rims_s[:] = self._cuts_s[:] = -math.inf
+        self._keys.clear()
+        self._misses = 0
+        self._outlined_at = None
+        self.cleared = (at_s, why)
 
     @property
     def character(self) -> WorldPoint:
@@ -357,7 +378,7 @@ class TerrainMapper:
         elif relief.reason not in (Reason.SHORT_WALK, Reason.LONG_WALK):
             self._misses += 1
             if self._misses >= MAX_MISSES:
-                self._lose(relief, at_s)
+                self._lose_heights(relief, at_s)
                 self._start(view, relief.reason, at_s)
                 return relief
             self._keys.clear()
@@ -518,28 +539,38 @@ class TerrainMapper:
 
     def _draw_outlines(self, view: View) -> None:
         cells, sources, _ = self._measured()
-        pixels = cells.ravel()[self._cells_of_pixels()]
+        where = self._cells_of_pixels()
+        pixels = cells.ravel()[where]
+        region = closed_regions(view.colours)
+        walkable = walked_regions(
+            region, np.asarray(sources.ravel()[where] == Source.WALKED, dtype=np.bool_)
+        )
         ores = self._ore_cells()
         rows, columns, shown = self._pixels_of_cells()
         # The ores have outlines of their own; as rocks they would grow into the ground around.
         ore_pixels = ores.ravel()[self._cells_of_pixels(FINE)]
         raised = raised_regions(
             view.colours,
+            region,
             np.asarray((pixels == Ground.OBSTACLE) & ~ore_pixels, dtype=np.bool_),
             np.asarray(pixels == Ground.GROUND, dtype=np.bool_),
             view.terrain,
             np.asarray(NO_HUD & ~view.terrain, dtype=np.bool_),
         )
-        if raised is None:
+        free = shown & walkable[rows, columns]
+        if raised is None:  # too little was measured to say more
+            self._rims_s[free] = -math.inf
+            self._cuts_s[free] = self._now_s
             return
+        raised &= ~walkable
         inside = shown & raised[rows, columns]
         # Behind the character, what was measured before it stood there counts for more.
         outside = shown & view.terrain[rows, columns] & ~raised[rows, columns]
-        self._rims_s[outside] = -math.inf
+        self._rims_s[free | outside] = -math.inf
         self._cuts_s[inside] = -math.inf
         self._rims_s[inside] = self._now_s
         measured = (_finer(cells) == Ground.OBSTACLE) & (_finer(sources) != Source.WALKED)
-        self._cuts_s[outside & measured] = self._now_s
+        self._cuts_s[free | (outside & measured)] = self._now_s
 
     def _add(self, relief: Relief, at_s: float) -> None:
         self._outlined_at = None
