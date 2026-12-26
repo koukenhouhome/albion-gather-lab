@@ -212,8 +212,11 @@ def _straighten(
         options = [i for i in range(at + 1, last + 1) if _can_click(here, chart.centre(*way[i]))]
         if not options:
             break
-        # The furthest one in a straight line, else the nearest: at least a leg along the way.
-        to = next((i for i in reversed(options) if _open(free, unknown, way, at, i)), options[0])
+        # The furthest one in a straight line that is clear of the character itself, where a click
+        # may not walk; else any in a straight line; else the nearest: a leg along the way.
+        straight = [i for i in reversed(options) if _open(free, unknown, way, at, i)]
+        clear = (i for i in straight if not _on_itself(here, chart.centre(*way[i])))
+        to = next(clear, straight[0] if straight else options[0])
         place = chart.centre(*way[to])
         line = _line(way[at], way[to])
         leg = here.distance(place)
@@ -234,16 +237,18 @@ def _open(free: Mask, unknown: Mask, way: list[Cell], start: int, end: int) -> b
 
 
 def _can_click(here: WorldPoint, place: WorldPoint) -> bool:
-    """Whether `place` shows on clickable ground when the character stands `here`: clear of the HUD
-    and of the character with its name plate, where a click does not walk."""
+    """Whether `place` shows on clickable ground when the character stands `here`."""
     if here.distance(place) < MIN_LEG_PX:
         return False
     x, y = to_client(np.array([place.x - here.x, place.y - here.y]))
-    if not (np.isfinite(x) and np.isfinite(y)):
-        return False
+    return bool(np.isfinite(x) and np.isfinite(y)) and clickable(float(x), float(y))
+
+
+def _on_itself(here: WorldPoint, place: WorldPoint) -> bool:
+    """Whether `place` shows on the character or its name plate when it stands `here`."""
+    x, y = to_client(np.array([place.x - here.x, place.y - here.y]))
     x1, y1, x2, y2 = CHARACTER_AREA
-    on_itself = x1 <= x <= x2 and y1 <= y <= y2
-    return clickable(float(x), float(y)) and not on_itself
+    return bool(x1 <= x <= x2 and y1 <= y <= y2)
 
 
 def _line(a: Cell, b: Cell) -> list[Cell]:
