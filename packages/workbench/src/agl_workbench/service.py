@@ -531,6 +531,10 @@ class Workbench:
         standing = TargetStanding.CONFIRMED if known.confirmed else TargetStanding.CANDIDATE
         return TargetVerdict(standing, known.name)
 
+    def newest_frame(self) -> Frame | None:
+        """The newest frame, only to look at: it is not pinned."""
+        return self._eyes.latest()
+
     def map_known(self) -> bool:
         """Whether anybody knows where the player is. Enough for the shadow mode, which presses
         nothing."""
