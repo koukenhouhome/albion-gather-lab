@@ -238,6 +238,11 @@ class GatherParams:
     """The cast bar gone this long without the tracker saying anything (the picture moved and the
     gathered node cannot be told, #106): look for the next node instead of waiting on."""
     gather_timeout_s: float = 120.0
+    occupied_s: float = 2.0
+    """A node is left alone for this long when an animal stood where it was to be clicked (#203).
+    Shorter than `no_nodes_s`, so that waiting for it is not taken for an empty view."""
+    max_occupied: int = 5
+    """After this many such clicks on a node it is given up."""
     max_refused_clicks: int = 3
     """This many clicks in a row refused by the input layer (the game behind, the picture
     changed, ...): hand back instead of trying again for ever."""
@@ -266,12 +271,19 @@ class GatherParams:
             self.gather_timeout_s,
             self.undecided_s,
             self.hidden_s,
+            self.occupied_s,
         )
         if any(value <= 0 for value in positive):
             raise ValueError("times and distances must be positive")
         if self.side_margin < 0:
             raise ValueError("the side margin must not be negative")
-        if self.no_nodes_frames < 1 or self.max_give_ups < 1 or self.max_refused_clicks < 1:
+        counts = (
+            self.no_nodes_frames,
+            self.max_give_ups,
+            self.max_refused_clicks,
+            self.max_occupied,
+        )
+        if any(count < 1 for count in counts):
             raise ValueError("frame and give-up counts must be at least 1")
 
     @property
@@ -288,8 +300,7 @@ class Click:
     reason: str
     expect: str
     ground: bool = True
-    """Whether it is meant for the ground, to walk there: an animal there would be attacked
-    (#201)."""
+    """Whether it is meant for the ground, to walk there, and not for a node."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -449,6 +460,10 @@ class GatherMachine:
         """The last click of a detour was refused: go on with the next try, not from the start."""
         self._place_taken = False
         """Whether that was because something stands there (#201)."""
+        self._occupied: list[WorldPoint] = []
+        """Nodes not clicked because something stood there, once for each time (#203)."""
+        self._occupied_too_often = False
+        """The target node is one of them, `max_occupied` times: give it up at the next step."""
         self._detoured_on_foot = False
         """A detour was clicked on foot since the last gathering: being on a mount now means the
         click hit one."""
@@ -472,14 +487,20 @@ class GatherMachine:
     def blacklist(self) -> Blacklist:
         return self._blacklist
 
-    def click_failed(self, *, taken: bool = False) -> None:
+    def click_failed(self, *, taken: bool = False, node: bool = False) -> None:
         """The last click was refused: look again (`max_refused_clicks` times in a row). A first
         click is forgotten. Once a detour was tried the target stays, with the sides tried: starting
         afresh would try the same side again and again (#171).
 
         `taken`: the input layer works, but something stands there (#201). On the way round a target
-        that does not count towards `max_refused_clicks`: the ways and sides to try are counted."""
+        that does not count towards `max_refused_clicks`: the ways and sides to try are counted.
+
+        `node`: the click was meant for the target node. When something stands there, the node is
+        left alone for a moment and any other one is taken (#203)."""
         target = self._target
+        if taken and node and target is not None and self._leg is not None:
+            self._leave_for_now(target.place, self._leg.clicked_ns)
+            return
         if (
             target is not None
             and (target.detours + target.routes > 0 or target.stepped_off)
@@ -499,6 +520,20 @@ class GatherMachine:
             self._stepped_aside = False
         if self._mode is not Mode.FINISHED:
             self._reset(Mode.SEEK)
+
+    def _leave_for_now(self, place: WorldPoint, now: int) -> None:
+        self._occupied.append(place)
+        elsewhere = self._occupied_elsewhere(place)
+        if len(self._occupied) - len(elsewhere) >= self.params.max_occupied:
+            self._occupied = elsewhere  # counted afresh when its time on the blacklist is over
+            self._occupied_too_often = True
+            return
+        self._blacklist.add(place, now, self.params.occupied_s)
+        self._reset(Mode.SEEK)
+
+    def _occupied_elsewhere(self, place: WorldPoint) -> list[WorldPoint]:
+        radius = self.params.blacklist_radius_px
+        return [other for other in self._occupied if other.distance(place) > radius]
 
     def click_sent(self, at_ns: int | None = None) -> None:
         """The last click went out, at `at_ns` on the monotonic clock. Working out a way takes about
@@ -777,6 +812,14 @@ class GatherMachine:
         assert target is not None
         assert leg is not None
         assert tracker is not None
+        if self._occupied_too_often:
+            return self._give_up(
+                Rule.GATHER_NEVER_STARTED,
+                f"{self.params.max_occupied} times the pointer showed something else than the node "
+                "where it was to be clicked (see the audit log)",
+                sight,
+                now,
+            )
         if self._click_refused:
             self._click_refused = False
             return self._click_again(
@@ -1083,6 +1126,7 @@ class GatherMachine:
     def _start_gathering(self, target: _Target, now: int) -> Step:
         self._mode = Mode.GATHER
         self._detoured_on_foot = False
+        self._occupied = self._occupied_elsewhere(target.place)
         self._gather_ns = now
         self._round_ended_ns = None
         self._bar_gone_ns = None
@@ -1399,6 +1443,7 @@ class GatherMachine:
     def _reset(self, mode: Mode) -> None:
         self._mode = mode
         self._click_refused = False
+        self._occupied_too_often = False
         self._target = None
         self._leg = None
         self._tracker = None

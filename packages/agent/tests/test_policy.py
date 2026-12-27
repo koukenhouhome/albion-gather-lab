@@ -6,6 +6,7 @@ picture shifts (criterion 5). The machine runs on the snapshots' clock, so time 
 test says. The real recordings are in `test_policy_real.py` and `test_watchdog_real.py`.
 """
 
+import itertools
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
@@ -1100,6 +1101,61 @@ def test_a_place_that_is_taken_counts_when_it_is_not_on_the_way_round() -> None:
     for _ in range(3):
         d.machine.click_failed(taken=True)
     note(d.see(), DecisionKind.HAND_BACK, Rule.INPUT_REFUSED)
+
+
+def test_a_node_with_an_animal_at_it_is_left_alone_for_a_moment() -> None:
+    d = Driver()  # as in `recordings/i201/s51-01` at 712.9 s (#203)
+    both = [live(1100, 470), live(700, 300)]
+    assert click(d.see(both)).at == ClientPoint(x=1100, y=470)
+    d.machine.click_failed(taken=True, node=True)
+    assert click(d.see(both)).at == ClientPoint(x=700, y=300)  # the other one meanwhile
+
+    d = Driver()
+    click(d.see(both[:1]))
+    d.machine.click_failed(taken=True, node=True)
+    again = [s for s in d.run(2.5, both[:1]) if isinstance(s.decisions[0], Click)]
+    assert click(again[0]).at == ClientPoint(x=1100, y=470)  # and this one again
+
+
+def test_a_node_an_animal_stays_at_is_given_up_without_ending_the_run() -> None:
+    d = Driver()
+    tries = 0
+    given_up: list[str] = []
+    for _ in range(200):
+        for decision in d.see([live(1100, 470)]).decisions:
+            if isinstance(decision, Click):
+                if decision.ground:
+                    d.machine.click_sent()
+                    continue
+                tries += 1
+                d.machine.click_failed(taken=True, node=True)
+            elif decision.kind is DecisionKind.GIVE_UP:
+                given_up.append(decision.reason)
+            elif decision.kind is DecisionKind.HAND_BACK:
+                assert decision.reason.startswith(Rule.NO_NODES_IN_VIEW)
+    assert tries == d.params.max_occupied
+    (why,) = given_up
+    assert "5 times the pointer showed something else than the node" in why
+    assert d.machine.mode is Mode.FINISHED
+
+
+def test_a_node_given_up_for_an_animal_is_counted_afresh_later() -> None:
+    d = Driver(GatherParams(blacklist_ttl_s=5.0, no_nodes_s=60.0))
+    tries: list[float] = []
+    while len(tries) < 8:
+        for decision in d.see([live(1100, 470)]).decisions:
+            if isinstance(decision, Click):
+                tries.append(d.t)
+                d.machine.click_failed(taken=True, node=True)
+    waits = [round(b - a) for a, b in itertools.pairwise(tries)]
+    assert waits == [2, 2, 2, 2, 5, 2, 2]
+
+
+def test_an_animal_at_a_node_after_a_detour_does_not_count_as_a_refusal() -> None:
+    d = at_the_first_place((ClientPoint(x=960, y=620), ClientPoint(x=1200, y=700)))
+    click(d.see())
+    d.machine.click_failed(taken=True, node=True)
+    assert d.machine.mode is Mode.SEEK
 
 
 def test_only_clicks_on_a_node_are_not_meant_for_the_ground() -> None:
