@@ -138,13 +138,14 @@ def test_the_live_page_shows_the_map_the_agent_uses(
 
     ready.workbench.terrain.ask()
     assert not shown().startswith("agent")
-    ready.workbench.start_agent()  # without the switch the agent has no map
+    monkeypatch.setenv(TERRAIN_VAR, "0")
+    ready.workbench.start_agent()  # switched off, the agent has no map
     clicked(ready)
     assert not shown().startswith("agent")
     ready.workbench.stop_agent(Actor.USER, "test")
 
-    monkeypatch.setenv(TERRAIN_VAR, "1")
-    ready.workbench.start_agent()
+    monkeypatch.delenv(TERRAIN_VAR)
+    ready.workbench.start_agent()  # on by default (Issue #205)
     until(lambda: shown().startswith("agent 正在用的图"), "the agent's map was never shown")
     ready.workbench.stop_agent(Actor.USER, "test")
     until(lambda: not shown().startswith("agent"), "the map outlived the run")

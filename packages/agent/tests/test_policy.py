@@ -37,7 +37,7 @@ from agl_agent.policy import (
     WorldPoint,
     likeness,
 )
-from agl_agent.policy.loop import View
+from agl_agent.policy.loop import TERRAIN_VAR, View
 from agl_agent.policy.machine import RouteQuery
 from agl_agent.state import (
     CHANNELING,
@@ -1574,6 +1574,27 @@ def test_the_loop_takes_input_and_hands_back_when_nothing_is_in_view() -> None:
     assert io.notes[-1][1].startswith(Rule.NO_NODES_IN_VIEW)
     assert agent.machine is not None
     assert agent.machine.mode is Mode.FINISHED
+
+
+@pytest.mark.parametrize(("setting", "used"), [(None, True), ("1", True), ("0", False)])
+def test_the_obstacle_map_is_used_unless_switched_off(
+    monkeypatch: pytest.MonkeyPatch, setting: str | None, used: bool
+) -> None:
+    """On by default since Issue #205; `1` still works for older start commands."""
+    monkeypatch.delenv(TERRAIN_VAR, raising=False)
+    if setting is not None:
+        monkeypatch.setenv(TERRAIN_VAR, setting)
+    io = FakeIO()
+    agent = GatherAgent(FakeNodeDetector(), tick_s=0)
+    seen: set[bool] = set()
+
+    def look_at_the_map(seconds: float) -> None:
+        seen.add(agent.map is not None)
+        FakeIO.wait(io, seconds)
+
+    monkeypatch.setattr(io, "wait", look_at_the_map)
+    agent.run(io)
+    assert seen == {used}
 
 
 def test_the_loop_clicks_what_the_detector_finds_and_retries_a_refused_click() -> None:

@@ -202,7 +202,7 @@ about = "Q 能不能用，有没有东西挡着按键；影子模式和自卫都
 
 [[helpers]]
 name = "障碍图"
-about = "从走动时的画面认出高低不平的地方；实时检测页勾选“显示障碍图”时显示；打开了视差绕行时，agent 卡住后按它找路"
+about = "从走动时的画面认出高低不平的地方；实时检测页勾选“显示障碍图”时显示；agent 卡住后按它找路（启动时可以关掉）"
 
 # --- gathering rules: agl_agent.policy.Rule ------------------------------------------------------
 
@@ -274,7 +274,7 @@ params = ["gather.stuck_s", "gather.reach_px", "gather.reach_grace_s", "gather.d
 [rules.gather.detour_route]
 group = "detour"
 uses = ["A", "B"]
-when = "停着不走，而且启动时打开了视差绕行（实验，默认关）、障碍图找得到路"
+when = "停着不走，而且障碍图找得到路（视差绕行默认打开，启动时可以关掉）"
 does = "先走障碍图的路线，避开别的矿（包括采空的）；中途被挡住就换一条，几次不行再左右绕行；途中的下一处落在角色身上，或者点击被拒绝（多半是有动物在那里走动），就从当前位置重新算一条，绕开被拒绝的地方"
 params = ["gather.stuck_s", "gather.max_routes", "gather.way_reach_px", "gather.way_short", "gather.way_still_s"]
 
