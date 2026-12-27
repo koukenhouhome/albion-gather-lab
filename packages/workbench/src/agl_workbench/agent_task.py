@@ -49,6 +49,7 @@ from agl_agent.terrain import MapKeeper
 from agl_contracts import (
     Action,
     ActionIntent,
+    ClientPoint,
     DecisionKind,
     FightKey,
     FrameRef,
@@ -145,7 +146,7 @@ class RuleAgentTask:
         """The obstacle map the running agent plans on, to show it; None when it uses none."""
         with self._lock:
             agent = self._agent
-        return agent.map if isinstance(agent, GatherAgent) else None
+        return None if agent is None else agent.map
 
     def run(self, port: AgentPort) -> None:
         detector = self._detector()  # seconds for the real model: before the lease is taken
@@ -172,10 +173,12 @@ class RuleAgentTask:
             raise
 
 
-def _clicked(result: ExecutionResult) -> Clicked:
+def _clicked(result: ExecutionResult, under: Under) -> Clicked:
     if result.ok:
         return Clicked.SENT
-    return Clicked.TAKEN if result.reason is Reason.SITUATION_CHANGED else Clicked.REFUSED
+    if result.reason is not Reason.SITUATION_CHANGED:
+        return Clicked.REFUSED
+    return Clicked.ENEMY if under is Under.ENEMY else Clicked.TAKEN
 
 
 class WorkbenchIO(DefenceIO):
@@ -195,6 +198,8 @@ class WorkbenchIO(DefenceIO):
         self._port = port
         self._frames: OrderedDict[int, Frame] = OrderedDict()
         self._last: Look | None = None
+        self._under = Under.UNKNOWN
+        """What the pointer showed at the last look before a click."""
 
     @property
     def clock(self) -> SessionClock:
@@ -248,7 +253,60 @@ class WorkbenchIO(DefenceIO):
             return Clicked.REFUSED
         self._port.wait(POINTER_S)
         at = MouseClick(at=click.at)
-        return _clicked(self._recorded(look, frame, at, click, last_look=self._why_not_there))
+        result = self._recorded(look, frame, at, click, last_look=self._why_not_there)
+        return _clicked(result, self._under)
+
+    def point_at(self, look: Look, at: ClientPoint, reason: str) -> Under:
+        frame = look.frame
+        if frame is None or look.snapshot.frame is None:
+            return Under.UNKNOWN
+        why = Click(at, "point at what moves there", reason, "the pointer shows what it is")
+        if not self._recorded(look, frame, MouseMove(to=at), why).ok:
+            return Under.UNKNOWN
+        self._port.wait(POINTER_S)
+        return what_is_under(self._pointer())
+
+    def attack(
+        self,
+        look: Look,
+        at: ClientPoint,
+        decision: str,
+        reason: str,
+        expect: str,
+        still: Callable[[Look], str | None],
+    ) -> bool:
+        """The same locks as for `press`, and the last look sees the sword under the pointer once
+        more. A creature moves, so the click rests on a picture taken after the pointer got there;
+        the input layer compares it with the newest one as for every click."""
+        if (why := locked()) is not None or not self._self_defence:
+            raise SelfDefenceRefusedError(why or "this run was started without self-defence")
+        self._guard_at_work()
+        self._nothing_stuck()
+        if self.point_at(look, at, reason) is not Under.ENEMY:
+            return False
+        newest = self.look()
+        frame = newest.frame
+        if frame is None or newest.snapshot.frame is None:
+            return False
+
+        def last_look() -> str | None:
+            if (why := self._guard_at_work()) is not None:
+                return why
+            under = what_is_under(self._pointer())
+            if under is not Under.ENEMY:
+                return f"the pointer shows {under.value} there, not an enemy"
+            return still(self.look())
+
+        result = self._recorded(
+            newest,
+            frame,
+            MouseClick(at=at),
+            Click(at, decision, reason, expect),
+            last_look=last_look,
+            max_frame_age_s=KEY_FRAME_AGE_S,
+        )
+        self._nothing_stuck(result if result.steps_done > 0 and not result.ok else None)
+        return result.ok
 
     def _recorded(
         self,
@@ -258,6 +316,7 @@ class WorkbenchIO(DefenceIO):
         why: Click,
         *,
         last_look: Callable[[], str | None] | None = None,
+        max_frame_age_s: float | None = None,
     ) -> ExecutionResult:
         """Record the decision, then act."""
         intent_id = f"agent-{uuid.uuid4().hex[:12]}"
@@ -271,12 +330,14 @@ class WorkbenchIO(DefenceIO):
         )
         if not self._workbench.game_in_front():
             self._port.focus_game()
-        return self._execute(intent_id, frame, action, last_look=last_look)
+        return self._execute(
+            intent_id, frame, action, last_look=last_look, max_frame_age_s=max_frame_age_s
+        )
 
     def _why_not_there(self) -> str | None:
         """Why not to click where the pointer rests; None over ground, and over an ore: the way to
         one may end on it."""
-        under = what_is_under(self._pointer())
+        self._under = under = what_is_under(self._pointer())
         if under in (Under.GROUND, Under.RESOURCE):
             return None
         return f"the pointer shows {under.value} there, not ground or a node"

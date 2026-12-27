@@ -5,12 +5,15 @@ Nothing here can send input: the agent only talks to a fake `DefenceIO`.
 """
 
 import contextlib
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pytest
 
+import agl_agent.policy.defence as defence_module
+from agl_agent.movers import Mover, Movers, Unknown, Why
 from agl_agent.nodes import RawDetection
 from agl_agent.nodes.testing import FakeNodeDetector
 from agl_agent.policy import (
@@ -32,10 +35,13 @@ from agl_agent.policy import (
     WorldPoint,
 )
 from agl_agent.policy.defence import DefenceSight, InterruptedGathering, Press, Turn
+from agl_agent.policy.loop import TERRAIN_VAR
+from agl_agent.policy.pointer import Under
 from agl_agent.state import GAME_TREE, Scene
 from agl_agent.state.chat import ChatLine, chat_line
 from agl_agent.state.combat.testing import Skills, draw_hud
 from agl_contracts import (
+    ClientBox,
     ClientPoint,
     DecisionKind,
     FightKey,
@@ -439,6 +445,13 @@ class FakeWorld:
         self.log: list[str] = []
         self.clicks: list[tuple[ClientPoint, str]] = []
         self.asked: list[str | None] = []
+        self.enemy: ClientPoint | None = None
+        """Where the pointer shows a sword."""
+        self.says_no_players = True
+        self.lets_attack = True
+        self.attacks: list[ClientPoint] = []
+        self.attacked: Callable[[], None] = lambda: None
+        """What the game does after a click on a creature."""
         self.writing: Callable[[], None] = lambda: None
         """What happens while the decision of a key press is written down."""
         self._until = self.now_ns + round(script[0][0] * 1e9)
@@ -479,6 +492,9 @@ class FakeWorld:
 
     def click(self, look: Look, click: Click) -> Clicked:
         self.log.append(click.reason.split(":")[0])
+        if self.under(click.at) is Under.ENEMY:
+            self.log.append("enemy")
+            return Clicked.ENEMY
         self.clicks.append((click.at, click.reason))
         return Clicked.SENT
 
@@ -516,10 +532,40 @@ class FakeWorld:
         return True
 
     def no_players(self) -> bool:
-        return False
+        return self.says_no_players
 
     def fell(self) -> None:
         self.log.append("fell")
+
+    def point_at(self, look: Look, at: ClientPoint, reason: str) -> Under:
+        self.log.append(reason.split(":")[0])
+        return self.under(at)
+
+    def under(self, at: ClientPoint) -> Under:
+        near = self.enemy is not None and math.hypot(at.x - self.enemy.x, at.y - self.enemy.y) < 60
+        return Under.ENEMY if near else Under.GROUND
+
+    def attack(
+        self,
+        look: Look,
+        at: ClientPoint,
+        decision: str,
+        reason: str,
+        expect: str,
+        still: Callable[[Look], str | None],
+    ) -> bool:
+        if not self.lets_attack or self.under(at) is not Under.ENEMY:
+            self.log.append("attack refused")
+            return False
+        assert still(self.look()) is None
+        self.log.append(f"attack {reason.split(':')[0]}")
+        self.attacks.append(at)
+        self.attacked()
+        return True
+
+    def restart(self) -> None:
+        """The first entry of a new script begins now."""
+        self._until = self.now_ns + round(self.script[0][0] * 1e9)
 
     def wait(self, seconds: float) -> None:
         self.now_ns += round(max(seconds, 0.02) * 1e9)
@@ -530,8 +576,12 @@ class FakeWorld:
             self._until = self.now_ns + round(self.script[0][0] * 1e9)
 
 
+MOA = ClientPoint(x=1160, y=600)
+"""Where a creature stands, 164 px from the node `NEAR`."""
 NEAR = RawDetection(class_id=0, confidence=0.9, x1=1037, y1=443, x2=1083, y2=497)
 """A live node 100 px from the character, at client (1060, 470)."""
+FAR = RawDetection(class_id=0, confidence=0.9, x1=677, y1=673, x2=723, y2=727)
+"""Another live node, at client (700, 700), further from the character than `NEAR`."""
 OTHER = RawDetection(class_id=0, confidence=0.9, x1=957, y1=503, x2=1003, y2=557)
 """A nearer one that shows up during the fight, at client (980, 530)."""
 
@@ -946,3 +996,232 @@ def test_the_agent_asks_again_before_the_key_and_notes_its_own_click() -> None:
     assert "no fight" in (world.asked[0] or "")
     assert not any(entry.startswith("press") for entry in world.log)
     assert "own click within 2 s before: " in begun[0]
+
+
+# --- striking first (#214) ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({}, None),
+        ({"hp": 1615}, None),  # 70.0%
+        ({"hp": 1614}, "below 70%"),
+        ({"hp": None}, "cannot be read"),
+        ({"map_allowed": False}, "not authorised"),
+        ({"no_players": False}, "no player"),
+        ({"target": (480, 480)}, "a target"),
+        ({"glow": True}, "a target or a fight"),
+        ({"hud": False}, "cannot be read"),
+        ({"busy": "the character is mounted"}, "mounted"),
+        ({"chat": ChatLine.UNKNOWN}, "chat"),
+        ({"known": False}, "unknown"),
+        ({"down": True}, "on the ground"),
+    ],
+)
+def test_when_an_attack_may_be_begun(
+    game: Game, change: dict[str, object], said: str | None
+) -> None:
+    game.no_players = True
+    for name, value in change.items():
+        setattr(game, name, value)
+    why = game.defence.may_start(game.sight())
+    assert why is None if said is None else said in (why or "")
+
+
+def strike_first(game: Game) -> None:
+    game.no_players = True
+    game.look()
+    assert game.defence.may_start(game.sight()) is None
+    game.defence.attack_begun(game.sight(), WorldPoint(200, 100), NODE)
+
+
+def test_a_click_on_a_creature_needs_no_key(game: Game) -> None:
+    strike_first(game)
+    game.target = (480, 480)
+    assert game.watch(4.0).holds  # it walks up; longer than a mere target frame may stay
+    game.attacked()
+    game.watch(3.0)
+    assert game.pressed == []
+    assert "the agent struck first" in next(n.reason for n in game.notes)
+    game.target = (343, 343)  # another one joins in: that one was not clicked
+    game.look()
+    assert len(game.pressed) == 1
+
+
+def test_a_click_that_does_nothing_is_followed_by_a_key(game: Game) -> None:
+    strike_first(game)
+    game.attacked()
+    game.watch(4.2)
+    assert len(game.pressed) == 1
+
+
+def test_an_attack_that_does_not_begin_leaves_the_place_alone(game: Game) -> None:
+    strike_first(game)
+    assert game.watch(7.8).holds
+    assert not game.watch(2.0).finish
+    assert game.rules[-2:] == [DefenceRule.ATTACK_NOT_BEGUN, DefenceRule.RESUME_GATHERING]
+    assert game.defence.unfinished == NODE
+    now = round(game.now * 1e9)
+    assert game.defence.is_left_alone(WorldPoint(220, 100), now)
+    assert not game.defence.is_left_alone(WorldPoint(500, 100), now)
+    assert not game.defence.is_left_alone(WorldPoint(220, 100), now + 121 * 10**9)
+    game.attacked()  # by somebody else, later: the old click is no attack on that one
+    game.look()
+    assert len(game.pressed) == 1
+
+
+def test_no_attack_is_begun_near_a_fall_for_the_rest_of_the_run(game: Game) -> None:
+    fall(game)
+    now = round(game.now * 1e9)
+    assert game.defence.is_left_alone(WorldPoint(500, 0), now + 10**13)
+    assert not game.defence.is_left_alone(WorldPoint(700, 0), now)
+
+
+def quiet_picture() -> Pixels:
+    return textured(draw_hud(skills=Skills.READY))
+
+
+def fight_and_win(world: FakeWorld) -> Callable[[], None]:
+    """What the game shows after the click: the fight, then nobody."""
+
+    def begin() -> None:
+        world.enemy = None
+        hurt = textured(draw_hud(glow=True, target_hp="95/171", skills=Skills.READY))
+        world.script[:] = [(2.0, hurt), (6.0, quiet_picture())]
+        world.restart()
+
+    return begin
+
+
+def test_what_stands_where_to_click_is_attacked_and_the_node_comes_next() -> None:
+    world = FakeWorld((3.0, quiet_picture()))
+    world.enemy = ClientPoint(x=1060, y=470)  # right on the node
+    world.attacked = fight_and_win(world)
+    with pytest.raises(Stopped):
+        DefendingAgent(
+            FakeNodeDetector(detections=[NEAR]), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0
+        ).run(world)
+    assert world.attacks == [ClientPoint(x=1060, y=470)]
+    assert f"attack {DefenceRule.STRIKE_IN_THE_WAY}" in world.log
+    assert not any(entry.startswith("press") for entry in world.log)
+    after = world.log[world.log.index(DefenceRule.RESUME_GATHERING) :]
+    assert DefenceRule.CLICK_UNFINISHED_NODE in after
+
+
+@pytest.mark.parametrize("why", ["players", "refused"])
+def test_what_stands_in_the_way_is_gone_round_when_it_may_not_be_attacked(why: str) -> None:
+    world = FakeWorld((3.0, quiet_picture()))
+    world.enemy = ClientPoint(x=1060, y=470)
+    world.says_no_players = why != "players"
+    world.lets_attack = why != "refused"
+    with pytest.raises(Stopped):
+        DefendingAgent(
+            FakeNodeDetector(detections=[NEAR, FAR]),
+            chat=lambda _: ChatLine.CLOSED,
+            perf_ns=lambda: 0,
+        ).run(world)
+    assert world.attacks == []
+    assert world.clicks[0][0] == ClientPoint(x=700, y=700)  # the other node
+
+
+class Moving:
+    """In place of `MoverWatch`: something moves at `MOA`, whatever the picture shows."""
+
+    def see(self, _pixels: Pixels, _shift: Shift | None, at_s: float) -> Movers:
+        box = ClientBox(x1=MOA.x - 40, y1=MOA.y - 60, x2=MOA.x + 40, y2=MOA.y + 60)
+        return Movers((Mover(box, 0.9, 0.0),), at_s)
+
+
+def node_later(world: FakeWorld) -> FakeNodeDetector:
+    """`NEAR` shows up after a second: the first looks do not know the health yet."""
+    detector, wait, start = FakeNodeDetector(), world.wait, world.now_ns
+
+    def waited(seconds: float) -> None:
+        wait(seconds)
+        if world.now_ns - start > 10**9:
+            detector.detections = [NEAR]
+
+    world.wait = waited
+    return detector
+
+
+@pytest.mark.parametrize("sword", [True, False])
+def test_what_moves_beside_the_node_is_pointed_at_and_attacked_only_if_it_can_be(
+    monkeypatch: pytest.MonkeyPatch, sword: bool
+) -> None:
+    monkeypatch.setattr(defence_module, "MoverWatch", Moving)
+    world = FakeWorld((3.0, quiet_picture()))
+    world.enemy = MOA if sword else None
+    world.attacked = fight_and_win(world)
+    with pytest.raises(Stopped):
+        DefendingAgent(node_later(world), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0).run(
+            world
+        )
+    log = world.log[world.log.index(DefenceRule.LOOK_NEAR_NODE) :]
+    assert Rule.CLICK_NEAREST_NODE not in world.log[: -len(log)]
+    if sword:
+        assert log[1] == f"attack {DefenceRule.STRIKE_NEAR_NODE}"
+        assert world.attacks == [MOA]
+    else:  # a player, a horse: gather, and do not point at it again and again
+        assert world.attacks == []
+        assert world.log.count(DefenceRule.LOOK_NEAR_NODE) == 1
+        assert log[1] == Rule.CLICK_NEAREST_NODE
+
+
+def test_attacks_that_are_refused_do_not_keep_it_from_gathering(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(defence_module, "MoverWatch", Moving)
+    world = FakeWorld((6.0, quiet_picture()))
+    world.enemy, world.lets_attack = MOA, False
+    with pytest.raises(Stopped):
+        DefendingAgent(node_later(world), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0).run(
+            world
+        )
+    assert world.log.count("attack refused") == 3
+    assert Rule.CLICK_NEAREST_NODE in world.log
+
+
+def test_with_self_defence_the_obstacle_map_is_used_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(TERRAIN_VAR, raising=False)
+    world = FakeWorld((1.0, quiet_picture()))
+    agent = DefendingAgent(FakeNodeDetector(), perf_ns=lambda: 0)
+    seen: set[bool] = set()
+    wait = world.wait
+
+    def look_at_the_map(seconds: float) -> None:
+        seen.add(agent.map is not None)
+        wait(seconds)
+
+    monkeypatch.setattr(world, "wait", look_at_the_map)
+    with pytest.raises(Stopped):
+        agent.run(world)
+    assert seen == {True}
+    assert agent.map is None
+
+
+def test_after_a_walk_it_looks_what_moves_before_it_clicks_a_node(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class NotYet:
+        def see(self, _pixels: Pixels, _shift: Shift | None, _at_s: float) -> Unknown:
+            return Unknown(Why.WALKING)
+
+    monkeypatch.setattr(defence_module, "MoverWatch", NotYet)
+    clicked: dict[bool, float] = {}
+    for allowed in (True, False):
+        world = FakeWorld((6.0, quiet_picture()))
+        world.says_no_players = allowed
+        start, before = world.now_ns, world.click
+
+        def note(look: Look, click: Click, allowed: bool = allowed) -> Clicked:
+            clicked.setdefault(allowed, (world.now_ns - start) / 1e9)  # noqa: B023
+            return before(look, click)  # noqa: B023
+
+        world.click = note
+        with pytest.raises(Stopped):
+            DefendingAgent(
+                node_later(world), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0
+            ).run(world)
+    assert clicked[True] - clicked[False] == pytest.approx(1.5, abs=0.3)  # not for ever

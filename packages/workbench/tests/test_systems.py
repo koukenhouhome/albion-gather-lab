@@ -342,7 +342,7 @@ def test_the_fight_rules_are_marked_as_shadow_mode(rig: WorkbenchRig, client: Te
     limits = {limit.key: limit for limit in view(rig).limits}
     assert limits["self_defence"].now.text == "关闭，影子模式"
     assert "锁着，要求打开也会被拒绝" in limits["self_defence"].now.detail
-    assert "采矿途中自卫：14 条，锁着，现在打不开" in html
+    assert "采矿途中自卫：18 条，锁着，现在打不开" in html
     assert limits["fight_guard"].now.text == "用不到"
     assert [s.value for s in limits["fight_guard"].settings] == [
         "125 秒",
