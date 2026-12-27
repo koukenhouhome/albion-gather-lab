@@ -117,7 +117,10 @@ def clicked(rig: WorkbenchRig) -> None:
 def start_slow(rig: WorkbenchRig) -> None:
     """Start the agent with a long tick: after its click it waits, so only the guard or the user
     can end it, not its own rules."""
-    rig.workbench.agent.start(RuleAgentTask(rig.workbench, lambda: rig.detector, tick_s=WAIT_S))
+    task = RuleAgentTask(
+        rig.workbench, lambda: rig.detector, tick_s=WAIT_S, pointer=lambda: rig.pointer
+    )
+    rig.workbench.agent.start(task)
     clicked(rig)
 
 
