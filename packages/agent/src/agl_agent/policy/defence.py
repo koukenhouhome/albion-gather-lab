@@ -171,8 +171,8 @@ class DefenceParams:
     near_confidence: float = 0.3
     """Low, because a wrong guess costs one move of the mouse: the pointer decides."""
     watch_s: float = 1.5
-    """How long to stand before a node is clicked when it is not known yet what moves: it takes
-    three frames after a walk."""
+    """How long to stand before a node is clicked when it is not known yet what moves, which takes
+    three frames after a walk, or how healthy the player is, which takes two."""
     tries: int = 3
     """Attacks refused in a row, e.g. because the creature walked on, before gathering goes on."""
     leave_s: float = 120.0
@@ -343,7 +343,26 @@ class Defence:
 
     def may_start(self, sight: DefenceSight) -> str | None:
         """Why no attack may be begun on `sight`, or None."""
-        reading, hp = sight.reading, sight.reading.hp
+        why = self._forbids_start(sight)
+        if why is not None:
+            return why
+        hp = sight.reading.hp
+        if hp is None or hp.current is None or not hp.maximum:
+            return "own health cannot be read"
+        if hp.current / hp.maximum < self.params.start_health:
+            return f"own health {hp.current}/{hp.maximum} is below {self.params.start_health:.0%}"
+        return None
+
+    def lacks_health(self, sight: DefenceSight) -> bool:
+        """Only the player's health is missing to say whether an attack may be begun. It takes two
+        looks that agree, so the first looks of a run never have it."""
+        hp = sight.reading.hp
+        unread = hp is None or hp.current is None or not hp.maximum
+        return unread and self._forbids_start(sight) is None
+
+    def _forbids_start(self, sight: DefenceSight) -> str | None:
+        """What forbids an attack whatever the player's health is."""
+        reading = sight.reading
         if self._mode is not DefenceMode.GATHER:
             return f"not gathering ({self._mode})"
         if self.fights >= self.params.max_fights:
@@ -354,10 +373,6 @@ class Defence:
             return "the user has not said that no player can be attacked on this map"
         if reading.situation is not Situation.NO_TARGET or reading.target is not None:
             return "a target or a fight already, or the bars cannot be read"
-        if hp is None or hp.current is None or not hp.maximum:
-            return "own health cannot be read"
-        if hp.current / hp.maximum < self.params.start_health:
-            return f"own health {hp.current}/{hp.maximum} is below {self.params.start_health:.0%}"
         return self._what_blocks(sight)
 
     def is_left_alone(self, place: WorldPoint, now: int) -> bool:
@@ -904,7 +919,8 @@ class DefendingAgent:
         self._tries = 0
         """Attacks beside a node refused in a row."""
         self._watch_ns: int | None = None
-        """Since when a node waits to be clicked because it is not known what moves."""
+        """Since when a node waits to be clicked because it is not known what moves, or the
+        player's health."""
         self._hud, self._bar = CombatWatcher("agent"), SkillBar()
         self._read: tuple[FrameRef, HudReading, SkillBarLook] | None = None
         """What the last frame showed: they take each frame once, and the look before a key may be
@@ -1026,13 +1042,14 @@ class DefendingAgent:
         if machine.mode is not Mode.SEEK or OPERABLE not in sight.snapshot.states:
             self._tries, self._watch_ns = 0, None
             return False
-        if nodes is None or self.defence.may_start(sight):
+        unread = self.defence.lacks_health(sight)
+        if nodes is None or (not unread and self.defence.may_start(sight) is not None):
             return False
         now = sight.reading.ts.monotonic_ns
         wanted = machine.clickable_nodes(nodes, now)
         if not wanted:
             return False
-        if not isinstance(moving, Movers):
+        if unread or not isinstance(moving, Movers):
             self._watch_ns = now if self._watch_ns is None else self._watch_ns
             return now - self._watch_ns < params.watch_s * 1e9
         self._watch_ns = None

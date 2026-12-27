@@ -8,6 +8,7 @@ import contextlib
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -1225,6 +1226,73 @@ def test_after_a_walk_it_looks_what_moves_before_it_clicks_a_node(
                 node_later(world), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0
             ).run(world)
     assert clicked[True] - clicked[False] == pytest.approx(1.5, abs=0.3)  # not for ever
+
+
+def test_the_first_looks_of_a_run_wait_for_the_health(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The node is there from the start, and the health is read from the second look on. In the game
+    (2026-12-28) the first node was clicked at once with a moa beside it."""
+    monkeypatch.setattr(defence_module, "MoverWatch", Moving)
+    world = FakeWorld((3.0, quiet_picture()))
+    world.enemy = MOA
+    world.attacked = fight_and_win(world)
+    with pytest.raises(Stopped):
+        DefendingAgent(
+            FakeNodeDetector(detections=[NEAR]), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0
+        ).run(world)
+    assert world.attacks == [MOA]
+    attack = world.log.index(f"attack {DefenceRule.STRIKE_NEAR_NODE}")
+    assert Rule.CLICK_NEAREST_NODE not in world.log[:attack]
+
+
+@pytest.mark.parametrize(("allowed", "seconds"), [(True, 1.5), (False, 0.0)])
+def test_health_that_is_never_read_holds_a_node_up_only_for_a_moment(
+    monkeypatch: pytest.MonkeyPatch, allowed: bool, seconds: float
+) -> None:
+    """And not at all where no attack may be begun anyway."""
+    monkeypatch.setattr(defence_module, "MoverWatch", Moving)
+    see = DefendingAgent._see  # pyright: ignore[reportPrivateUsage]
+
+    def without_health(*args: Any) -> DefenceSight:
+        sight = see(*args)
+        return replace(sight, reading=sight.reading.model_copy(update={"hp": gauge(None, 2307)}))
+
+    monkeypatch.setattr(DefendingAgent, "_see", without_health)
+    world = FakeWorld((6.0, quiet_picture()))
+    world.says_no_players = allowed
+    start, before, clicked = world.now_ns, world.click, list[float]()
+
+    def note(look: Look, click: Click) -> Clicked:
+        clicked.append((world.now_ns - start) / 1e9)
+        return before(look, click)
+
+    world.click = note
+    with pytest.raises(Stopped):
+        DefendingAgent(
+            FakeNodeDetector(detections=[NEAR]), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0
+        ).run(world)
+    assert clicked[0] == pytest.approx(seconds, abs=0.3)
+    assert world.attacks == []
+
+
+@pytest.mark.parametrize(
+    ("change", "lacks"),
+    [
+        ({"hp": None}, True),
+        ({}, False),
+        ({"hp": 500}, False),
+        ({"hp": None, "no_players": False}, False),
+        ({"hp": None, "map_allowed": False}, False),
+        ({"hp": None, "busy": "the character is mounted"}, False),
+        ({"hp": None, "glow": True}, False),
+    ],
+)
+def test_when_only_the_health_is_missing(
+    game: Game, change: dict[str, object], lacks: bool
+) -> None:
+    game.no_players = True
+    for name, value in change.items():
+        setattr(game, name, value)
+    assert game.defence.lacks_health(game.sight()) is lacks
 
 
 def test_a_repeated_frame_after_an_attack_clicks_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
