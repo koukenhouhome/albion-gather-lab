@@ -6,6 +6,7 @@ picture shifts (criterion 5). The machine runs on the snapshots' clock, so time 
 test says. The real recordings are in `test_policy_real.py` and `test_watchdog_real.py`.
 """
 
+import itertools
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
@@ -1119,6 +1120,7 @@ def test_a_node_with_an_animal_at_it_is_left_alone_for_a_moment() -> None:
 def test_a_node_an_animal_stays_at_is_given_up_without_ending_the_run() -> None:
     d = Driver()
     tries = 0
+    given_up: list[str] = []
     for _ in range(200):
         for decision in d.see([live(1100, 470)]).decisions:
             if isinstance(decision, Click):
@@ -1127,10 +1129,26 @@ def test_a_node_an_animal_stays_at_is_given_up_without_ending_the_run() -> None:
                     continue
                 tries += 1
                 d.machine.click_failed(taken=True, node=True)
+            elif decision.kind is DecisionKind.GIVE_UP:
+                given_up.append(decision.reason)
             elif decision.kind is DecisionKind.HAND_BACK:
                 assert decision.reason.startswith(Rule.NO_NODES_IN_VIEW)
     assert tries == d.params.max_occupied
+    (why,) = given_up
+    assert "5 times the pointer showed something else than the node" in why
     assert d.machine.mode is Mode.FINISHED
+
+
+def test_a_node_given_up_for_an_animal_is_counted_afresh_later() -> None:
+    d = Driver(GatherParams(blacklist_ttl_s=5.0, no_nodes_s=60.0))
+    tries: list[float] = []
+    while len(tries) < 8:
+        for decision in d.see([live(1100, 470)]).decisions:
+            if isinstance(decision, Click):
+                tries.append(d.t)
+                d.machine.click_failed(taken=True, node=True)
+    waits = [round(b - a) for a, b in itertools.pairwise(tries)]
+    assert waits == [2, 2, 2, 2, 5, 2, 2]
 
 
 def test_an_animal_at_a_node_after_a_detour_does_not_count_as_a_refusal() -> None:

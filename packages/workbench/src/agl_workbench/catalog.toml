@@ -297,7 +297,7 @@ group = "detour"
 uses = ["A", "B"]
 when = "要点地面走过去（绕行、挪一步、走近）之前"
 does = "先把鼠标移过去看指针：箭头是地面，镐是矿或尸体，可以点；剑是能攻击的目标，或者认不出，就不点，绕行时重新算路线避开那里"
-params = ["gather.max_routes", "gather.max_refused_clicks"]
+params = ["gather.max_routes", "gather.max_refused_clicks", "gather.occupied_s"]
 
 [rules.gather.click_beside_way]
 group = "detour"
@@ -336,9 +336,9 @@ params = ["gather.blacklist_ttl_s", "gather.blacklist_radius_px"]
 [rules.gather.gather_never_started]
 group = "give_up"
 uses = ["A"]
-when = "点击后过了很久还没有开始采集"
+when = "点击后过了很久还没有开始采集，或者要点这个矿时指针一直显示别的东西"
 does = "放弃这个矿"
-params = ["node_done.start_timeout_s", "gather.blacklist_ttl_s"]
+params = ["node_done.start_timeout_s", "gather.max_occupied", "gather.blacklist_ttl_s"]
 
 [rules.gather.target_off_screen]
 group = "give_up"
@@ -708,6 +708,8 @@ round_grace_s = ["一轮结束后，先等游戏自己接着采", "秒"]
 undecided_s = ["读条消失后还判不出采没采完，最多等", "秒"]
 gather_timeout_s = ["一个矿最长", "秒"]
 max_refused_clicks = ["连续被拒绝", "次"]
+occupied_s = ["矿被占时放", "秒"]
+max_occupied = ["同一个矿被占", "次"]
 
 [params.node_done]
 player = ["角色在画面上的位置（客户区像素）", ""]

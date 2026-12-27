@@ -242,7 +242,7 @@ class GatherParams:
     """A node is left alone for this long when an animal stood where it was to be clicked (#203).
     Shorter than `no_nodes_s`, so that waiting for it is not taken for an empty view."""
     max_occupied: int = 5
-    """After this many such clicks on a node it is left alone for `blacklist_ttl_s`."""
+    """After this many such clicks on a node it is given up."""
     max_refused_clicks: int = 3
     """This many clicks in a row refused by the input layer (the game behind, the picture
     changed, ...): hand back instead of trying again for ever."""
@@ -462,6 +462,8 @@ class GatherMachine:
         """Whether that was because something stands there (#201)."""
         self._occupied: list[WorldPoint] = []
         """Nodes not clicked because something stood there, once for each time (#203)."""
+        self._occupied_too_often = False
+        """The target node is one of them, `max_occupied` times: give it up at the next step."""
         self._detoured_on_foot = False
         """A detour was clicked on foot since the last gathering: being on a mount now means the
         click hit one."""
@@ -521,9 +523,12 @@ class GatherMachine:
 
     def _leave_for_now(self, place: WorldPoint, now: int) -> None:
         self._occupied.append(place)
-        times = len(self._occupied) - len(self._occupied_elsewhere(place))
-        too_often = times >= self.params.max_occupied
-        self._blacklist.add(place, now, None if too_often else self.params.occupied_s)
+        elsewhere = self._occupied_elsewhere(place)
+        if len(self._occupied) - len(elsewhere) >= self.params.max_occupied:
+            self._occupied = elsewhere  # counted afresh when its time on the blacklist is over
+            self._occupied_too_often = True
+            return
+        self._blacklist.add(place, now, self.params.occupied_s)
         self._reset(Mode.SEEK)
 
     def _occupied_elsewhere(self, place: WorldPoint) -> list[WorldPoint]:
@@ -807,6 +812,14 @@ class GatherMachine:
         assert target is not None
         assert leg is not None
         assert tracker is not None
+        if self._occupied_too_often:
+            return self._give_up(
+                Rule.GATHER_NEVER_STARTED,
+                f"{self.params.max_occupied} times the pointer showed something else than the node "
+                "where it was to be clicked (see the audit log)",
+                sight,
+                now,
+            )
         if self._click_refused:
             self._click_refused = False
             return self._click_again(
@@ -1430,6 +1443,7 @@ class GatherMachine:
     def _reset(self, mode: Mode) -> None:
         self._mode = mode
         self._click_refused = False
+        self._occupied_too_often = False
         self._target = None
         self._leg = None
         self._tracker = None
