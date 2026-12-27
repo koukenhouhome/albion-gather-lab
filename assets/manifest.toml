@@ -279,13 +279,25 @@ file_list = "assets/datasets/combat_holdout_v1.files.tsv"
 [[assets]]
 id = "movers_holdout_v1"
 kind = "dataset"
-description = "40 clips from 10 recordings where the character stands, 36 of them scored (20 by day, 16 at night), 71 boxes of creatures, mounts and critters; never used to tune the mover detector (#208)."
-purpose = "holdout_test"
+description = "40 clips from 10 recordings where the character stands, 36 of them scored (20 by day, 16 at night), 71 boxes of creatures, mounts and critters; used once as a test set, for tuning since then (#208)."
+purpose = "training"
 path = "datasets/movers_holdout_v1"
 files = 434
 size = 1217284645
 sha256 = "8d0866e2f079cb8877f3e84f65a0440c0626cd5a4068ce1891d2576d32e3bfa4"
 file_list = "assets/datasets/movers_holdout_v1.files.tsv"
+
+# Issue #208: the second test set, picked and labelled like the first, committed before its one evaluation.
+[[assets]]
+id = "movers_holdout_v2"
+kind = "dataset"
+description = "30 clips from 6 recordings where the character stands (22 by day, 8 at night), 69 boxes of creatures, critters and unsure things; never used to tune the mover detector (#208)."
+purpose = "holdout_test"
+path = "datasets/movers_holdout_v2"
+files = 362
+size = 1020141340
+sha256 = "50f86e74f4aa14f2690309c1f0659a1a8fd1c1e681926339d274c3ad2d3ce4de"
+file_list = "assets/datasets/movers_holdout_v2.files.tsv"
 
 # Issue #136 (ADR 0015): the official ONNX export of PaddleOCR's text line recogniser, Apache-2.0,
 # from https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx at revision
