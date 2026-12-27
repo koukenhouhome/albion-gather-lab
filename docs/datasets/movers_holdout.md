@@ -1,6 +1,6 @@
 # 数据卡：movers_holdout（会动的东西，独立测试集）
 
-- 清单编号：`movers_holdout_v1`（`assets/manifest.toml`，`purpose = "holdout_test"`），目录 `$AGL_DATA_ROOT/datasets/movers_holdout_v1/`。
+- 清单编号：`movers_holdout_v1`（`assets/manifest.toml`），目录 `$AGL_DATA_ROOT/datasets/movers_holdout_v1/`。
 - **v1 现在只是调参用的数据**：2026-12-27 评测过一次（56 只动物找到 29 只，误报 14 个），之后按它的结果调了参数。独立测试改用下面的 v2。
 - 用途：检验 `agl_agent.movers`（#208，找出会动的东西）。选取和标注时都没有用来调过它。
 - 标注和计分规则在第一次评测之前提交（2026-12-27）。

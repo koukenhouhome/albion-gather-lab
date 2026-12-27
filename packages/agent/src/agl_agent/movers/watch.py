@@ -43,6 +43,9 @@ KEEP_S: Final = 2.0
 """A thing is remembered for this long after it last moved."""
 SAME_PX: Final = 60
 """A change this close to a remembered box is the same thing."""
+FEW_LOOKS: Final = 4
+"""With fewer looks than this since the character stopped, the confidence counts as if there were
+this many: one flash on the first look is not certain."""
 NOW_S: Final = 0.5
 """Parts that moved within this time of the last one are put together wherever they are."""
 STAYED: Final = 0.5
@@ -83,6 +86,8 @@ class Movers:
 
     found: tuple[Mover, ...]
     """The most certain first."""
+    at_s: float
+    """When the frame that this describes was taken, as given to `see`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,13 +115,14 @@ class MoverWatch:
         height, width = pixels.shape[:2]
         if (width, height) != FRAME_SIZE:
             return self._lose(Why.WRONG_SIZE)
+        lost: Unknown | None = None
         if self._views and at_s - self._views[-1][0] > MAX_GAP_S:
-            self._lose(Why.GAP)
+            lost = self._lose(Why.GAP)
         elif self._views and (shift is None or shift.length > STILL_PX):
-            self._lose(Why.WALKING)
-            self._views.append((at_s, _shrunk(pixels)))
-            return Unknown(Why.WALKING)
+            lost = self._lose(Why.WALKING)
         self._views.append((at_s, _shrunk(pixels)))
+        if lost is not None:
+            return lost
         if len(self._views) < 3:
             return Unknown(Why.FIRST_FRAMES)
         middle_s = self._views[1][0]
@@ -124,7 +130,7 @@ class MoverWatch:
         while self._looks[0] < middle_s - KEEP_S:
             self._looks.popleft()
         self._follow(self._changed(pixels), middle_s)
-        return Movers(self._movers(middle_s))
+        return Movers(self._movers(middle_s), middle_s)
 
     def _lose(self, why: Why) -> Unknown:
         self._views.clear()
@@ -170,7 +176,7 @@ class MoverWatch:
         movers = [
             Mover(
                 _whole(track),
-                len({s for s, _ in track.boxes}) / len(self._looks),
+                len({s for s, _ in track.boxes}) / max(len(self._looks), FEW_LOOKS),
                 at_s - track.boxes[-1][0],
             )
             for track in self._tracks

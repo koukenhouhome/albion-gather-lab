@@ -68,21 +68,33 @@ def test_the_box_does_not_grow_with_the_way_it_walks() -> None:
     assert mover.box.x2 - mover.box.x1 < 300  # it has walked 660
 
 
+def test_the_answer_says_which_frame_it_describes() -> None:
+    answer = _show(MoverWatch(), _walk(8))
+    assert isinstance(answer, Movers)
+    assert answer.at_s == 6 * TICK_S
+
+
+def test_one_flash_on_the_first_look_is_not_certain() -> None:
+    flash = _frame((400, 300, 460, 400))
+    (mover,) = _found(_show(MoverWatch(), [GROUND, flash, GROUND]))
+    assert mover.confidence == 0.25
+
+
 def test_nothing_moves_is_an_empty_answer() -> None:
-    assert _show(MoverWatch(), [GROUND] * 4) == Movers(())
+    assert _found(_show(MoverWatch(), [GROUND] * 4)) == ()
 
 
 def test_a_thing_that_only_appears_is_not_a_mover() -> None:
     """It differs from the frame before, not from the one after."""
     still = _frame((400, 300, 460, 400))
-    assert _show(MoverWatch(), [GROUND, GROUND, still, still, still]) == Movers(())
+    assert _found(_show(MoverWatch(), [GROUND, GROUND, still, still, still])) == ()
 
 
 def test_the_first_two_frames_say_nothing() -> None:
     watch = MoverWatch()
     assert watch.see(GROUND, None, 0.0) == Unknown(Why.FIRST_FRAMES)
     assert watch.see(GROUND, STANDS, 0.25) == Unknown(Why.FIRST_FRAMES)
-    assert watch.see(GROUND, STANDS, 0.5) == Movers(())
+    assert _found(watch.see(GROUND, STANDS, 0.5)) == ()
 
 
 @pytest.mark.parametrize("shift", [Shift(5.0, 0.0), None])
@@ -91,13 +103,14 @@ def test_walking_is_unknown_and_forgets_what_moved(shift: Shift | None) -> None:
     assert _found(_show(watch, _walk(6)))
     assert watch.see(GROUND, shift, 1.5) == Unknown(Why.WALKING)
     assert watch.see(GROUND, STANDS, 1.75) == Unknown(Why.FIRST_FRAMES)
-    assert watch.see(GROUND, STANDS, 2.0) == Movers(())
+    assert _found(watch.see(GROUND, STANDS, 2.0)) == ()
 
 
 def test_frames_too_far_apart_are_not_compared() -> None:
     watch = MoverWatch()
     assert _found(_show(watch, _walk(6)))
-    assert watch.see(GROUND, STANDS, 5.0) == Unknown(Why.FIRST_FRAMES)
+    assert watch.see(GROUND, STANDS, 5.0) == Unknown(Why.GAP)
+    assert watch.see(GROUND, STANDS, 5.25) == Unknown(Why.FIRST_FRAMES)
 
 
 def test_another_size_is_unknown() -> None:
@@ -111,7 +124,7 @@ def test_the_screens_own_parts_and_the_yield_text_are_not_movers() -> None:
     text = (x1 + 20, y1 + 40, x1 + 80, y1 + 70)
     for box in (minimap, text):
         frames = [_frame(box) if i % 2 else GROUND for i in range(8)]
-        assert _show(MoverWatch(), frames) == Movers(()), box
+        assert _found(_show(MoverWatch(), frames)) == (), box
 
 
 def test_two_things_are_told_apart_and_the_busier_one_comes_first() -> None:
@@ -135,7 +148,7 @@ def test_what_stops_is_kept_for_a_while_then_forgotten() -> None:
     (mover,) = _found(_show(watch, rest, 6 * TICK_S))
     assert mover.idle_s > 1.0
     late = [walk[-1]] * 5
-    assert _show(watch, late, (6 + ticks - 2) * TICK_S) == Movers(())
+    assert _found(_show(watch, late, (6 + ticks - 2) * TICK_S)) == ()
 
 
 def _mover(x: int, y: int, confidence: float = 1.0) -> Mover:

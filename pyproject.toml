@@ -167,7 +167,8 @@ forbidden_modules = [
 ]
 
 # Issue #183: perception does not know the rules that use it. The rules import the obstacle map, so
-# the other direction would be a circle; the same holds for what moves (Issue #208). `evaluate`, a tool, compares the map with a rule's colours.
+# the other direction would be a circle; the same holds for what moves (Issue #208). `evaluate`, a
+# tool, compares the map with a rule's colours.
 [[tool.importlinter.contracts]]
 name = "Issue #183 the obstacle map does not import the rules"
 type = "forbidden"
