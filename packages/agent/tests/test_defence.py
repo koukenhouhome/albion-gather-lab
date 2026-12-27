@@ -634,23 +634,30 @@ def test_an_unknown_picture_is_not_the_end_of_a_hold(game: Game) -> None:
     assert game.handed_back == DefenceRule.SELECTED_ONLY
 
 
-@pytest.mark.parametrize("gap", ["clear", "no glow"])
-def test_a_gap_does_not_start_the_wait_for_the_keys_again(game: Game, gap: str) -> None:
-    """The keys are blocked but for single looks at which there is nothing to strike."""
-    game.archive = TargetVerdict(TargetStanding.CONFIRMED, "偷猎者")
-    game.attacked((0, 480))  # dead: nothing goes out on a clear look
+def test_a_gap_does_not_start_the_wait_for_the_keys_again(game: Game) -> None:
+    """The keys are blocked but for single looks at which nobody fights."""
+    game.attacked()
     game.busy = "a cast bar is up"
     turn = Turn()
     for number in range(40):
-        clear = number % 5 == 4
-        game.busy = None if clear and gap == "clear" else "a cast bar is up"
-        game.glow = not (clear and gap == "no glow")
+        game.glow = number % 5 != 4
         turn = game.look()
         if turn.finish:
             break
     assert turn.finish
     assert game.pressed == []
     assert game.handed_back == DefenceRule.FIGHT_BLOCKED
+
+
+def test_what_is_in_the_way_of_no_key_does_not_end_a_fight(game: Game) -> None:
+    """One press is enough: the cast bars and flashes of a long fight must not add up."""
+    game.attacked((1302, 1302))
+    game.look()
+    for number in range(600):
+        game.target = (1301 - 2 * number, 1302)
+        game.busy = "a cast bar is up" if number % 3 else None
+        assert not game.look().finish
+    assert len(game.pressed) == 1
 
 
 def test_a_key_that_goes_out_starts_the_wait_again(game: Game) -> None:

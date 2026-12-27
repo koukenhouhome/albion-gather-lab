@@ -253,6 +253,8 @@ class FightMachine:
         """How many fights there were, the present one included."""
         self.errand: Errand | None = None
         """What gathering was doing when the last fight began."""
+        self.held_up = False
+        """At the last look an attack was due and something was in its way."""
         self._fight: _Fight | None = None
 
     @property
@@ -285,6 +287,7 @@ class FightMachine:
         """Take in one new look. Looks must come in order, and the same frame only once."""
         reading = sight.reading
         now = reading.ts.monotonic_ns
+        self.held_up = False
         fight = self._fight
         if fight is None:
             if reading.situation is not Situation.FIGHTING:
@@ -448,6 +451,7 @@ class FightMachine:
         if busy is None and (reading.hp is None or not reading.hp.known):
             busy = f"own health cannot be read ({_problem(reading)})"
         if busy is not None:
+            self.held_up = True
             return (*notes, *self._wait(fight, FightRule.WAIT_BUSY, busy))
         return (*notes, self._attack(fight, sight, now))
 

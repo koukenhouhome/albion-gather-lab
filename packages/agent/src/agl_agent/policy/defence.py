@@ -498,7 +498,10 @@ class Defence:
                 f"the input layer refused {self._refused} key presses in a row (see the audit log)",
                 sight,
             )
-        if blocked is None or sight.reading.situation is not Situation.FIGHTING:
+        # While the character strikes by itself no key is wanted, so nothing is in the way of one.
+        # A picture nobody knows counts all the same.
+        wanted = self.fight.held_up or transition_cause(sight.snapshot) is not None
+        if blocked is None or not wanted or sight.reading.situation is not Situation.FIGHTING:
             self._blocked_look = None
             return None
         # One wait for everything: what is in the way may change its name from look to look (a cast
