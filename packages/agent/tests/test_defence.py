@@ -1225,3 +1225,60 @@ def test_after_a_walk_it_looks_what_moves_before_it_clicks_a_node(
                 node_later(world), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0
             ).run(world)
     assert clicked[True] - clicked[False] == pytest.approx(1.5, abs=0.3)  # not for ever
+
+
+def test_a_repeated_frame_after_an_attack_clicks_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The capture stands for half a second right after the click on the creature."""
+    monkeypatch.setattr(defence_module, "MoverWatch", Moving)
+    world = FakeWorld((3.0, quiet_picture()))
+    world.enemy = MOA
+    look, stuck = world.look, list[Look]()
+
+    def again() -> Look:
+        return stuck.pop() if stuck else look()
+
+    def begin() -> None:
+        fight_and_win(world)()
+        last = look()
+        stuck.extend([last, last, last])
+
+    world.look, world.attacked = again, begin
+    with pytest.raises(Stopped):
+        DefendingAgent(node_later(world), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0).run(
+            world
+        )
+    struck = world.log.index(f"attack {DefenceRule.STRIKE_NEAR_NODE}")
+    assert world.log[struck + 1] == DefenceRule.FIGHT_BEGAN
+
+
+def test_it_looks_what_moves_again_after_a_fight(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Later(Moving):
+        """Unknown for the first half second after every break, as after a walk."""
+
+        def __init__(self) -> None:
+            self.at_s = self.since_s = -10.0
+
+        def see(self, pixels: Pixels, shift: Shift | None, at_s: float) -> Movers | Unknown:  # type: ignore[override]
+            if at_s - self.at_s > 0.6:
+                self.since_s = at_s
+            self.at_s = at_s
+            known = at_s - self.since_s > 0.5
+            return super().see(pixels, shift, at_s) if known else Unknown(Why.GAP)
+
+    monkeypatch.setattr(defence_module, "MoverWatch", Later)
+    world = FakeWorld((3.0, quiet_picture()))
+    world.enemy = MOA
+    win = fight_and_win(world)
+
+    def begin() -> None:
+        win()
+        if len(world.attacks) == 1:
+            world.enemy = MOA  # a second one beside the node
+
+    world.attacked = begin
+    with pytest.raises(Stopped):
+        DefendingAgent(node_later(world), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0).run(
+            world
+        )
+    assert world.attacks == [MOA, MOA]
+    assert Rule.CLICK_NEAREST_NODE not in world.log[: world.log.index(DefenceRule.RESUME_GATHERING)]

@@ -940,6 +940,8 @@ class DefendingAgent:
         view, movers = View(self._detector), MoverWatch()
         turn = Turn()
         sight: DefenceSight | None = None
+        waits = False
+        """Gathering stands still until the next new frame: a creature was clicked, or looked at."""
         while True:
             started = self._perf_ns()
             new_frame, shift = view.move(look)
@@ -956,6 +958,8 @@ class DefendingAgent:
             # On a repeated frame the last turn still holds; without a picture gathering's own
             # rules wait, and the guard takes the lease within a second.
             if turn.holds:
+                self._watch_ns = None
+            if turn.holds or (waits and not new_frame):
                 machine.stand_by(Sight(look.snapshot, None, new_frame, shift))
                 finished = turn.finish
             else:
@@ -967,7 +971,8 @@ class DefendingAgent:
                 if seen is not None and look.frame is not None:
                     at_s = look.frame.meta.ts.monotonic_ns / 1e9
                     moving = movers.see(look.frame.pixels, shift, at_s)
-                if seen is not None and self._strike_near_node(io, look, seen, moving, nodes):
+                waits = seen is not None and self._strike_near_node(io, look, seen, moving, nodes)
+                if waits:
                     machine.stand_by(Sight(look.snapshot, None, new_frame, shift))
                     finished = False
                 else:
@@ -980,6 +985,7 @@ class DefendingAgent:
                     finished = gather_step(
                         io, look, machine, nodes, new_frame, shift, ways, in_the_way
                     ).finish
+                    waits = self.defence.mode is DefenceMode.HOLD
             if finished:
                 return
             tick_s = self._fight_tick_s if turn.holds else self._tick_s
@@ -1029,6 +1035,7 @@ class DefendingAgent:
         if not isinstance(moving, Movers):
             self._watch_ns = now if self._watch_ns is None else self._watch_ns
             return now - self._watch_ns < params.watch_s * 1e9
+        self._watch_ns = None
         node = wanted[0].box.center
         beside: list[tuple[float, ClientPoint]] = []
         for mover in moving.found:
