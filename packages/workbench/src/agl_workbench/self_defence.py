@@ -39,10 +39,10 @@ def locked() -> str | None:
     return None if RELEASED else NOT_RELEASED
 
 
-MIN_HEALTH: Final = 0.5
-MAX_FIGHT_S: Final = 30.0
-"""For the whole fight, whatever the target (user, 2026-12-25): the agent's own limit starts again
-with every creature, this one does not."""
+MAX_FIGHT_S: Final = 125.0
+"""For the whole fight, whatever the target. The agent hands back by itself after 120 s (user,
+2026-12-27); this is for when it does not. Low health ends no fight: with nobody there to take over,
+to stop is to stand there and be hit."""
 MAX_UNREADABLE_S: Final = 2.0
 OVER_S: Final = 2.0
 """Neither a target frame nor a glow for this long: the fight is over."""
@@ -73,6 +73,12 @@ class FightGuard:
         nothing and counts for `LONGEST_GAP_S` at most."""
         self._health_ns = 0
         """The last look with the player's health; the fight's first look before there is one."""
+
+    @property
+    def since_ns(self) -> int | None:
+        """When the fight going on was first seen; None outside a fight."""
+        with self._lock:
+            return self._since_ns
 
     def look(self, frame: Frame, engaged: bool, now_ns: int) -> str | None:
         """Take in a frame; why the lease has to go, or None. `engaged` is the state tree's word on
@@ -105,8 +111,6 @@ class FightGuard:
             hp = reading.hp
             if hp is not None and hp.current is not None and hp.maximum:
                 self._health_ns = now_ns
-                if hp.current / hp.maximum < MIN_HEALTH:
-                    return f"health {hp.current}/{hp.maximum} is below {MIN_HEALTH:.0%}"
             blind_s = _s(now_ns - self._health_ns)
             if blind_s > MAX_UNREADABLE_S:
                 return f"the player's health could not be read for {blind_s:.1f} s"

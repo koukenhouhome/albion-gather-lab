@@ -1,5 +1,5 @@
-"""The rule agent's fight mode: when to strike back, with what, and when to stop (Issue #139, option
-A; ADR 0001 decisions 3 and 7: rules only, self-defence only, always supervised).
+"""The rule agent's fight mode: when to strike back and when to stop (Issues #139 and #212; ADR 0001
+decisions 3 and 7: rules only, and a fight that has begun is fought to its end).
 
     idle --in a fight--> identify --target confirmed (fight_start)--> attack
     identify, attack --a stop condition--> stopped, the user takes over
@@ -13,20 +13,24 @@ keys and going back to gathering are #140.
 What it takes on trust from the caller, and assumes the worst about when nobody says:
 
 - whether the target is a creature the archive has confirmed (`TargetCheck`, #127): unknown;
-- whether this map is one where fighting back is allowed (`MapCheck`, #92): not allowed.
+- whether the user has authorised fighting here and now (`MapCheck`, #210): not allowed;
+- whether the user said that no player can be attacked on this map: no. Only where they said so may
+  the target be anything; elsewhere an unknown one may be a player and is not struck.
 
 Checked on every look during a fight, in this order. The transition watchdog, the login screen and
 the lease come before all of this and belong to the caller.
 
 1. the fight is over;
-2. the stop conditions: own health unreadable, low health, map, time, no target frame, a target that
-   is not confirmed, attacks without effect;
+2. the stop conditions: own health unreadable, map, time, no target frame, a target that may be a
+   player, attacks without effect. Low health is none (user, 2026-12-27): with nobody there to take
+   over, to stop is to stand there and be hit;
 3. something is in the way of a key press (a cast bar, a panel): wait;
-4. attack: Q when its icon shows it is ready and there is energy for it, else the basic attack.
+4. attack: the space bar, once for each target. The character then goes on striking until the target
+   is dead (`recordings/i142/s27-09`), so it is pressed again only for another target, or when the
+   target has lost nothing for `press_again_s`.
 
-Assumed, not yet seen in the game (#142): that the space bar starts the basic attack on the
-current target. The player says that Q, now "火焰箭", strikes the current target without the mouse;
-in the recordings up to 2026-12-24 Q was another skill, aimed with the mouse (docs/game/combat.md).
+Q is not used: pressed just after the target died it waits for the mouse to choose another one, and
+the tree cannot tell (docs/game/combat.md). The space bar did nothing without a target.
 
 A step yields notes only when something changes, and the attack last. Times are the capture times of
 the frames, so a recording replays exactly as the live picture does.
@@ -48,13 +52,11 @@ class FightRule(StrEnum):
     """The rules' names, which the records carry as the start of their reason."""
 
     FIGHT_START = "fight_start"
-    ATTACK_Q = "attack_q"
     ATTACK_BASIC = "attack_basic"
     WAIT_EFFECT = "wait_effect"
     WAIT_TARGET = "wait_target"
     WAIT_BUSY = "wait_busy"
     FIGHT_UNREADABLE = "fight_unreadable"
-    FIGHT_LOW_HP = "fight_low_hp"
     FIGHT_MAP_NOT_ALLOWED = "fight_map_not_allowed"
     FIGHT_TOO_LONG = "fight_too_long"
     FIGHT_NO_TARGET = "fight_no_target"
@@ -111,22 +113,22 @@ class FightParams:
     docs/trials/2026-12-25-fight-rules.md."""
 
     attack_every_s: float = 0.7
-    """At least this long between two attacks: a cast takes 0.5 to 0.6 s."""
-    max_fight_s: float = 30.0
-    """The longest fight with one target."""
-    min_health: float = 0.5
-    """Stop below this share of the player's health."""
+    """At least this long between two presses, also when the target frame goes back and forth
+    between two creatures."""
+    press_again_s: float = 4.0
+    """Press again for the same target when it has lost nothing for this long. A far shot shows
+    after 0.75 s, and out of reach the character walks up to it first."""
+    max_fight_s: float = 120.0
+    """The longest fight, whatever its targets (user, 2026-12-27)."""
     no_effect_attacks: int = 4
-    """Stop when this many attacks in a row leave the target's health as it was. An attack shows
-    0.6 to 1.4 s after the key at the latest, so two of the four may still be on their way."""
+    """Stop when this many presses in a row leave the target's health as it was."""
     unknown_target_s: float = 2.0
-    no_target_s: float = 2.0
+    no_target_s: float = 5.0
+    """The next one's frame comes about 1 s after the death of the one before."""
     unreadable_s: float = 2.0
     """How long the player's own health may be unreadable: without it no stop rule works."""
     over_s: float = 2.0
     """No glow and no target frame for this long: the fight is over."""
-    q_energy: int = 16
-    """With less energy than this Q is not tried: the most a Q has cost in the recordings."""
     healed_share: float = 0.1
     """Health that jumps up by more than this share of its maximum belongs to another creature of
     the same kind: none has been seen to heal in a fight."""
@@ -134,6 +136,7 @@ class FightParams:
     def __post_init__(self) -> None:
         times = (
             self.attack_every_s,
+            self.press_again_s,
             self.max_fight_s,
             self.unknown_target_s,
             self.no_target_s,
@@ -142,10 +145,10 @@ class FightParams:
         )
         if any(value <= 0 for value in times):
             raise ValueError("times must be positive")
-        if not (0 < self.min_health < 1 and 0 < self.healed_share < 1):
+        if not 0 < self.healed_share < 1:
             raise ValueError("shares must be between 0 and 1")
-        if self.no_effect_attacks < 1 or self.q_energy < 0:
-            raise ValueError("at least one attack, and no negative energy")
+        if self.no_effect_attacks < 1:
+            raise ValueError("at least one attack")
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,11 +158,16 @@ class FightSight:
     reading: HudReading
     target: TargetVerdict = UNKNOWN_TARGET
     map_allowed: bool = False
-    q_ready: bool | None = None
-    """Whether the Q icon shows it can be used; None when that cannot be told."""
+    no_players: bool = False
+    """The user said that no player can be attacked here, so the target is a creature."""
     busy: str | None = None
     """What is in the way of a key press now, e.g. an open panel; None when nothing is."""
     errand: Errand | None = None
+
+    @property
+    def known(self) -> bool:
+        """Whether the target is known not to be a player."""
+        return self.no_players or self.target.standing is TargetStanding.CONFIRMED
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,6 +210,8 @@ class _Target:
     """Its health when the last attack was decided."""
     unanswered: int = 0
     """Attacks sent since it last lost health."""
+    hurt_at: int = 0
+    """When it last lost health."""
     other_health: int | None = None
     """What the health was before it jumped up, which is the health of the other one when two of a
     kind attack at once."""
@@ -211,6 +221,7 @@ class _Target:
 class _Fight:
     """One fight, from the glow to `fight_over`. Times are in nanoseconds."""
 
+    since: int
     health_at: int
     """The last look with the player's health."""
     target_at: int
@@ -219,7 +230,7 @@ class _Fight:
     targets: dict[int, _Target] = field(default_factory=dict[int, _Target])
     """The creatures of this fight by their maximum health, which is all the picture tells them
     apart by: the target frame may go back and forth between two of them. Two of the same kind
-    share one entry while it does, and so one time limit."""
+    share one entry while it does."""
     quiet_at: int | None = None
     """The last look, if it showed the fight as over; None while it goes on."""
     quiet_ns: int = 0
@@ -227,6 +238,8 @@ class _Fight:
     and counts for `LONGEST_GAP_S` at most."""
     stopped: bool = False
     attack_at: int | None = None
+    attacked: _Target | None = None
+    """Whom the last attack was for."""
     said: FightRule | None = None
     """The last wait that was noted, so that it is noted once."""
 
@@ -257,6 +270,17 @@ class FightMachine:
         if self._fight is not None:
             self._fight.target.unanswered += 1
 
+    def not_sent(self) -> None:
+        """The attack just decided was refused: decide it again after `attack_every_s`, not only
+        after `press_again_s`. The first press of a fight waits for three records and is too late
+        in about one of ten (docs/trials/2026-12-27-strike-back.md)."""
+        if self._fight is not None:
+            self._fight.attacked = None
+
+    def knocked_down(self) -> None:
+        """The character lies on the ground: this fight is over, and lost."""
+        self._fight = None
+
     def step(self, sight: FightSight) -> tuple[FightNote, ...]:
         """Take in one new look. Looks must come in order, and the same frame only once."""
         reading = sight.reading
@@ -265,7 +289,7 @@ class FightMachine:
         if fight is None:
             if reading.situation is not Situation.FIGHTING:
                 return ()
-            fight = self._fight = _Fight(now, now, _Target(now))
+            fight = self._fight = _Fight(now, now, now, _Target(now))
             self.fights += 1
             self.errand = sight.errand
         self._take_in(fight, reading, now)
@@ -310,14 +334,18 @@ class FightMachine:
             fight.target = target
             fight.said = None
         if target.health is not None:
-            self._compare(target, target.health, health, self.params.healed_share * maximum)
+            jump = self.params.healed_share * maximum
+            if self._compare(target, target.health, health, jump):
+                target.hurt_at = now
+            elif health - target.health > jump and fight.attacked is target:
+                fight.attacked = None  # another one of its kind is shown: it was not struck yet
         target.health = health
 
     @staticmethod
-    def _compare(target: _Target, before: int, health: int, jump: float) -> None:
+    def _compare(target: _Target, before: int, health: int, jump: float) -> bool:
         """Did it lose health, or is the other one of the same kind shown again? Neither of the two
-        has died, so they keep one time and one count; a fall back to about what the other one had
-        is not the effect of an attack."""
+        has died, so they keep one count; a fall back to about what the other one had is not the
+        effect of an attack."""
         if health - before > jump:
             target.other_health = before
         elif health < before:
@@ -326,6 +354,8 @@ class FightMachine:
                 target.other_health = None
             else:
                 target.unanswered = 0
+                return True
+        return False
 
     # --- stopping ------------------------------------------------------------------------------
 
@@ -338,24 +368,18 @@ class FightMachine:
                 f"the player's own health could not be read for {blind_s:.1f} s "
                 f"({_problem(reading)})",
             )
-        share = _share(reading.hp)
-        if share is not None and share < params.min_health:
-            return _stop(
-                FightRule.FIGHT_LOW_HP,
-                f"own health {_shown(reading.hp)} is below {params.min_health:.0%}",
-            )
         if fight.quiet_at is not None:
             return None  # it looks over; what follows is about a fight that goes on
         if not sight.map_allowed:
             return _stop(
                 FightRule.FIGHT_MAP_NOT_ALLOWED,
-                "this map is not known to be one where fighting back is allowed",
+                "the user has not authorised fighting on this map now, or it is not known",
             )
-        lasted_s = _s(now - fight.target.since)
+        lasted_s = _s(now - fight.since)
         if lasted_s > params.max_fight_s:
             return _stop(
                 FightRule.FIGHT_TOO_LONG,
-                f"{lasted_s:.1f} s with this target, more than {params.max_fight_s:g} s; "
+                f"the fight has lasted {lasted_s:.1f} s, more than {params.max_fight_s:g} s; "
                 f"target {_target(sight)}",
             )
         if reading.situation is None:
@@ -373,21 +397,22 @@ class FightMachine:
     def _stop_for_target(self, fight: _Fight, sight: FightSight, now: int) -> FightNote | None:
         params, target = self.params, fight.target
         match sight.target.standing:
-            case TargetStanding.CONFIRMED:
+            case _ if sight.known:
                 target.unknown_since = None
             case TargetStanding.CANDIDATE:
                 return _stop(
                     FightRule.FIGHT_UNKNOWN_TARGET,
-                    f"the archive has {_target(sight)} only as a candidate",
+                    f"the archive has {_target(sight)} only as a candidate, and it may be a player",
                 )
-            case TargetStanding.UNKNOWN:
+            case _:
                 if target.unknown_since is None:
                     target.unknown_since = now
                 unknown_s = _s(now - target.unknown_since)
                 if unknown_s > params.unknown_target_s:
                     return _stop(
                         FightRule.FIGHT_UNKNOWN_TARGET,
-                        f"{_target(sight)} was not recognised within {unknown_s:.1f} s",
+                        f"{_target(sight)} was not recognised within {unknown_s:.1f} s, and it may "
+                        "be a player",
                     )
         if target.unanswered >= params.no_effect_attacks and self._due(fight, now):
             return _stop(
@@ -405,7 +430,7 @@ class FightMachine:
             return ()  # it may be over, or the HUD is gone: self-defence needs somebody attacking
         if reading.target is None:
             return self._wait(fight, FightRule.WAIT_TARGET, "in a fight, no target frame yet")
-        if sight.target.standing is not TargetStanding.CONFIRMED:
+        if not sight.known:
             return self._wait(
                 fight, FightRule.WAIT_TARGET, f"in a fight, {_target(sight)} is not recognised yet"
             )
@@ -417,7 +442,7 @@ class FightMachine:
             fight.said = None
             notes.append(FightNote(FightRule.FIGHT_START, self._start(sight)))
         if not self._due(fight, now):
-            why = f"attacked just now; {_target(sight)}"
+            why = f"attacking; {_target(sight)}"
             return (*notes, *self._wait(fight, FightRule.WAIT_EFFECT, why))
         busy = sight.busy
         if busy is None and (reading.hp is None or not reading.hp.known):
@@ -435,25 +460,13 @@ class FightMachine:
         return f"in a fight with {_target(sight)}, own health {_shown(sight.reading.hp)}{before}"
 
     def _attack(self, fight: _Fight, sight: FightSight, now: int) -> FightNote:
-        energy = sight.reading.mp
-        if sight.q_ready is None:
-            why_not = "the Q icon cannot be judged"
-        elif not sight.q_ready:
-            why_not = "the Q icon shows it is not ready"
-        elif energy is None or energy.current is None:
-            why_not = "the energy cannot be read"
-        elif energy.current < self.params.q_energy:
-            why_not = f"energy {energy.current} is below {self.params.q_energy}"
-        else:
-            why_not = None
-        since = self._since_last(fight.target)
-        fight.attack_at = now
-        fight.target.health_at_attack = fight.target.health
+        target = fight.target
+        again = "" if fight.attacked is not target else "no effect so far; "
+        since = self._since_last(target)
+        fight.attack_at, fight.attacked = now, target
+        target.health_at_attack = target.health
         fight.said = None
-        seen = f"{_target(sight)}{since}"
-        if why_not is None:
-            return FightNote(FightRule.ATTACK_Q, f"Q is ready; {seen}", FightKey.SKILL_Q)
-        return FightNote(FightRule.ATTACK_BASIC, f"{why_not}; {seen}", FightKey.SPACE)
+        return FightNote(FightRule.ATTACK_BASIC, f"{again}{_target(sight)}{since}", FightKey.SPACE)
 
     @staticmethod
     def _since_last(target: _Target) -> str:
@@ -466,8 +479,13 @@ class FightMachine:
         return f", {abs(lost)} {'lost' if lost > 0 else 'gained'} since the last attack"
 
     def _due(self, fight: _Fight, now: int) -> bool:
-        at = fight.attack_at
-        return at is None or _s(now - at) >= self.params.attack_every_s
+        """Whether a press is wanted: the first for this target, or one more that had no effect."""
+        at, target = fight.attack_at, fight.target
+        if at is None:
+            return True
+        if fight.attacked is not target:
+            return _s(now - at) >= self.params.attack_every_s
+        return _s(now - max(at, target.hurt_at)) >= self.params.press_again_s
 
     @staticmethod
     def _wait(fight: _Fight, rule: FightRule, why: str) -> tuple[FightNote, ...]:
@@ -488,12 +506,6 @@ def _glows(reading: HudReading) -> bool:
 
 def _s(ns: int) -> float:
     return ns / 1e9
-
-
-def _share(gauge: Gauge | None) -> float | None:
-    if gauge is None or gauge.current is None or not gauge.maximum:
-        return None
-    return gauge.current / gauge.maximum
 
 
 def _shown(gauge: Gauge | None) -> str:

@@ -81,10 +81,11 @@ class Game:
     layer: str = "operable"
     hp: int | None = 2307
     mp: int = 352
-    target: tuple[int, int] | None = None
-    target_energy: int | None = 138
+    target: tuple[int | None, int] | None = None
     archive: TargetVerdict = POACHER
     map_allowed: bool = True
+    no_players: bool = False
+    down: bool = False
     busy: str | None = None
     chat: ChatLine = ChatLine.CLOSED
     shift: Shift | None = field(default_factory=lambda: Shift(0, 0))
@@ -132,14 +133,15 @@ class Game:
                 if target is None
                 else TargetReading(
                     hp=gauge(*target),
-                    mp=gauge(self.target_energy, self.target_energy or 0),
+                    mp=gauge(138, 138),
                     level=3,
                     level_confidence=1.0,
                 ),
             ),
             target=self.archive,
             map_allowed=self.map_allowed,
-            q_ready=True,
+            no_players=self.no_players,
+            down=self.down,
             busy=self.busy,
             chat=self.chat,
             shift=self.shift,
@@ -170,7 +172,7 @@ class Game:
             turn = self.look()
         return turn
 
-    def attacked(self, target: tuple[int, int] | None = (480, 480)) -> None:
+    def attacked(self, target: tuple[int | None, int] | None = (480, 480)) -> None:
         self.glow, self.target = True, target
 
     def quiet(self) -> None:
@@ -206,30 +208,41 @@ def test_an_attacker_is_struck_and_the_effect_written_down(game: Game) -> None:
     game.attacked()
     turn = game.look()
     assert turn.holds
-    assert game.pressed == [(100.1, FightKey.SKILL_Q)]
+    assert game.pressed == [(100.1, FightKey.SPACE)]
     assert game.rules == [DefenceRule.FIGHT_BEGAN, FightRule.FIGHT_START]
     game.watch(0.4)
-    assert len(game.pressed) == 1  # one attack in 0.7 s
+    assert len(game.pressed) == 1  # one attack is enough
     game.target, game.mp = (311, 480), 344
     game.look()
     landed = game.notes[-1].reason
-    assert landed.startswith("attack_landed: q after 0.5 s: the target lost 169")
+    assert landed.startswith("attack_landed: space after 0.5 s: the target lost 169")
     assert "energy 352 -> 344" in landed
 
 
 def test_an_attack_nobody_saw_land_is_written_down_and_four_end_the_run(game: Game) -> None:
     game.attacked()
-    turn = game.watch(10)
+    turn = game.watch(17)
     assert turn.finish
     assert len(game.pressed) == 4
     assert DefenceRule.ATTACK_UNSEEN in game.rules
     assert game.handed_back == FightRule.FIGHT_NO_EFFECT
 
 
+def test_a_refused_key_is_tried_again_soon(game: Game) -> None:
+    game.accepts = False
+    game.attacked()
+    game.look()
+    game.accepts = True
+    game.watch(0.7)
+    assert [at for at, _ in game.pressed] == [pytest.approx(100.8)]
+    game.watch(3.0)
+    assert len(game.pressed) == 1
+
+
 def test_refused_keys_do_not_count_as_attacks_and_end_the_run(game: Game) -> None:
     game.accepts = False
     game.attacked()
-    assert game.watch(10).finish
+    assert game.watch(20).finish
     assert game.handed_back == DefenceRule.KEYS_REFUSED
 
 
@@ -269,11 +282,10 @@ def test_a_picture_the_tree_does_not_know_stops_the_keys(game: Game) -> None:
 
 
 def test_nothing_is_pressed_before_the_targets_bars_are_read(game: Game) -> None:
-    game.target_energy = None  # it may be one that cannot strike
-    game.attacked()
+    game.attacked((None, 480))
     game.watch(0.3)
     assert game.pressed == []
-    game.target_energy = 138
+    game.attacked()
     game.look()
     assert len(game.pressed) == 1
 
@@ -292,24 +304,21 @@ def test_a_picture_without_the_chat_allows_no_key() -> None:
     assert chat_line(frame) is ChatLine.UNKNOWN
 
 
-def test_a_creature_that_cannot_strike_is_waited_out_not_struck(game: Game) -> None:
-    game.target_energy = 0  # a groundhog in the frame, somebody else strikes
-    game.attacked((20, 20))
-    assert not game.watch(3.0).finish
-    assert game.pressed == []
-    game.target_energy, game.target = 119, (514, 514)
+def test_a_creature_the_archive_does_not_know_is_struck_only_where_it_cannot_be_a_player(
+    game: Game,
+) -> None:
+    game.archive = TargetVerdict(TargetStanding.UNKNOWN)
+    game.no_players = True
+    game.attacked()
     game.look()
     assert len(game.pressed) == 1
-    assert game.defence.fights == 1  # the groundhog was never fought
-
-
-def test_a_creature_that_cannot_strike_for_too_long_ends_the_run(game: Game) -> None:
-    game.target_energy = 0
-    game.attacked((20, 20))
-    assert not game.watch(3.9).finish
-    assert game.watch(0.5).finish
-    assert game.handed_back == DefenceRule.FIGHT_BLOCKED
-    assert game.pressed == []
+    game.archive = POACHER  # the archive learned the name meanwhile
+    before = game.sight()
+    game.archive = TargetVerdict(TargetStanding.UNKNOWN)
+    press = Press(FightKey.SPACE, "", "", "")
+    assert game.defence.still(press, before, game.sight()) is None
+    game.no_players = False
+    assert "another target" in (game.defence.still(press, before, game.sight()) or "")
 
 
 def test_a_target_nobody_attacks_with_is_not_struck(game: Game) -> None:
@@ -326,7 +335,6 @@ def test_a_target_nobody_attacks_with_is_not_struck(game: Game) -> None:
 @pytest.mark.parametrize(
     ("change", "rule"),
     [
-        ({"hp": 1100}, FightRule.FIGHT_LOW_HP),
         ({"hp": None}, FightRule.FIGHT_UNREADABLE),
         ({"map_allowed": False}, FightRule.FIGHT_MAP_NOT_ALLOWED),
         ({"archive": TargetVerdict(TargetStanding.UNKNOWN)}, FightRule.FIGHT_UNKNOWN_TARGET),
@@ -343,7 +351,7 @@ def test_a_stop_condition_hands_back(
     for name, value in change.items():
         setattr(game, name, value)
     before = len(game.pressed)
-    assert game.watch(4).finish
+    assert game.watch(6).finish
     assert game.handed_back == rule
     assert len(game.pressed) <= before + 2
     assert game.look().finish  # and it stays that way
@@ -507,6 +515,12 @@ class FakeWorld:
     def map_allowed(self) -> bool:
         return True
 
+    def no_players(self) -> bool:
+        return False
+
+    def fell(self) -> None:
+        self.log.append("fell")
+
     def wait(self, seconds: float) -> None:
         self.now_ns += round(max(seconds, 0.02) * 1e9)
         if self.now_ns >= self._until:
@@ -555,7 +569,7 @@ def test_the_agent_strikes_back_and_returns_to_its_node() -> None:
     assert world.log[0:2] == ["take_input", Rule.CLICK_NEAREST_NODE]
     fight = world.log.index(FightRule.FIGHT_START)
     over = world.log.index(FightRule.FIGHT_OVER)
-    assert f"press {FightKey.SKILL_Q}" in world.log[fight:over]
+    assert f"press {FightKey.SPACE}" in world.log[fight:over]
     assert DefenceRule.ATTACK_LANDED in world.log[fight:over]
     assert not any(entry.startswith(("click", "detour")) for entry in world.log[fight:over])
     assert world.log[over + 1 : over + 3] == [
@@ -568,7 +582,7 @@ def test_the_agent_strikes_back_and_returns_to_its_node() -> None:
 
 
 def test_the_agent_as_it_ships_presses_nothing() -> None:
-    """With the real chat check, which cannot tell yet, a fight ends in a hand-back."""
+    """With the real chat check, which cannot tell here, a fight ends in a hand-back."""
     quiet = draw_hud(skills=Skills.READY)
     world = FakeWorld(
         (3.0, quiet), (30.0, draw_hud(glow=True, target_hp="171/171", skills=Skills.READY))
@@ -584,7 +598,7 @@ def test_the_press_carries_the_rules_reason(game: Game) -> None:
     turn = game.defence.step(game.sight())
     press = turn.decisions[-1]
     assert isinstance(press, Press)
-    assert press.reason.startswith("attack_q: Q is ready")
+    assert press.reason.startswith("attack_basic: ")
 
 
 # --- what starts a timer or a counter again, and what does not ----------------------------------
@@ -642,25 +656,14 @@ def test_a_gap_does_not_start_the_wait_for_the_keys_again(game: Game, gap: str) 
 def test_a_key_that_goes_out_starts_the_wait_again(game: Game) -> None:
     game.attacked()
     hp = 480
-    for _ in range(4):
+    for number in range(4):
         game.busy = "a cast bar is up"
         assert not game.watch(1.5).finish
         game.busy = None
         hp -= 20
-        game.target = (hp, 480)
+        game.target = (hp, 480 - number)
         game.look()
     assert len(game.pressed) == 4
-
-
-def test_the_wait_for_a_harmless_creature_survives_a_cast_bar(game: Game) -> None:
-    game.target_energy = 0
-    game.attacked((20, 20))
-    assert not game.watch(3.0).finish
-    game.busy = "a cast bar is up"
-    game.look()
-    game.busy = None
-    assert game.watch(2.0).finish
-    assert game.handed_back == DefenceRule.FIGHT_BLOCKED
 
 
 def test_refused_keys_add_up_over_two_fights(game: Game) -> None:
@@ -715,12 +718,11 @@ def test_a_node_still_to_be_looked_for_survives_another_interruption() -> None:
 
 
 def test_obstacles_that_take_turns_add_up(game: Game) -> None:
-    game.target_energy = 0
-    game.attacked((20, 20))
+    game.attacked()
     turn = Turn()
     for number in range(60):
         game.busy = "a cast bar is up" if number % 2 else None
-        game.target_energy = 138 if number % 2 else 0
+        game.chat = ChatLine.CLOSED if number % 2 else ChatLine.UNKNOWN
         turn = game.look()
         if turn.finish:
             break
@@ -728,27 +730,83 @@ def test_obstacles_that_take_turns_add_up(game: Game) -> None:
     assert game.handed_back == DefenceRule.FIGHT_BLOCKED
 
 
+# --- knocked down (#212) --------------------------------------------------------------------------
+
+
+def fall(game: Game) -> Turn:
+    """As in `recordings/i199/s45-01`: glow and target go with the first picture of the fall."""
+    game.attacked()
+    game.watch(1.0)
+    game.quiet()
+    game.down, game.hp = True, 28
+    return game.look()
+
+
+def test_a_fall_is_waited_out_and_gathering_goes_on(game: Game) -> None:
+    turn = fall(game)
+    assert (turn.holds, turn.knocked_down) == (True, True)
+    assert game.rules[-1] == DefenceRule.KNOCKED_DOWN
+    pressed = len(game.pressed)
+    for _ in range(600):
+        turn = game.look()
+        assert (turn.holds, turn.finish, turn.knocked_down) == (True, False, False)
+    game.down, game.layer = False, "channeling"  # the cast bar of getting up
+    assert game.watch(3.0).holds
+    game.layer = "operable"
+    assert game.watch(1.9).holds
+    turn = game.look()
+    while turn.holds:
+        assert not turn.finish
+        turn = game.look()
+    assert turn.resumes
+    assert game.rules[-2:] == [DefenceRule.UP_AGAIN, DefenceRule.RESUME_GATHERING]
+    assert game.defence.unfinished == NODE
+    assert len(game.pressed) == pressed
+
+
+def test_an_attack_right_after_getting_up_is_a_new_fight(game: Game) -> None:
+    fall(game)
+    game.watch(5.0)
+    game.down = False
+    game.look()
+    game.attacked()
+    game.look()
+    assert game.defence.mode is DefenceMode.FIGHT
+    assert game.defence.fights == 2
+
+
+def test_a_character_that_stays_down_hands_back(game: Game) -> None:
+    fall(game)
+    assert not game.watch(119.0).finish
+    assert game.watch(2.0).finish
+    assert game.handed_back == DefenceRule.STAYED_DOWN
+
+
+def test_a_character_that_never_stands_up_hands_back(game: Game) -> None:
+    fall(game)
+    game.down, game.known = False, False
+    assert game.watch(125.0).finish
+    assert game.handed_back == DefenceRule.STAYED_DOWN
+
+
+def test_no_health_without_the_words_is_taken_for_a_death(game: Game) -> None:
+    game.hp = 0
+    assert game.watch(1.9).holds
+    assert game.watch(0.3).finish
+    assert game.handed_back == DefenceRule.NO_HEALTH
+
+
+def test_no_health_right_before_the_fall_is_none(game: Game) -> None:
+    game.attacked()
+    game.look()
+    game.quiet()
+    game.hp = 0
+    game.watch(0.5)
+    game.down = True
+    assert game.look().knocked_down
+
+
 # --- the safety review of 2026-12-25 ------------------------------------------------------------
-
-
-@pytest.mark.parametrize("standing", list(TargetStanding))
-def test_a_harmless_creature_is_waited_out_whoever_it_is(
-    game: Game, standing: TargetStanding
-) -> None:
-    game.archive = TargetVerdict(standing)
-    game.target_energy = 0
-    game.attacked((20, 20))
-    assert not game.watch(3.9).finish
-    assert game.watch(0.5).finish
-    assert game.handed_back == DefenceRule.FIGHT_BLOCKED
-    assert game.pressed == []
-
-
-def test_a_harmless_creature_is_waited_out_whatever_is_in_the_way(game: Game) -> None:
-    game.chat = ChatLine.UNKNOWN
-    game.target_energy = 0
-    game.attacked((20, 20))
-    assert not game.watch(3.9).finish
 
 
 def test_a_fight_that_begins_on_an_unknown_picture_is_not_lost(game: Game) -> None:
@@ -786,13 +844,13 @@ def test_fight_rules_that_have_stopped_unheard_end_the_run(game: Game) -> None:
 
 
 def test_no_key_goes_with_a_hand_back(game: Game) -> None:
-    """Looks 0.8 s apart, as on a busy machine: every one of them is due for an attack."""
+    """Looks 4 s apart: every one of them is due for an attack."""
     game.accepts = False
     game.attacked()
     tried = 0
     turn = Turn()
     for _ in range(6):
-        game.now += 0.7
+        game.now += 4.0
         turn = game.look()
         tried += sum(isinstance(d, Press) for d in turn.decisions)
         if turn.finish:
@@ -831,9 +889,9 @@ def test_a_fight_says_whether_the_agent_had_clicked(
         ({"chat": ChatLine.UNKNOWN}, "chat"),
         ({"known": False}, "unknown"),
         ({"map_allowed": False}, "map"),
-        ({"hp": 1100}, "too low"),
+        ({"hp": 100}, None),
+        ({"down": True}, "on the ground"),
         ({"hp": None}, "cannot be read"),
-        ({"target_energy": 0}, "cannot strike"),
         ({}, None),
         ({"target": (300, 480)}, None),
     ],

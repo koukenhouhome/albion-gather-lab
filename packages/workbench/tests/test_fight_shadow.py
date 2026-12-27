@@ -100,8 +100,7 @@ def test_rules_that_want_to_attack_send_nothing(answered: WorkbenchRig) -> None:
     audited, sent = len(rig.audit.records), len(rig.input.batches)
     fight(rig)
     keys = [r.key for r in written(rig) if isinstance(r, FightDecision) and r.key is not None]
-    assert FightKey.SKILL_Q in keys
-    assert FightKey.SPACE in keys
+    assert set(keys) == {FightKey.SPACE}
     assert len(rig.input.batches) == sent
     assert len(rig.audit.records) == audited  # no lease asked for, no request made, none refused
     assert rig.controller.status().lease_holder is None
@@ -146,14 +145,12 @@ def test_the_rules_and_the_player_side_by_side(answered: WorkbenchRig) -> None:
     assert decisions[-1].rule == FightRule.FIGHT_OVER
     assert {r.fight for r in records} == {1}
     assert {r.run_id for r in records} == {RUN_ID}
-    attack = next(d for d in decisions if d.key is FightKey.SKILL_Q)
-    assert attack.reason.startswith("attack_q: ")
+    attack = next(d for d in decisions if d.key is FightKey.SPACE)
+    assert attack.reason.startswith("attack_basic: ")
     assert (attack.target_name, attack.standing) == ("瘦削的拾荒者", TargetStanding.CONFIRMED)
     assert attack.q_ready is True
     assert attack.reading.hp is not None
     assert attack.reading.hp.current == 2307
-    basic = next(d for d in decisions if d.key is FightKey.SPACE)
-    assert basic.q_ready is False
 
 
 def test_until_somebody_answers_no_attack_is_even_planned(rig: WorkbenchRig) -> None:

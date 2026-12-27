@@ -55,23 +55,32 @@ def frames(segment: str, first: int, last: int) -> Iterator[Frame]:
         yield Frame(meta=frame.meta.model_copy(update={"ts": ts}), pixels=frame.pixels)
 
 
-def test_the_guard_ends_the_fight_the_player_was_losing() -> None:
-    """Several creatures strike and nobody strikes back: from file 2252 the health falls to half in
-    16.5 s, and 20 s later the character was dead (docs/trials/2026-12-25-fight-rules.md)."""
+def test_a_lost_fight_is_fought_to_the_fall_and_waited_out() -> None:
+    """Several creatures strike and nobody strikes back: from file 2252 the health falls, from 2398
+    to 2470 the character lies on the ground, then it gets up and the cutthroat strikes again. The
+    guard has no reason to end that, and the agent waits."""
     guard = FightGuard()
-    began = None
-    for frame in frames("i60/s11-01", 2246, 2335):
-        engaged = ENGAGED in classify_frame(frame).states
-        now = frame.meta.ts.monotonic_ns
-        if engaged and began is None:
-            began = now
-        why = guard.look(frame, engaged, now)
-        if why is not None:
-            assert why == "health 1137/2305 is below 50%"
-            assert began is not None
-            assert (now - began) / 1e9 == pytest.approx(16.5, abs=1.0)
-            return
-    pytest.fail("the guard never ended the fight")
+    whys: list[str] = []
+
+    def watched() -> Iterator[Frame]:
+        for frame in frames("i60/s11-01", 2370, 2500):
+            engaged = ENGAGED in classify_frame(frame).states
+            why = guard.look(frame, engaged, frame.meta.ts.monotonic_ns)
+            if why is not None:
+                whys.append(why)
+            yield frame
+
+    io = Recorded(watched())
+    agent = DefendingAgent(FakeNodeDetector(), chat=lambda _: ChatLine.CLOSED)
+    with pytest.raises(StopIteration):
+        agent.run(io)
+    assert whys == []
+    assert io.falls == 1
+    down = next(n for n, what in io.log if what == DefenceRule.KNOCKED_DOWN)
+    assert down == pytest.approx(2397, abs=2)
+    presses = [n for n, what in io.log if what.startswith("press")]
+    assert not [n for n in presses if down <= n < 2485]
+    assert [n for n in presses if n >= 2485], "struck back at after getting up"
 
 
 class Recorded:
@@ -80,6 +89,7 @@ class Recorded:
     def __init__(self, shown: Iterator[Frame]) -> None:
         self._shown = shown
         self.log: list[tuple[int, str]] = []
+        self.falls = 0
         self._clock = SessionClock(lambda: 0)
 
     @property
@@ -142,6 +152,12 @@ class Recorded:
     def map_allowed(self) -> bool:
         return True
 
+    def no_players(self) -> bool:
+        return False
+
+    def fell(self) -> None:
+        self.falls += 1
+
     def wait(self, seconds: float) -> None:
         pass
 
@@ -164,7 +180,7 @@ def test_the_agent_fights_the_next_creature_in_the_same_fight() -> None:
     assert starts == pytest.approx([140, 199], abs=1)
     assert FightRule.FIGHT_OVER not in [what for _, what in log]
     presses = [number for number, what in log if what.startswith("press")]
-    assert len([n for n in presses if n < 180]) >= 5
+    assert [n for n in presses if n < 180] == pytest.approx([140], abs=1)  # one is enough
     assert not [n for n in presses if 180 <= n < 199]  # nobody there to strike
     assert [n for n in presses if n >= 199]
     assert DefenceRule.ATTACK_LANDED in [what for _, what in log]

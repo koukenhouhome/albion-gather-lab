@@ -20,7 +20,6 @@ import pytest
 from agl_agent.policy import FightParams, FightRule, TargetVerdict
 from agl_agent.state.combat import SkillBarLook
 from agl_contracts import (
-    FightKey,
     FrameRef,
     Gauge,
     GaugeProblem,
@@ -101,7 +100,6 @@ def only(records: list[FightRecord]) -> Fight:
 def turns(fight: Fight) -> list[tuple[int, FightRule]]:
     """(frame, rule) of everything but attacks and waits."""
     quiet = {
-        FightRule.ATTACK_Q,
         FightRule.ATTACK_BASIC,
         FightRule.WAIT_EFFECT,
         FightRule.WAIT_BUSY,
@@ -121,11 +119,11 @@ FIGHTS = {
     "i106-s24-22": [(137, FightRule.FIGHT_START), (204, FightRule.FIGHT_OVER)],
     # The target frame is gone for a look; the Esc menu is open for two.
     "i46-s4-04": [(131, FightRule.FIGHT_START), (153, FightRule.FIGHT_OVER)],
-    # Several attackers and a player who does nothing: half the health is gone after 16.5 s, all of
-    # it 20 s later.
+    # Several attackers and a player who does nothing: half the health is gone after 16.5 s, and
+    # 20 s later the character is knocked down.
     "i60-s11-01": [
         (2252, FightRule.FIGHT_START),
-        (2318, FightRule.FIGHT_LOW_HP),
+        (2342, FightRule.FIGHT_START),
         (2406, FightRule.FIGHT_OVER),
     ],
     # Three creatures one after another, the second one before and after the third.
@@ -139,7 +137,6 @@ FIGHTS = {
     # the health.
     "i60-s14-04": [
         (691, FightRule.FIGHT_START),
-        (812, FightRule.FIGHT_TOO_LONG),
         (846, FightRule.FIGHT_OVER),
     ],
     # An arsonist, a groundhog in the target frame in between, and the connection drops: the HUD
@@ -156,9 +153,9 @@ FIGHTS = {
 def test_the_rules_on_a_recorded_fight(name: str) -> None:
     fight = only(run(name))
     assert turns(fight) == FIGHTS[name]
-    assert fight.wrong_attacks(FightParams()) == []
+    assert fight.wrong_attacks() == []
     times = [attack.reading.ts.monotonic_ns / 1e9 for attack in fight.attacks]
-    assert len(times) >= 5
+    assert times
     assert all(later - earlier >= 0.7 for earlier, later in pairwise(times))
 
 
@@ -181,21 +178,12 @@ def test_on_a_map_that_is_not_allowed_nobody_is_struck(name: str) -> None:
     assert fight.stop.rule == FightRule.FIGHT_MAP_NOT_ALLOWED
 
 
-def test_an_open_menu_and_a_cast_hold_the_attack_back() -> None:
-    fight = only(run("i46-s4-04"))
+def test_an_open_menu_holds_the_attack_back() -> None:
+    fight = only(run("i46-s4-04", params=FightParams(press_again_s=0.01)))
     waits = [d for d in fight.decisions if d.rule == FightRule.WAIT_BUSY]
     assert [(d.reading.frame.frame_id, d.reason.split(": ", 1)[1]) for d in waits] == [
-        (136, "a panel is open (esc_menu_box)"),
-        (144, "a cast bar is up"),
-        (147, "a cast bar is up"),
+        (137, "a panel is open (esc_menu_box)"),
     ]
-
-
-def test_q_gives_way_to_the_basic_attack_while_it_cools_down() -> None:
-    fight = only(run("i106-s24-22"))
-    keys = {a.reading.frame.frame_id: a.key for a in fight.attacks}
-    assert keys[191] is FightKey.SKILL_Q
-    assert keys[195] is FightKey.SPACE  # the player has just used it
 
 
 # --- the table -------------------------------------------------------------------------------
@@ -206,10 +194,10 @@ def test_one_row_a_fight() -> None:
     assert header.count("|") == row.count("|")
     assert [cell.strip() for cell in row.strip("|").split("|")][2:] == [
         "171 hp (level 3)",
-        "19 + 1",
+        "0 + 3",
         "2, 4",
         "+0.0 s / +0.3 s",
-        "10.5 s",
+        "4.0 s",
         "-",
         "0",
     ]
@@ -218,13 +206,13 @@ def test_one_row_a_fight() -> None:
 def test_an_attack_that_breaks_the_conditions_is_counted() -> None:
     """The check looks at the records alone, so it also finds what the rules should not have
     let through."""
-    records = run("i60-s11-01")
+    records = run("i60-s14-04-disconnect")
     fight = only(records)
     stop, attack = fight.stop, fight.attacks[0]
     assert stop is not None
     after_the_stop = attack.model_copy(update={"reading": stop.reading})
     candidate = attack.model_copy(update={"standing": TargetStanding.CANDIDATE})
-    wrong = only([*records, after_the_stop, candidate]).wrong_attacks(FightParams())
+    wrong = only([*records, after_the_stop, candidate]).wrong_attacks()
     assert wrong == [after_the_stop, candidate]
 
 
@@ -247,13 +235,13 @@ def days(records: list[FightRecord]) -> list[str]:
 def test_the_command_reads_what_the_shadow_mode_wrote(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    records = run("i60-s11-01")
+    records = run("i60-s14-04-disconnect")
     write(tmp_path, records)
     command = [*days(records), "--data-root", str(tmp_path)]
     assert main([*command, "--details"]) == 0
     printed = capsys.readouterr().out
-    assert "fight_low_hp +16.5 s" in printed
-    assert "own health 1137/2305 is below 50%" in printed
+    assert "fight_unreadable +" in printed
+    assert "own health could not be read" in printed
     assert main([*command, "--run", "another"]) == 2
 
 

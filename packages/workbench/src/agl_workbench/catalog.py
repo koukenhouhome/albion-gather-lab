@@ -39,7 +39,6 @@ from agl_workbench.self_defence import (
     KEY_FRAME_AGE_S,
     MAX_FIGHT_S,
     MAX_UNREADABLE_S,
-    MIN_HEALTH,
     OVER_S,
 )
 
@@ -199,7 +198,6 @@ class RunSettings:
             **_fields("node_done", self.gather.node_done),
             **_fields("fight", self.fight),
             **defence,
-            "fight_guard.min_health": MIN_HEALTH,
             "fight_guard.max_fight_s": MAX_FIGHT_S,
             "fight_guard.max_unreadable_s": MAX_UNREADABLE_S,
             "fight_guard.over_s": OVER_S,

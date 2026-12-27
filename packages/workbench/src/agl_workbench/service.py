@@ -544,17 +544,46 @@ class Workbench:
         """Whether the user has authorised fighting where the player is known to be (Issue #210)."""
         return self._authorisations.standing(self._zone_name()) is Standing.ALLOWED
 
+    def may_fight_on(self) -> bool:
+        """Whether the agent may strike back now: fighting is authorised, or the time ran out in
+        the middle of the fight the guard is watching (Issue #212)."""
+        if self.map_allowed():
+            return True
+        defended = self._defended
+        return (
+            defended is not None
+            and self._controller.holds_lease(defended[0])
+            and self._authorisations.may_finish(self._zone_name(), defended[1].since_ns)
+        )
+
+    def no_players(self) -> bool:
+        """Whether the user said that no player can be attacked where fighting is authorised."""
+        return self._authorisations.no_players()
+
     @property
     def authorisations(self) -> Authorisations:
         """The user's authorisation to fight; `authorise_fighting` gives one."""
         return self._authorisations
 
     def authorise_fighting(
-        self, map_name: str, minutes: int, given_by: GivenBy, words: str = ""
+        self,
+        map_name: str,
+        minutes: int,
+        given_by: GivenBy,
+        words: str = "",
+        *,
+        no_players: bool = False,
     ) -> AuthorisationStatus:
         """The user allows fighting on this map for this long; raises `AuthorisationError` unless
         the character is known to be there. It releases nothing by itself."""
-        self._authorisations.give(map_name, minutes, given_by, here=self._zone_name(), words=words)
+        self._authorisations.give(
+            map_name,
+            minutes,
+            given_by,
+            here=self._zone_name(),
+            words=words,
+            no_players=no_players,
+        )
         return self.authorisation_status()
 
     def withdraw_authorisation(self, detail: str = "") -> bool:
@@ -582,6 +611,7 @@ class Workbench:
             minutes=given.minutes,
             left_s=round(view.left_s, 1),
             given_by=given.given_by,
+            no_players=given.no_players,
             end=None if view.end is None else view.end.value,
         )
 
@@ -972,8 +1002,11 @@ class Workbench:
         if defended is not None and defended[0] == lease and locked() is None:
             why = defended[1].look(frame, engaged, now)
             if why is None:
-                standing = self._authorisations.standing(self._zone_name())
-                if standing is Standing.NONE:
+                here = self._zone_name()
+                standing = self._authorisations.standing(here)
+                if self._authorisations.may_finish(here, defended[1].since_ns):
+                    pass  # its time is up, but this fight goes on; `look` keeps its length
+                elif standing is Standing.NONE:
                     why = "the user's authorisation to fight has ended"
                 elif engaged and standing is not Standing.ALLOWED:
                     why = "the map cannot be read, so nobody knows whether fighting is authorised"

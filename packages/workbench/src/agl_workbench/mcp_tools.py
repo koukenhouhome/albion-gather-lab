@@ -449,6 +449,13 @@ def build_mcp(workbench: Workbench) -> MCPServer:
             int,
             Field(description=f"For how long, 1 to {MAX_AUTHORISED_MINUTES}. The user's choice."),
         ] = AUTHORISED_MINUTES,
+        no_players: Annotated[
+            bool,
+            Field(
+                description="Only when the user said that no player can be attacked on this map. "
+                "Then creatures the archive does not know are struck back at too."
+            ),
+        ] = False,
     ) -> AuthorisationStatus:
         """Pass on that the user allows the agent to fight creatures on this map for this long
         (Issue #210). Only after the user said so in this conversation, for this map and this time;
@@ -458,7 +465,9 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         after a lost connection or when the map cannot be read for 5 s. It starts nothing and
         releases nothing: self-defence stays locked until it is released."""
         try:
-            return workbench.authorise_fighting(map, minutes, "conversation", words)
+            return workbench.authorise_fighting(
+                map, minutes, "conversation", words, no_players=no_players
+            )
         except AuthorisationError as error:
             raise ToolError(f"not authorised: {error}") from error
 

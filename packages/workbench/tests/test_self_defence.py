@@ -7,7 +7,6 @@ runs on the rig's fakes, so no key ever reaches Windows.
 import datetime
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from agl_agent.policy import DefenceRule, FightRule, Look, TargetVerdict
 from agl_agent.state.chat import ChatLine
-from agl_agent.state.combat import CombatWatcher, Watched
+from agl_agent.state.combat import CombatWatcher
 from agl_agent.state.combat.testing import Skills, draw_hud
 from agl_contracts import (
     AuditKind,
@@ -23,7 +22,6 @@ from agl_contracts import (
     DecisionKind,
     DecisionRecord,
     FightKey,
-    Gauge,
     HudReading,
     InputAudit,
     Issuer,
@@ -54,12 +52,15 @@ from agl_workbench.testing import BASE_URL, WorkbenchRig, call_mcp
 WAIT_S = 10.0
 STEP_S = 0.2
 FULL = "2307/2307"
+SHORT_S = 30.0
+"""The longest fight in the tests that play one out; every frame of it is drawn and judged."""
 
 
 @pytest.fixture
 def released(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Lift the lock, for this test only."""
+    """Lift the lock, for this test only, and make the longest fight shorter."""
     monkeypatch.setattr(self_defence, "RELEASED", True)
+    monkeypatch.setattr(self_defence, "MAX_FIGHT_S", SHORT_S)
 
 
 def stand(rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch, standing: Standing) -> None:
@@ -168,7 +169,7 @@ def test_while_locked_a_press_and_a_defended_lease_are_refused_too(ready: Workbe
     io = WorkbenchIO(ready.workbench, port, self_defence=True)
     look = io.look()
     with pytest.raises(SelfDefenceRefusedError):
-        io.press(look, FightKey.SKILL_Q, "strike", "attack_q: test", "it hurts", yes)
+        io.press(look, FightKey.SPACE, "strike", "attack_basic: test", "it hurts", yes)
     assert ready.input.events == []
     assert ready.decisions.records == []
 
@@ -247,34 +248,57 @@ def test_with_self_defence_a_target_and_a_fight_are_left_to_the_agent(ready: Wor
 
 
 @pytest.mark.usefixtures("released")
-def test_the_guard_ends_a_fight_at_low_health_by_its_own_reading(
-    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_guard_ends_a_fight_that_is_too_long_whatever_the_target(ready: WorkbenchRig) -> None:
+    assert MAX_FIGHT_S == 125  # as it ships: 5 s more than the agent takes
     agent_lease(ready, defended=True)
     assert show(ready, draw_hud(), 1) is None
-    assert show(ready, fighting(), 1) is None
-
-    # No line that low can be drawn, so the number is put into what the guard's own reader says.
-    look = CombatWatcher.look
-
-    def low(self: CombatWatcher, frame: Frame, wall: datetime.datetime) -> Watched:
-        seen = look(self, frame, wall)
-        hp = Gauge(current=1129, maximum=2307, confidence=0.95)
-        return replace(seen, reading=seen.reading.model_copy(update={"hp": hp}))
-
-    monkeypatch.setattr(CombatWatcher, "look", low)
-    assert show(ready, fighting(), 1) is Reason.ENGAGED
-    assert "health 1129/2307 is below 50%" in last_end(ready)
+    assert show(ready, fighting(), SHORT_S / 2) is None
+    assert show(ready, fighting(target_hp="71/71"), SHORT_S / 2) is None
+    assert show(ready, fighting(target_hp="71/71"), 1) is Reason.ENGAGED
+    assert "the fight has lasted" in last_end(ready)
 
 
 @pytest.mark.usefixtures("released")
-def test_the_guard_ends_a_fight_after_30_s_whatever_the_target(ready: WorkbenchRig) -> None:
+@pytest.mark.parametrize("end", ["time", "withdrawn", "map"])
+def test_only_a_time_that_is_up_lets_the_fight_going_on_end(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    """Issue #212: to stop is to stand there and be hit. A fight after that is none of it."""
+    monkeypatch.undo()
+    monkeypatch.setattr(self_defence, "RELEASED", True)
+    here = ["Prospector's Hope"]
+    monkeypatch.setattr(ready.workbench, "_zone_name", lambda: here[0])
+    ready.workbench.authorise_fighting(here[0], 1, "web")
+
+    def read(seconds: float, pixels: Pixels) -> Reason | None:
+        for _ in range(round(seconds)):
+            ready.workbench.authorisations.watch(here[0])
+            if (reason := show(ready, pixels, 1)) is not None:
+                return reason
+        return None
+
+    for _ in range(100):  # 50 s; the picture does not matter
+        ready.clock.advance(0.5)
+        ready.workbench.authorisations.watch(here[0])
     agent_lease(ready, defended=True)
-    assert show(ready, draw_hud(), 1) is None
-    assert show(ready, fighting(), MAX_FIGHT_S / 2) is None
-    assert show(ready, fighting(target_hp="71/71"), MAX_FIGHT_S / 2) is None
-    assert show(ready, fighting(target_hp="71/71"), 1) is Reason.ENGAGED
-    assert "the fight has lasted" in last_end(ready)
+    assert read(5, fighting()) is None
+    assert ready.workbench.may_fight_on()
+    if end == "withdrawn":
+        ready.workbench.withdraw_authorisation()
+    elif end == "map":
+        here[0] = "Steppe Cross"
+    else:
+        assert read(15, fighting()) is None  # past the minute
+        assert not ready.workbench.map_allowed()
+        assert ready.workbench.may_fight_on()
+        assert ready.workbench.authorisation_status().end == "time_up"
+        assert show(ready, draw_hud(), 1) is None  # not over yet
+        assert show(ready, draw_hud(), OVER_S + 1) is Reason.ENGAGED
+        assert not ready.workbench.may_fight_on()
+        assert "authorisation to fight has ended" in last_end(ready)
+        return
+    assert show(ready, fighting(), 1) is Reason.ENGAGED
+    assert not ready.workbench.may_fight_on()
 
 
 @pytest.mark.usefixtures("released")
@@ -320,13 +344,13 @@ def test_a_pause_of_the_guards_looks_is_not_the_end_of_a_fight() -> None:
         assert look(number, number / 10, fighting(), True) is None
     assert look(5, 10, draw_hud(), False) is None  # one quiet look after a pause of 9.6 s
     assert look(6, 10.1, fighting(), True) is None
-    assert "has lasted" in (look(7, 30.5, fighting(), True) or "")
+    assert "has lasted" in (look(7, 126, fighting(), True) or "")
 
 
 def test_the_guard_sees_a_fight_the_tree_does_not_know() -> None:
     guard = FightGuard()
     whys = [
-        guard.look(make_frame(n, n * 10**9, GEOMETRY, pixels=fighting()), False, n * 10**9)
+        guard.look(make_frame(n, n * 4 * 10**9, GEOMETRY, pixels=fighting()), False, n * 4 * 10**9)
         for n in range(1, 34)
     ]
     assert any(whys)
@@ -444,9 +468,9 @@ def test_every_key_has_its_decision_first_and_the_logs_match(
     hold = action.intent.action
     assert isinstance(hold, KeyHold)
     assert hold.duration_ms == KEY_MS
-    assert hold.scan_code in (key_named("q").scan_code, key_named("space").scan_code)
+    assert hold.scan_code == key_named("space").scan_code
     (record,) = [r for r in decided(ready) if r.intent_id == action.intent.intent_id]
-    assert record.reason.startswith((FightRule.ATTACK_Q, FightRule.ATTACK_BASIC))
+    assert record.reason.startswith(FightRule.ATTACK_BASIC)
     assert record.snapshot.frame == action.intent.based_on
 
     audit, decisions = AuditLog(tmp_path / "audit"), DecisionLog(tmp_path / "decisions")
@@ -670,7 +694,7 @@ def test_a_pause_between_two_quiet_looks_is_not_the_end_of_a_fight() -> None:
     assert look(10, False) is None
     assert look(15, False) is None  # nobody saw the five seconds between
     assert look(15.1, True) is None
-    assert "has lasted" in (look(30.5, True) or "")
+    assert "has lasted" in (look(125.5, True) or "")
 
 
 # --- an attack key that cannot be released (Issue #165) ------------------------------------------
@@ -753,7 +777,7 @@ def test_no_attack_goes_out_while_another_key_is_stuck(
     look = io.look()
     stuck_after(ready, monkeypatch, 1)
     with pytest.raises(AgentLostInput) as first:
-        io.press(look, FightKey.SKILL_Q, "strike", "attack_q: test", "it hurts", yes)
+        io.press(look, FightKey.SPACE, "strike", "attack_basic: test", "it hurts", yes)
     assert first.value.reason == Reason.RELEASE_PENDING.value
     recorded = len(ready.decisions.records)
     with pytest.raises(AgentLostInput):
@@ -769,7 +793,12 @@ def test_a_no_of_the_last_look_leaves_no_key_behind(ready: WorkbenchRig) -> None
     ready.push(pixels=fighting())
     ready.workbench.guard_round()
     sent = io.press(
-        io.look(), FightKey.SKILL_Q, "strike", "attack_q: test", "it hurts", lambda _: "it is over"
+        io.look(),
+        FightKey.SPACE,
+        "strike",
+        "attack_basic: test",
+        "it hurts",
+        lambda _: "it is over",
     )
     status = ready.controller.status()
     assert not sent
@@ -802,7 +831,7 @@ def test_a_key_released_only_at_the_second_try_ends_the_run_too(
     monkeypatch.setattr(ready.audit, "append", slow)
     monkeypatch.setattr(self_defence, "RELEASED", True)
     with pytest.raises(AgentLostInput, match="could not be released") as lost:
-        io.press(look, FightKey.SKILL_Q, "strike", "attack_q: test", "it hurts", yes)
+        io.press(look, FightKey.SPACE, "strike", "attack_basic: test", "it hurts", yes)
     assert lost.value.reason == Reason.RELEASE_PENDING.value
     assert ready.controller.status().pending_release is None
     assert downs(ready) == 1
@@ -935,7 +964,7 @@ def test_a_press_that_breaks_off_ends_the_run_whatever_the_reason(
 
     monkeypatch.setattr(ready.audit, "append", slow)
     with pytest.raises(AgentLostInput) as lost:
-        io.press(look, FightKey.SKILL_Q, "strike", "attack_q: test", "it hurts", yes)
+        io.press(look, FightKey.SPACE, "strike", "attack_basic: test", "it hurts", yes)
 
     if not release_fails:  # nothing was stuck, so that is not what is said
         assert lost.value.reason == Reason.GAME_NOT_FOREGROUND.value

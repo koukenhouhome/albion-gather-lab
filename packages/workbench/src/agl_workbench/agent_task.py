@@ -80,7 +80,6 @@ GUARD_WAIT_S: Final = 2.0
 KEY_MS: Final = 50
 """How long an attack key stays down: always the same (ADR 0001, decision 6)."""
 FIGHT_KEYS: Final[Mapping[FightKey, Key]] = {
-    FightKey.SKILL_Q: key_named("q"),
     FightKey.SPACE: key_named("space"),
 }
 
@@ -286,7 +285,13 @@ class WorkbenchIO(DefenceIO):
         return self._workbench.target_verdict(frame, reading)
 
     def map_allowed(self) -> bool:
-        return self._workbench.map_allowed()
+        return self._workbench.may_fight_on()
+
+    def no_players(self) -> bool:
+        return self._workbench.no_players()
+
+    def fell(self) -> None:
+        self._workbench.authorisations.fell()
 
     def press(
         self,

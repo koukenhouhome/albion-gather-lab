@@ -430,7 +430,7 @@ params = ["gather.max_refused_clicks"]
 [groups.strike]
 family = "fight"
 name = "出手"
-about = "被已确认的怪攻击，地图也允许 → 按 Q，不能用时按空格键"
+about = "被怪攻击，有你的授权，目标不会是玩家 → 按一次空格键，角色会一直打到它死"
 
 [groups.hold]
 family = "fight"
@@ -440,7 +440,7 @@ about = "刚打过、目标还没认出、有东西挡着 → 先不按"
 [groups.stop]
 family = "fight"
 name = "停手"
-about = "血量低、打太久、没效果、认不出目标、地图不允许 → 停手，交还给你"
+about = "打太久、没效果、目标可能是玩家、没有授权 → 停手，交还给你。血量低不停手"
 
 [groups.over]
 family = "fight"
@@ -450,30 +450,23 @@ about = "光圈和目标框都消失 → 这一场结束"
 [rules.fight.fight_start]
 group = "strike"
 uses = ["A", "C"]
-when = "在战斗中，目标是档案里已确认的怪"
+when = "在战斗中，目标是档案里已确认的怪；你注明了“这张地图不能打玩家”时，什么目标都算"
 does = "开始还手；同一场里换了目标会再记一次"
 params = ["fight.healed_share"]
-
-[rules.fight.attack_q]
-group = "strike"
-uses = ["A", "C"]
-when = "目标已确认，离上次攻击够久，Q 的图标显示能用，能量够"
-does = "按 Q"
-params = ["fight.attack_every_s", "fight.q_energy"]
 
 [rules.fight.attack_basic]
 group = "strike"
 uses = ["A", "C"]
-when = "和按 Q 一样，但 Q 不能用、看不出能不能用，或者能量不够、读不出"
-does = "按空格键（普通攻击）"
-params = ["fight.attack_every_s", "fight.q_energy"]
+when = "目标是新的一只，或者这么久没有掉血"
+does = "按空格键（普通攻击），之后角色自己一直打"
+params = ["fight.attack_every_s", "fight.press_again_s"]
 
 [rules.fight.wait_effect]
 group = "hold"
 uses = ["A", "C"]
-when = "刚攻击过"
-does = "等到可以再攻击"
-params = ["fight.attack_every_s"]
+when = "已经按过，角色正在打"
+does = "不再按"
+params = ["fight.press_again_s"]
 
 [rules.fight.wait_target]
 group = "hold"
@@ -494,13 +487,6 @@ when = "自己的血量一直读不出"
 does = "停手：没有血量，其他停手规则都不管用"
 params = ["fight.unreadable_s"]
 
-[rules.fight.fight_low_hp]
-group = "stop"
-uses = ["C"]
-when = "自己的血量太低"
-does = "停手"
-params = ["fight.min_health"]
-
 [rules.fight.fight_map_not_allowed]
 group = "stop"
 uses = ["A", "C"]
@@ -510,7 +496,7 @@ does = "停手"
 [rules.fight.fight_too_long]
 group = "stop"
 uses = ["A", "C"]
-when = "和同一个目标打得太久；目标按血量上限区分，两只同种的怪合在一起算"
+when = "整场打得太久，换了目标也不重新计时"
 does = "停手"
 params = ["fight.max_fight_s"]
 
@@ -524,7 +510,7 @@ params = ["fight.no_target_s"]
 [rules.fight.fight_unknown_target]
 group = "stop"
 uses = ["A", "C"]
-when = "目标在档案里只是候选，或者一直没认出来"
+when = "目标在档案里只是候选，或者一直没认出来，所以可能是玩家；你注明了“这张地图不能打玩家”时不查"
 does = "停手"
 params = ["fight.unknown_target_s"]
 
@@ -570,9 +556,9 @@ params = ["defence.hold_s"]
 [rules.defence.fight_blocked]
 group = "defend_stop"
 uses = ["A", "C"]
-when = "在战斗中，但累计太久按不了键：有面板、读条、骑着坐骑、画面认不出、聊天框不能确定是关着的，或者目标框里是不会打人的动物（能量上限是零，单独计时，不管档案里认不认识）"
+when = "在战斗中，但累计太久按不了键：有面板、读条、骑着坐骑、画面认不出，或者聊天框不能确定是关着的"
 does = "这期间不按键，到时间就交还"
-params = ["defence.blocked_s", "defence.harmless_s"]
+params = ["defence.blocked_s"]
 
 [rules.defence.keys_refused]
 group = "defend_stop"
@@ -594,6 +580,33 @@ uses = ["A"]
 when = "战斗结束后，画面一直不稳定"
 does = "交还"
 params = ["defence.settle_timeout_s"]
+
+[rules.defence.stayed_down]
+group = "defend_stop"
+uses = ["A"]
+when = "倒下以后太久没有站起来"
+does = "交还"
+params = ["defence.down_max_s"]
+
+[rules.defence.no_health]
+group = "defend_stop"
+uses = ["C"]
+when = "血量是零，画面上也没有“将在几秒后自动站起来”：可能是真的死亡"
+does = "交还"
+params = ["defence.no_health_s"]
+
+[rules.defence.knocked_down]
+group = "defend_resume"
+uses = ["A", "C"]
+when = "画面上出现“将在几秒后自动站起来”"
+does = "不按键也不点击，等角色自己站起来；同一次授权里到了次数上限，授权失效"
+
+[rules.defence.up_again]
+group = "defend_resume"
+uses = []
+when = "提示和“正在站起来”的读条都消失了一段时间"
+does = "画面稳定后继续采矿"
+params = ["defence.up_s"]
 
 [rules.defence.fight_began]
 group = "defend_effect"
@@ -663,8 +676,8 @@ params = ["guard.interval_s", "guard.blind_s", "agent.tick_s"]
 
 [limits.fight_guard]
 name = "自卫时的守卫"
-about = "只管打开自卫的 agent 的租约：守卫自己读血量、自己计时，不用 agent 报的数。血量太低、整场太久（换了怪也不重新计）、血量读不出、地图不允许，都收回租约。守卫没有按时检查，或者依据的画面太旧，就不发攻击键；没有进游戏验证过"
-params = ["fight_guard.min_health", "fight_guard.max_fight_s", "fight_guard.max_unreadable_s", "fight_guard.over_s", "fight_guard.fresh_s", "fight_guard.key_frame_age_s"]
+about = "只管打开自卫的 agent 的租约：守卫自己读血量、自己计时，不用 agent 报的数。整场太久（换了怪也不重新计）、血量读不出、授权失效，都收回租约；只是授权到了时间，正在打的这一场可以打完。守卫没有按时检查，或者依据的画面太旧，就不发攻击键；没有进游戏验证过"
+params = ["fight_guard.max_fight_s", "fight_guard.max_unreadable_s", "fight_guard.over_s", "fight_guard.fresh_s", "fight_guard.key_frame_age_s"]
 
 [limits.self_defence]
 name = "自卫反击"
@@ -722,31 +735,31 @@ max_pan_px_s = ["画面平移最快", "像素/秒"]
 start_timeout_s = ["点击后最多等多久开始采", "秒"]
 
 [params.fight]
-attack_every_s = ["两次攻击至少间隔", "秒"]
-max_fight_s = ["和同一个目标最多打", "秒"]
-min_health = ["自己的血量低于", "%"]
+attack_every_s = ["两次按键至少间隔", "秒"]
+press_again_s = ["目标没掉血，多久再按一次", "秒"]
+max_fight_s = ["一场最多打", "秒"]
 no_effect_attacks = ["连续没效果", "次"]
 unknown_target_s = ["认不出目标最多等", "秒"]
 no_target_s = ["没有目标框最多等", "秒"]
 unreadable_s = ["血量读不出最多等", "秒"]
 over_s = ["光圈和目标框消失", "秒"]
-q_energy = ["按 Q 要的能量至少", ""]
 healed_share = ["目标血量跳高超过上限的这么多，算同种的另一只", "%"]
 
 [params.defence]
 hold_s = ["有目标框但没打起来，最多等", "秒"]
 blocked_s = ["按不了键累计最多", "秒"]
 own_click_s = ["开始前多久以内的点击算可能误点", "秒"]
-harmless_s = ["目标不会打人时，累计最多等", "秒"]
 max_fights = ["一次运行最多", "次战斗"]
 max_refused_keys = ["连续被拒绝", "次"]
 effect_s = ["攻击后最多等多久看效果", "秒"]
 settle_looks = ["画面连续稳定", "帧"]
 settle_px = ["平移不超过这么多算稳定", "像素"]
 settle_timeout_s = ["最多等画面稳定", "秒"]
+down_max_s = ["倒下后最多等", "秒"]
+up_s = ["提示和读条消失多久算站起来", "秒"]
+no_health_s = ["血量是零，也没有会站起来的提示，最多等", "秒"]
 
 [params.fight_guard]
-min_health = ["血量低于", "%"]
 max_fight_s = ["一场战斗合计最长", "秒"]
 max_unreadable_s = ["血量读不出最多", "秒"]
 over_s = ["连续看到没有战斗多久才算结束", "秒"]

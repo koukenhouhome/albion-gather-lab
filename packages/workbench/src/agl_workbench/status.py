@@ -291,8 +291,11 @@ class AuthorisationStatus(_Status):
     minutes: int | None = None
     left_s: float | None = None
     given_by: Literal["web", "conversation"] | None = None
+    no_players: bool = False
+    """The user said that no player can be attacked on this map."""
     end: str | None = None
-    """How it ended: `time_up`, `other_map`, `left_game`, `map_unread`, `withdrawn`. None while
+    """How it ended: `time_up`, `other_map`, `left_game`, `map_unread`, `withdrawn`,
+    `knocked_down`. None while
     it is in force, and just after its time was up."""
 
 

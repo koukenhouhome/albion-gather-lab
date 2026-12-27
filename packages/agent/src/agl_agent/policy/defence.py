@@ -4,6 +4,7 @@
     hold --`hold_s` without a fight (selected_only)--> hand_back
     fight --a stop condition, blocked, keys refused, too many fights--> hand_back
     settle --the picture does not come to rest (not_settled)--> hand_back
+    any of them --knocked down--> down --up again--> settle
 
 `FightMachine` (#139) says when to strike and when to stop. `Defence` adds what a run needs around
 it, as plain logic over looks:
@@ -11,13 +12,13 @@ it, as plain logic over looks:
 - **Gathering stands still** from the first look with a target frame or a glow until the picture has
   settled after the fight. A click is one short action, so none is left waiting then.
 - **What stops a key press**: anything the skill bar reports, a chat line that is not known to be
-  closed, a picture the tree does not know, a creature that cannot strike. While one lasts nothing
+  closed, a picture the tree does not know. While one lasts nothing
   is pressed, and after `blocked_s` the agent hands back instead of standing there being hit.
-- **A creature that cannot strike**: the target frame does not always show the attacker
-  (`recordings/i60/s14-04` files 902 to 914: an arsonist strikes, the frame shows a groundhog for 3
-  s). One whose energy has a maximum of 0, so far only the groundhog, is waited out for `harmless_s`
-  (user, 2026-12-25). Which of two creatures that both strike is doing it cannot be told: the one in
-  the frame is struck.
+- **The creature in the frame is struck**, also when another one strikes the player: which it is
+  cannot be told. A groundhog in the frame dies at once and makes room (user, 2026-12-27).
+- **Knocked down** (`agl_agent.state.knocked`): nothing is pressed or clicked until the character
+  has got up by itself; then gathering goes on. The workbench counts it for the authorisation. No
+  health without the words that it gets up again may be a death: hand back.
 - **What came of each attack** goes into the decision log, and with each fight whether the agent had
   clicked shortly before: a click meant for a node may hit a creature. That it is struck back at all
   the same is the user's decision (2026-12-25).
@@ -60,6 +61,7 @@ from agl_agent.policy.machine import GatherMachine, GatherParams, Mode, Note, Si
 from agl_agent.state import ENGAGED, GATHERING, OPERABLE
 from agl_agent.state.chat import ChatCheck, ChatLine, chat_line
 from agl_agent.state.combat import CombatWatcher, SkillBar, SkillBarLook
+from agl_agent.state.knocked import knocked_down
 from agl_agent.watchdog import transition_cause
 from agl_contracts import (
     DecisionKind,
@@ -90,6 +92,10 @@ class DefenceRule(StrEnum):
     ATTACK_UNSEEN = "attack_unseen"
     RESUME_GATHERING = "resume_gathering"
     NOT_SETTLED = "not_settled"
+    KNOCKED_DOWN = "knocked_down"
+    UP_AGAIN = "up_again"
+    STAYED_DOWN = "stayed_down"
+    NO_HEALTH = "no_health"
     CLICK_UNFINISHED_NODE = "click_unfinished_node"
 
 
@@ -102,26 +108,33 @@ class DefenceParams:
     """A click of the agent's this shortly before a fight goes into its record: it may have hit the
     creature. It is struck back at all the same (user, 2026-12-25)."""
     blocked_s: float = 2.0
-    harmless_s: float = 4.0
     max_fights: int = 10
     """Fights in one run, one more for every further creature in one of them; the next ends it."""
     max_refused_keys: int = 3
-    effect_s: float = 1.5
-    """An attack shows on the target 0.6 to 1.4 s after the key (docs/game/combat.md)."""
+    effect_s: float = 3.5
+    """An attack shows on the target 0.6 to 1.4 s after the key (docs/game/combat.md), later when
+    the character has to walk up to it."""
     settle_looks: int = 3
     """This many new frames in a row without movement: the picture is at rest."""
     settle_px: float = 2.0
     settle_timeout_s: float = 10.0
+    down_max_s: float = 120.0
+    """The one seen took 20 s, the user says about 60 (docs/game/combat.md)."""
+    up_s: float = 2.0
+    """Without the words and without the cast bar of getting up for this long: it stands."""
+    no_health_s: float = 2.0
 
     def __post_init__(self) -> None:
         times = (
             self.hold_s,
             self.own_click_s,
             self.blocked_s,
-            self.harmless_s,
             self.effect_s,
             self.settle_px,
             self.settle_timeout_s,
+            self.down_max_s,
+            self.up_s,
+            self.no_health_s,
         )
         if any(value <= 0 for value in times):
             raise ValueError("times and distances must be positive")
@@ -149,6 +162,8 @@ class Turn:
     finish: bool = False
     resumes: bool = False
     """Gathering starts again, on this very look."""
+    knocked_down: bool = False
+    """The character was knocked down just now."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,7 +174,10 @@ class DefenceSight:
     reading: HudReading
     target: TargetVerdict = UNKNOWN_TARGET
     map_allowed: bool = False
-    q_ready: bool | None = None
+    no_players: bool = False
+    """The user said that no player can be attacked on this map."""
+    down: bool = False
+    """The picture says that the character lies on the ground and will get up by itself."""
     busy: str | None = None
     """What the skill bar says is in the way of a key press."""
     chat: ChatLine = ChatLine.UNKNOWN
@@ -174,6 +192,7 @@ class DefenceMode(StrEnum):
     """Gathering's business."""
     HOLD = "hold"
     FIGHT = "fight"
+    DOWN = "down"
     SETTLE = "settle"
     FINISHED = "finished"
 
@@ -205,10 +224,9 @@ class Defence:
         self._held_ns: int | None = None
         """When a target frame without a fight was first seen. A frame that blinks does not start
         it again: only a fight does, or gathering going on."""
-        self._blocked_ns = {HARMLESS: 0, KEYS: 0}
-        """For how long keys were in vain, by what was in the way. Only a key that goes out, or
-        another fight, starts them again; a look without the glow or without the obstacle does
-        not."""
+        self._blocked_ns = 0
+        """For how long keys were in vain. Only a key that goes out, or another fight, starts it
+        again; a look without the glow or without the obstacle does not."""
         self._blocked_look: int | None = None
         """When the last look was, if something was in the way at it."""
         self._blows: list[_Blow] = []
@@ -216,6 +234,10 @@ class Defence:
         """Key presses refused in a row, also over several fights: only one sent clears it."""
         self._still = 0
         """New frames at rest in a row; any movement, known or not, starts it again."""
+        self._up_ns: int | None = None
+        """The first of the looks in a row that show the character standing after a fall."""
+        self._no_health_ns: int | None = None
+        """The first of the looks in a row that show no health at all."""
         self.unfinished: WorldPoint | None = None
         """The node gathering was after when it was interrupted."""
 
@@ -236,6 +258,7 @@ class Defence:
     def key_refused(self) -> None:
         """The input layer refused the last key press."""
         self._refused += 1
+        self.fight.not_sent()
 
     # --- one look ------------------------------------------------------------------------------
 
@@ -244,26 +267,22 @@ class Defence:
         if self._mode is DefenceMode.FINISHED:
             return Turn(holds=True, finish=True)
         now = sight.reading.ts.monotonic_ns
+        fallen = self._fallen(sight, now)
+        if fallen is not None:
+            return fallen
         # The bars may show the fight on a picture the tree does not know.
         engaged = ENGAGED in sight.snapshot.states or sight.reading.situation is Situation.FIGHTING
-        if self._mode in (DefenceMode.GATHER, DefenceMode.SETTLE) and engaged:
+        if self._mode in (DefenceMode.GATHER, DefenceMode.DOWN, DefenceMode.SETTLE) and engaged:
             if self._mode is DefenceMode.GATHER:
                 self.unfinished = None if sight.errand is None else sight.errand.target
             self._enter(DefenceMode.HOLD, now)
         blocked = self._what_blocks(sight)
-        # Nothing is pressed at a creature that cannot strike, so who it is does not matter: it is
-        # waited out for `harmless_s`, whatever the archive says.
-        target = (
-            replace(sight.target, standing=TargetStanding.CONFIRMED)
-            if _harmless(sight.reading)
-            else sight.target
-        )
         said = self.fight.step(
             FightSight(
                 sight.reading,
-                target,
+                sight.target,
                 sight.map_allowed,
-                sight.q_ready,
+                sight.no_players,
                 blocked,
                 sight.errand,
             )
@@ -287,8 +306,70 @@ class Defence:
                 return self._hold(sight, engaged, now)
             case DefenceMode.FIGHT:
                 return self._fight(sight, said, blocked, now)
+            case DefenceMode.DOWN:
+                return self._get_up(sight, now)
             case DefenceMode.SETTLE:
                 return self._settle(sight, now)
+
+    def _fallen(self, sight: DefenceSight, now: int) -> Turn | None:
+        """What a character on the ground, or without any health, leads to; None when it stands."""
+        hp = sight.reading.hp
+        if sight.down:
+            self._up_ns = self._no_health_ns = None
+            if self._mode is DefenceMode.DOWN:
+                down_s = (now - self._since_ns) / 1e9
+                if down_s <= self.params.down_max_s:
+                    return Turn(holds=True)
+                return self._hand_back(
+                    DefenceRule.STAYED_DOWN, f"on the ground for {down_s:.0f} s", sight
+                )
+            if self._mode is DefenceMode.GATHER:
+                self.unfinished = None if sight.errand is None else sight.errand.target
+            by = sight.target.name or "a creature the archive does not know"
+            if sight.reading.target is None:
+                by = "nobody in the target frame now"
+            self.fight.knocked_down()
+            self._blows.clear()
+            self._held_ns = None
+            self._enter(DefenceMode.DOWN, now)
+            note = self._note(
+                sight,
+                "knocked down, wait to get up",
+                f"{DefenceRule.KNOCKED_DOWN}: {by}; {self.fights} fights so far",
+                "the character gets up by itself",
+            )
+            return Turn(holds=True, decisions=(note,), knocked_down=True)
+        if hp is None or hp.current != 0:
+            self._no_health_ns = None
+            return None
+        if self._no_health_ns is None:
+            self._no_health_ns = now
+        gone_s = (now - self._no_health_ns) / 1e9
+        if gone_s < self.params.no_health_s:
+            return Turn(holds=True)
+        return self._hand_back(
+            DefenceRule.NO_HEALTH,
+            f"no health for {gone_s:.1f} s, and nothing says that the character gets up again",
+            sight,
+        )
+
+    def _get_up(self, sight: DefenceSight, now: int) -> Turn:
+        """The words are gone; wait for the cast bar of getting up to go as well."""
+        down_s = (now - self._since_ns) / 1e9
+        if OPERABLE not in sight.snapshot.states:
+            self._up_ns = None
+        elif self._up_ns is None:
+            self._up_ns = now
+        elif (now - self._up_ns) / 1e9 >= self.params.up_s:
+            self._up_ns = None
+            self._enter(DefenceMode.SETTLE, now)
+            why = f"{DefenceRule.UP_AGAIN}: {down_s:.0f} s after the fall"
+            return Turn(holds=True, decisions=(self._note(sight, "on its feet again", why),))
+        if down_s <= self.params.down_max_s:
+            return Turn(holds=True)
+        return self._hand_back(
+            DefenceRule.STAYED_DOWN, f"not on its feet {down_s:.0f} s after the fall", sight
+        )
 
     def _enter(self, mode: DefenceMode, now: int) -> None:
         self._mode = mode
@@ -296,18 +377,18 @@ class Defence:
         self._still = 0
 
     def _clear_blocked(self) -> None:
-        self._blocked_ns = {HARMLESS: 0, KEYS: 0}
+        self._blocked_ns = 0
         self._blocked_look = None
 
     def _what_blocks(self, sight: DefenceSight) -> str | None:
         cause = transition_cause(sight.snapshot)
         if cause is not None:
             return f"the picture is {cause.value}"
-        if _harmless(sight.reading):
-            return HARMLESS  # no key is wanted, so nothing else can be in its way
+        if sight.down:
+            return "the character lies on the ground"
         target = sight.reading.target
-        if target is not None and (target.hp.maximum is None or target.mp.maximum is None):
-            return "the target's bars are not read yet"  # nor whether it can strike
+        if target is not None and target.hp.maximum is None:
+            return "the target's health is not read yet"  # nor whether it is another one
         if sight.busy is not None:
             return sight.busy
         if sight.chat is not ChatLine.CLOSED:
@@ -337,16 +418,18 @@ class Defence:
         if reading.situation is not Situation.FIGHTING or reading.target is None:
             return "no fight with a target any more"
         if not now.map_allowed:
-            return "this map is not known to be one where fighting back is allowed"
+            return "the user has not authorised fighting on this map now, or it is not known"
         hp, target = reading.hp, reading.target.hp
         if hp is None or hp.current is None or not hp.maximum:
             return "own health cannot be read"
-        if hp.current / hp.maximum < self.params.fight.min_health:
-            return f"own health {hp.current}/{hp.maximum} is too low"
         was = None if before.reading.target is None else before.reading.target
+        # Where no player can be attacked, the archive may still be learning the name.
+        known = now.no_players or (
+            now.target.standing is TargetStanding.CONFIRMED
+            and now.target.name == before.target.name
+        )
         if (
-            now.target.standing is not TargetStanding.CONFIRMED
-            or now.target.name != before.target.name
+            not known
             or was is None
             or target.maximum != was.hp.maximum
             or reading.target.level != was.level
@@ -354,8 +437,6 @@ class Defence:
             return "another target, or one that is not recognised"
         if not target.current:
             return "the target is dead"
-        if press.key is FightKey.SKILL_Q and not now.q_ready:
-            return "Q is not ready any more"
         return None
 
     def _hold(self, sight: DefenceSight, engaged: bool, now: int) -> Turn:
@@ -385,7 +466,7 @@ class Defence:
                 DefenceRule.FIGHT_BLOCKED, "the fight rules have stopped already", sight
             )
         for note in said:
-            if note.rule is FightRule.FIGHT_START and blocked != HARMLESS:
+            if note.rule is FightRule.FIGHT_START:
                 self.fights += self._struck
                 self._struck = True
         if self.fights > self.params.max_fights:
@@ -420,15 +501,13 @@ class Defence:
         if blocked is None or sight.reading.situation is not Situation.FIGHTING:
             self._blocked_look = None
             return None
-        # One wait for everything but the harmless creature: what is in the way may change its
-        # name from look to look (a cast bar, then the icons' flash).
-        what = HARMLESS if blocked == HARMLESS else KEYS
-        if self._blocked_look is not None:  # whatever it was then, or no time adds up
-            self._blocked_ns[what] += now - self._blocked_look
+        # One wait for everything: what is in the way may change its name from look to look (a cast
+        # bar, then the icons' flash).
+        if self._blocked_look is not None:
+            self._blocked_ns += now - self._blocked_look
         self._blocked_look = now
-        lasted_s = self._blocked_ns[what] / 1e9
-        limit_s = self.params.harmless_s if what == HARMLESS else self.params.blocked_s
-        if lasted_s < limit_s:
+        lasted_s = self._blocked_ns / 1e9
+        if lasted_s < self.params.blocked_s:
             return None
         return self._hand_back(
             DefenceRule.FIGHT_BLOCKED,
@@ -511,7 +590,7 @@ class Defence:
                 note.key,
                 f"strike back with {note.key}",
                 note.reason,
-                "the target loses health within 1.5 s",
+                "the character strikes until the target is dead",
             )
         return self._note(sight, "in a fight, no key pressed", note.reason)
 
@@ -531,15 +610,6 @@ class Defence:
             "the user takes over",
         )
         return Turn(holds=True, decisions=(note,), finish=True)
-
-
-HARMLESS: Final = "the target frame shows a creature that cannot strike"
-KEYS: Final = "keys"
-"""Anything else that stops a key press."""
-
-
-def _harmless(reading: HudReading) -> bool:
-    return reading.target is not None and reading.target.mp.maximum == 0
 
 
 def _lost(before: Gauge | None, now: Gauge | None) -> int:
@@ -624,7 +694,16 @@ class DefenceIO(AgentIO, Protocol):
         ...
 
     def map_allowed(self) -> bool:
-        """Whether the player is known to be where self-defence is allowed."""
+        """Whether the user has authorised fighting where the player is known to be, or the fight
+        going on began while they had."""
+        ...
+
+    def no_players(self) -> bool:
+        """Whether the user said that no player can be attacked on this map."""
+        ...
+
+    def fell(self) -> None:
+        """The character was knocked down: count it for the authorisation."""
         ...
 
     def press(
@@ -691,6 +770,8 @@ class DefendingAgent:
                 sight = self._see(io, look, look.frame, shift, machine)
                 turn = self.defence.step(sight)
                 self._carry_out(io, look, turn, sight)
+                if turn.knocked_down:
+                    io.fell()
                 if turn.resumes:
                     machine.resume(self.defence.unfinished)
             # On a repeated frame the last turn still holds; without a picture gathering's own
@@ -725,7 +806,8 @@ class DefendingAgent:
             reading=reading,
             target=(io.target(frame, reading) if reading.target is not None else UNKNOWN_TARGET),
             map_allowed=io.map_allowed(),
-            q_ready=skills.q_ready,
+            no_players=io.no_players(),
+            down=knocked_down(frame),
             busy=skills.busy,
             chat=self._chat(frame),
             shift=shift,

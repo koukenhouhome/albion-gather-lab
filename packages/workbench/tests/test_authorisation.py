@@ -10,6 +10,7 @@ from agl_agent.zone.testing import draw_zone
 from agl_contracts import Actor
 from agl_workbench.authorisation import (
     MAX_AUTHORISED_MINUTES,
+    MAX_FALLS,
     UNREAD_S,
     AuthorisationError,
     AuthorisationLog,
@@ -222,6 +223,73 @@ def standing(rig: WorkbenchRig) -> str:
     return rig.workbench.status().authorisation.standing
 
 
+# --- knocked down, players, and a fight at the end of the time (#212) -----------------------------
+
+
+def test_the_fifth_fall_ends_it_and_a_new_one_counts_afresh(
+    held: Authorisations, sink: Sink
+) -> None:
+    assert held.fell() == 0  # none in force
+    give(held)
+    for number in range(1, MAX_FALLS):
+        assert held.fell() == number
+        assert held.standing(HOPE) is Standing.ALLOWED
+    held.fell()
+    assert (held.standing(HOPE), ends(sink)) == (Standing.NONE, [End.KNOCKED_DOWN])
+    give(held)
+    assert held.fell() == 1
+
+
+def test_only_a_fight_that_began_in_time_may_go_on_after_it(
+    held: Authorisations, clock: Clock
+) -> None:
+    before = clock.now
+    give(held, 1)
+    began = clock.now + 10**9
+    assert not held.may_finish(HOPE, began)  # the time is not up: `standing` answers
+    watch(held, clock, HOPE, 61)
+    assert held.may_finish(HOPE, began)
+    assert not held.may_finish(HOPE, None)
+    assert not held.may_finish(HOPE, clock.now)
+    assert not held.may_finish(HOPE, before - 1)
+    assert not held.may_finish(GROUND, began)
+    assert not held.may_finish(None, began)
+
+
+def test_no_other_end_lets_a_fight_go_on(held: Authorisations, clock: Clock) -> None:
+    give(held, 1)
+    began = clock.now
+    held.withdraw()
+    clock.advance(61)
+    assert not held.may_finish(HOPE, began)
+
+
+def test_that_no_player_can_be_attacked_is_said_and_recorded(
+    held: Authorisations, sink: Sink
+) -> None:
+    give(held)
+    assert not held.no_players()
+    held.give(HOPE, 60, "web", here=HOPE, no_players=True)
+    assert held.no_players()
+    assert [r.no_players for r in sink.records if r.event == "given"] == [False, True]
+
+
+def test_the_page_passes_on_that_no_player_can_be_attacked(
+    client: TestClient, rig: WorkbenchRig
+) -> None:
+    rig.see_game()
+    look(rig, HOPE)
+    token = client.get("/").text.split('"X-AGL-CSRF": "')[1].split('"')[0]
+    answer = client.post(
+        "/authorisation/give",
+        data={"map": HOPE, "minutes": "30", "no_players": "1"},
+        headers={"origin": BASE_URL, "x-agl-csrf": token, "hx-request": "true"},
+    )
+    assert answer.status_code == 200
+    assert rig.workbench.no_players()
+    assert "30 分钟，不能打玩家的地图" in client.get("/status").text
+
+
 def give_on_page(client: TestClient, name: str, minutes: str, **headers: str) -> tuple[int, str]:
     token = client.get("/").text.split('"X-AGL-CSRF": "')[1].split('"')[0]
     answer = client.post(
@@ -242,7 +310,10 @@ def test_given_on_the_page_it_lasts_until_the_map_changes(
     code, text = give_on_page(client, HOPE, "30")
     assert (code, "已授权" in text) == (200, True)
     assert rig.workbench.map_allowed()
-    assert "30 分钟，在网页给的，还剩 30 分钟" in client.get("/status").text
+    assert (
+        "30 分钟，可能有能攻击的玩家，只打认识的怪，在网页给的，还剩 30 分钟"
+        in client.get("/status").text
+    )
     look(rig, None, 2)
     assert (standing(rig), rig.workbench.map_allowed()) == ("suspended", False)
     assert "现在读不出地图名" in client.get("/status").text
