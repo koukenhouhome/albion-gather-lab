@@ -35,6 +35,7 @@ from agl_io.pointer import PointerPicture
 from agl_io.testing import GEOMETRY
 from agl_workbench.agent_host import AgentOutcome
 from agl_workbench.agent_task import RuleAgentTask
+from agl_workbench.authorisation import AuthorisationLog
 from agl_workbench.decisions import DecisionLog
 from agl_workbench.evidence import clip_dir
 from agl_workbench.reconcile import match, reconcile
@@ -388,6 +389,7 @@ def test_without_a_detector_the_agent_cannot_start(rig: WorkbenchRig) -> None:
         recordings_dir=rig.config.recordings_dir,
         avatars_dir=rig.config.avatars_dir,
         zones_dir=rig.config.zones_dir,
+        authorisations=AuthorisationLog(rig.config.authorisations_dir),
         background=False,
         no_detector="no detect group",
     )

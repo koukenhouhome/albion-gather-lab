@@ -1,10 +1,8 @@
 """Which zone the player is in, for the rest of the workbench (Issue #92).
 
-A thread of its own runs `agl_agent.zone.ZoneReader` on the newest frame every `LOOK_PERIOD_S`. Two
-questions can be asked at any time, and both fail closed:
-
-- `current()`: the zone, or None while it is unknown. The monster records ask it (#127).
-- `in_allowed_zone()`: whether the player is known to be where the agent may defend itself (#140).
+A thread of its own runs `agl_agent.zone.ZoneReader` on the newest frame every `LOOK_PERIOD_S`.
+`current()` can be asked at any time and fails closed: the zone, or None while it is unknown. The
+monster records ask it (#127), and so does the authorisation to fight (#210).
 
 An answer is never older than `STALE_S`: when frames stop coming, or this thread hangs, the zone is
 unknown. Unlike the fast look at the health bars this one may take its time, so what it learns and
@@ -27,7 +25,6 @@ from agl_agent.zone import (
     KnownZones,
     ZoneReader,
     built_in_zones,
-    in_allowed_zone,
 )
 from agl_contracts import ZoneProblem, ZoneReading
 from agl_io.capture import Frame
@@ -63,9 +60,11 @@ class ZoneMonitor:
         save_frame: Callable[[Frame], None] | None = None,
         now_ns: Callable[[], int] = time.monotonic_ns,
         wall: Callable[[], datetime.datetime] | None = None,
+        after_look: Callable[[], None] | None = None,
     ) -> None:
         """`recognizer` loads the text recogniser when a zone without a picture comes up;
-        `save_frame` keeps the frame of a line that cannot be read."""
+        `save_frame` keeps the frame of a line that cannot be read; the thread calls `after_look`
+        after every look, also after one without a new frame."""
         self._latest = latest
         self._store = store
         self._run_id = run_id
@@ -74,6 +73,7 @@ class ZoneMonitor:
         self._save_frame = save_frame
         self._now_ns = now_ns
         self._wall = wall or _local_now
+        self._after_look = after_look
         self._reader: ZoneReader | None = None
         """Made with the first look, so that a broken picture cannot stop the start."""
         self._look_lock = threading.Lock()
@@ -98,11 +98,6 @@ class ZoneMonitor:
             return None
         return reading
 
-    def in_allowed_zone(self) -> bool:
-        """Whether the player is known to be in a zone where self-defence is allowed
-        (`agl_agent.zone.SELF_DEFENCE_ZONES`). False while the zone is unknown."""
-        return in_allowed_zone(self.current())
-
     def status(self) -> ZoneStatus:
         """The last look, for the status and the pages: also why the zone is unknown."""
         with self._lock:
@@ -117,7 +112,6 @@ class ZoneMonitor:
             tier=None if now is None else now.tier,
             confidence=0.0 if now is None else now.confidence,
             source=None if now is None or now.source is None else str(now.source),
-            allowed=in_allowed_zone(now),
             unknown_because=why,
             text="" if reading is None else reading.text,
             age_s=None if reading is None else round(self._age_s(reading), 1),
@@ -142,6 +136,11 @@ class ZoneMonitor:
     def _loop(self) -> None:
         while not self._stop.wait(LOOK_PERIOD_S):
             self.look_once()
+            if self._after_look is not None:
+                try:
+                    self._after_look()
+                except Exception as error:  # the thread must live
+                    _warn(f"after the zone look: {type(error).__name__}: {error}")
 
     # --- one look ------------------------------------------------------------------------------
 

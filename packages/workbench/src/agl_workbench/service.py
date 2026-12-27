@@ -117,7 +117,17 @@ from pydantic import ValidationError
 
 from agl_agent.ocr import RecognizerFactory
 from agl_agent.policy import TICK_S, UNKNOWN_TARGET, DefenceParams, GatherParams, TargetVerdict
-from agl_agent.state import ENGAGED, FIGHTING, GAME_TREE, Classification, Scene, has_picture
+from agl_agent.state import (
+    CHARACTER_SELECT,
+    ENGAGED,
+    FIGHTING,
+    GAME_TREE,
+    LOADING,
+    LOGIN,
+    Classification,
+    Scene,
+    has_picture,
+)
 from agl_agent.state.combat import KeptBaseline, Watched
 from agl_agent.terrain import MapKeeper
 from agl_contracts import (
@@ -154,6 +164,12 @@ from agl_workbench.agent_host import AgentHost, AgentOutcome
 from agl_workbench.agent_task import AgentProgress, DetectorFactory, PointerReader, RuleAgentTask
 from agl_workbench.archive.known import KnownMonster
 from agl_workbench.archive.monitor import ArchiveMonitor
+from agl_workbench.authorisation import (
+    Authorisations,
+    AuthorisationSink,
+    GivenBy,
+    Standing,
+)
 from agl_workbench.avatars import AvatarFiles
 from agl_workbench.catalog import RunSettings
 from agl_workbench.change import changed_regions
@@ -185,7 +201,7 @@ from agl_workbench.recorder import Recorder, RecordingParams, Via
 from agl_workbench.screenshot import ImageFormat, Region, Screenshot, ScreenshotError, take
 from agl_workbench.self_defence import (
     GUARD_FRESH_S,
-    NOT_HERE,
+    NOT_AUTHORISED,
     FightGuard,
     SelfDefenceRefusedError,
     locked,
@@ -194,6 +210,7 @@ from agl_workbench.status import (
     PAUSE_ONLY,
     PAUSE_OR_CONSENT,
     AgentStatus,
+    AuthorisationStatus,
     CaptureStatus,
     ConsentClearStatus,
     FocusStatus,
@@ -212,6 +229,9 @@ from agl_workbench.zone_files import ZoneFiles
 from agl_workbench.zones import ZoneMonitor
 
 _MAX_DETAIL: Final = 200
+_LEFT_GAME: Final = frozenset({LOGIN, CHARACTER_SELECT, LOADING})
+"""On these screens the character is not on the authorised map any more, or may come back
+elsewhere."""
 _NO_LEASE: Final = Lease(lease_id="none", holder=Issuer.CLAUDE)
 """Presented when Claude holds no lease, so the controller refuses and audits the call."""
 GUARD_INTERVAL_S: Final = 0.1
@@ -271,6 +291,7 @@ class Workbench:
         recordings_dir: Path,
         avatars_dir: Path,
         zones_dir: Path,
+        authorisations: AuthorisationSink,
         fights_dir: Path | None = None,
         run_id: str | None = None,
         commit: str = "unknown",
@@ -293,7 +314,8 @@ class Workbench:
         `frames_dir` keeps the frames decisions cite, one directory per run (Issue #55);
         `recordings_dir` the recordings (Issue #68); `avatars_dir` the pictures of the player's
         portrait the fast look compares hits with (Issue #134); `zones_dir` the pictures of learned
-        zones (Issue #92); `fights_dir` what the counterattack rules would have done, kept nowhere
+        zones (Issue #92); `authorisations` keeps when the user allowed fighting (Issue #210);
+        `fights_dir` what the counterattack rules would have done, kept nowhere
         without it (Issue #139); `disk_free` replaces the free-space probe of the recorder and the
         status in tests; `alert` the beep when the game cannot be brought to the foreground (Issue
         #39); `detector` loads the agent's node detector, and `no_detector` says why there is none
@@ -380,7 +402,7 @@ class Workbench:
             None if fights_dir is None else FightLog(fights_dir, background=background),
             save_frame=self._save_fight_frame,
             target=self.target_verdict,
-            map_allowed=self.map_allowed,
+            map_allowed=self.map_known,
         )
         self._archive = (
             None
@@ -417,7 +439,9 @@ class Workbench:
             recognizer=recognizer,
             save_frame=self._save_unread_zone,
             now_ns=now_ns,
+            after_look=self.mind_authorisation,
         )
+        self._authorisations = Authorisations(authorisations, run_id=self._run_id, now_ns=now_ns)
 
     @property
     def background(self) -> bool:
@@ -507,9 +531,59 @@ class Workbench:
         standing = TargetStanding.CONFIRMED if known.confirmed else TargetStanding.CANDIDATE
         return TargetVerdict(standing, known.name)
 
+    def newest_frame(self) -> Frame | None:
+        """The newest frame, only to look at: it is not pinned."""
+        return self._eyes.latest()
+
+    def map_known(self) -> bool:
+        """Whether anybody knows where the player is. Enough for the shadow mode, which presses
+        nothing."""
+        return self._zones.current() is not None
+
     def map_allowed(self) -> bool:
-        """Whether the player is known to be where self-defence is allowed (Issue #92)."""
-        return self._zones.in_allowed_zone()
+        """Whether the user has authorised fighting where the player is known to be (Issue #210)."""
+        return self._authorisations.standing(self._zone_name()) is Standing.ALLOWED
+
+    @property
+    def authorisations(self) -> Authorisations:
+        """The user's authorisation to fight; `authorise_fighting` gives one."""
+        return self._authorisations
+
+    def authorise_fighting(
+        self, map_name: str, minutes: int, given_by: GivenBy, words: str = ""
+    ) -> AuthorisationStatus:
+        """The user allows fighting on this map for this long; raises `AuthorisationError` unless
+        the character is known to be there. It releases nothing by itself."""
+        self._authorisations.give(map_name, minutes, given_by, here=self._zone_name(), words=words)
+        return self.authorisation_status()
+
+    def withdraw_authorisation(self, detail: str = "") -> bool:
+        """End the authorisation; whether there was one. Always safe."""
+        return self._authorisations.withdraw(detail)
+
+    def mind_authorisation(self) -> None:
+        """End the authorisation when it no longer holds; the zone's thread calls this after every
+        look. Should a look fail, the map counts as unread."""
+        if self._authorisations.standing(None) is Standing.NONE:
+            self._authorisations.watch(None)  # writes down an end nobody has recorded yet
+            return
+        states = self.peek_state().result.states
+        self._authorisations.watch(self._zone_name(), left_game=not _LEFT_GAME.isdisjoint(states))
+
+    def authorisation_status(self) -> AuthorisationStatus:
+        view = self._authorisations.view()
+        standing = self._authorisations.standing(self._zone_name())
+        if view is None:
+            return AuthorisationStatus(standing=standing.value)
+        given = view.given
+        return AuthorisationStatus(
+            standing=standing.value,
+            map=given.map,
+            minutes=given.minutes,
+            left_s=round(view.left_s, 1),
+            given_by=given.given_by,
+            end=None if view.end is None else view.end.value,
+        )
 
     @property
     def archive(self) -> ArchiveMonitor | None:
@@ -519,7 +593,7 @@ class Workbench:
 
     @property
     def zones(self) -> ZoneMonitor:
-        """Which zone the player is in, and whether self-defence is allowed there (Issue #92)."""
+        """Which zone the player is in (Issue #92)."""
         return self._zones
 
     def _zone_name(self) -> str | None:
@@ -605,7 +679,7 @@ class Workbench:
         `SelfDefenceRefusedError`, starting nothing, while that is locked or where it is not
         allowed."""
         if self_defence:
-            why = locked() or (None if self.map_allowed() else NOT_HERE)
+            why = locked() or (None if self.map_allowed() else NOT_AUTHORISED)
             if why is not None:
                 raise SelfDefenceRefusedError(why)
         if self._detector is None:
@@ -897,8 +971,12 @@ class Workbench:
         defended = self._defended
         if defended is not None and defended[0] == lease and locked() is None:
             why = defended[1].look(frame, engaged, now)
-            if why is None and engaged and not self.map_allowed():
-                why = "the player is not known to be where self-defence is allowed"
+            if why is None:
+                standing = self._authorisations.standing(self._zone_name())
+                if standing is Standing.NONE:
+                    why = "the user's authorisation to fight has ended"
+                elif engaged and standing is not Standing.ALLOWED:
+                    why = "the map cannot be read, so nobody knows whether fighting is authorised"
             if why is None:
                 return None
             seen = f"self-defence ended by the guard: {why};"
@@ -974,6 +1052,7 @@ class Workbench:
             database=None if self._database is None else self._database.status(),
             archive=None if self._archive is None else self._archive.status(),
             zone=self._zones.status(),
+            authorisation=self.authorisation_status(),
             service=ServiceStatus(
                 commit=self._commit,
                 uptime_s=round((now - self._started_ns) / 1e9, 1),

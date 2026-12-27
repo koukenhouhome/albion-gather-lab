@@ -572,8 +572,7 @@ def zone_text(zone: ZoneStatus) -> str:
         ocr = f"：{zone.ocr_problem}" if zone.unknown_because == "no_ocr" else ""
         return f"未知：{why}{ocr}{read}"
     tier = "等级未知" if zone.tier is None else f"等级 {zone.tier}"
-    allowed = "可以自卫" if zone.allowed else "不能自卫"
-    return f"{zone.name}（{tier}），置信度 {zone.confidence:.2f}，{allowed}"
+    return f"{zone.name}（{tier}），置信度 {zone.confidence:.2f}"
 
 
 def combat_lines(

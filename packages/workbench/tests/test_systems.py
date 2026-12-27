@@ -7,14 +7,16 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
 from agl_agent.nodes import RawDetection
 from agl_agent.policy import GatherParams
+from agl_agent.state.chat import CHANNEL_RECT, HINT_RECT, reference
 from agl_agent.state.combat.testing import draw_hud
 from agl_io.input import InputController, SafetyConfig
-from agl_io.testing import CLIENT
+from agl_io.testing import CLIENT, GEOMETRY
 from agl_workbench import __main__, systems, web
 from agl_workbench.catalog import RULES, CatalogError
 from agl_workbench.knowledge import TABS
@@ -313,6 +315,24 @@ def test_the_time_since(ago: datetime.timedelta, text: str) -> None:
     assert ago_text(NOON - ago, NOON) == text
 
 
+def test_the_chat_line_is_shown_as_the_rules_see_it(rig: WorkbenchRig, client: TestClient) -> None:
+    def now() -> str:
+        return client.get("/systems/state").text
+
+    rig.see_game()
+    pixels = np.zeros((GEOMETRY.height, GEOMETRY.width, 4), np.uint8)
+    rig.push(pixels=pixels)
+    assert "当作可能开着，不按键" in now()
+    for rect, name, text in (
+        (CHANNEL_RECT, "chat_channel.png", "开着，或留着没发的字"),
+        (HINT_RECT, "chat_hint.png", "关着"),
+    ):
+        area = np.s_[rect.y : rect.y + rect.height, rect.x : rect.x + rect.width, :3]
+        pixels[area] = reference(name)[..., None]
+        rig.push(pixels=pixels)
+        assert text in now()
+
+
 # --- criteria 8 and 9 ---------------------------------------------------------------------------
 
 
@@ -333,7 +353,7 @@ def test_the_fight_rules_are_marked_as_shadow_mode(rig: WorkbenchRig, client: Te
         "0.3 秒",
     ]
     assert "没有启用数据库，认不出目标" in limits["self_defence"].now.detail
-    assert "不在允许反击的地图" in limits["self_defence"].now.detail
+    assert "没有你的打怪授权" in limits["self_defence"].now.detail
 
 
 def test_the_limits_follow_the_input_layer(rig: WorkbenchRig) -> None:

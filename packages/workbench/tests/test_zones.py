@@ -66,39 +66,38 @@ def database(db: DatabaseRig) -> Iterator[Database]:
     database.close()
 
 
-# --- the two questions --------------------------------------------------------------------------
+# --- the question -----------------------------------------------------------------------------
 
 
-def test_the_zone_and_whether_it_allows_self_defence(seeing: WorkbenchRig) -> None:
+def test_the_zone_is_known_after_three_looks(seeing: WorkbenchRig) -> None:
     zones = seeing.workbench.zones
-    assert (zones.current(), zones.in_allowed_zone()) == (None, False)  # before the first look
+    assert zones.current() is None  # before the first look
     for _ in range(2):
         look(seeing, HOPE)
-        assert (zones.current(), zones.in_allowed_zone()) == (None, False)
+        assert zones.current() is None
     look(seeing, HOPE)
     current = zones.current()
     assert current is not None
     assert (current.name, current.tier) == (HOPE, 3)
-    assert zones.in_allowed_zone()
 
     look(seeing, None)
-    assert (zones.current(), zones.in_allowed_zone()) == (None, False)
+    assert zones.current() is None
     for _ in range(3):
         look(seeing, GROUND)
     current = zones.current()
     assert current is not None
-    assert (current.name, zones.in_allowed_zone()) == (GROUND, False)
+    assert current.name == GROUND
 
 
 def test_an_old_picture_is_no_answer(seeing: WorkbenchRig) -> None:
     for _ in range(3):
         look(seeing, HOPE)
     seeing.clock.advance(STALE_S - 0.1)
-    assert seeing.workbench.zones.in_allowed_zone()
+    assert seeing.workbench.zones.current() is not None
     seeing.clock.advance(0.2)
     zones = seeing.workbench.zones
     zones.look_once()  # the same frame: nothing new to say
-    assert (zones.current(), zones.in_allowed_zone()) == (None, False)
+    assert zones.current() is None
     assert zones.status().unknown_because == "no_picture"
 
 
@@ -124,10 +123,10 @@ def test_a_failing_look_leaves_the_zone_unknown(
     for _ in range(3):
         look(seeing, HOPE)
         monitor.look_once()
-    assert monitor.in_allowed_zone()
+    assert monitor.current() is not None
     failing = True
     assert (monitor.look_once(), monitor.look_once()) == (None, None)
-    assert not monitor.in_allowed_zone()
+    assert monitor.current() is None
     assert monitor.status().problem == "RuntimeError: no frame"
     assert capsys.readouterr().err.count("the zone look failed") == 1  # said once, not each time
     failing = False
@@ -265,7 +264,6 @@ def test_the_page_says_the_zone_or_why_not(client: TestClient, rig: WorkbenchRig
         look(rig, HOPE)
     text = client.get("/").text
     assert "Prospector&#39;s Hope（等级 3）" in text
-    assert "可以自卫" in text
 
 
 def test_the_thread_looks_on_its_own(seeing: WorkbenchRig) -> None:

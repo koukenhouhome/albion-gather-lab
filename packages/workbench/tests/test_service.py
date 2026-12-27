@@ -153,8 +153,8 @@ def test_the_page_shows_the_lamps_and_offers_no_way_to_clear(
         assert text in page
     # The stop button, the two quick recording buttons (Issue #154) and the agent's two
     # (Issue #89); none of them clears the stop.
-    assert page.count("<button") == 5
-    assert page.count("<form") == 2
+    assert page.count("<button") == 7
+    assert page.count("<form") == 3
     assert "紧急停止" in page
     posts = set(re.findall(r'(?:hx-post|action)="([^"]+)"', page))
     assert posts == {
@@ -163,6 +163,8 @@ def test_the_page_shows_the_lamps_and_offers_no_way_to_clear(
         "/recording/stop",
         "/agent/start",
         "/agent/stop",
+        "/authorisation/give",
+        "/authorisation/withdraw",
     }
 
 
@@ -201,6 +203,7 @@ def test_get_status_returns_every_group(rig: WorkbenchRig, client: TestClient) -
         "database",
         "archive",
         "zone",
+        "authorisation",
         "service",
     }
     assert status["recording"] == {"active": None, "last": None}

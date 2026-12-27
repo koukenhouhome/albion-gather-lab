@@ -20,6 +20,7 @@ from typing import Final, Literal
 
 from agl_agent.policy import Mode
 from agl_agent.state import CALIBRATED_SIZE, GAME_TREE, WINDOW_LAYER
+from agl_agent.state.chat import ChatLine, chat_line
 from agl_contracts import HudReading, Issuer, LayerResult
 from agl_workbench.catalog import (
     Catalog,
@@ -311,7 +312,7 @@ class SystemsMonitor:
         blocked = no_picture(status)
         if blocked is not None:
             return dict.fromkeys(("figures", "hits", "monster_name", "zone", "chat_line"), blocked)
-        chat = Now("判不出来", "off", "一律当作可能开着，不按键")
+        chat = self._chat_now()
         zone = status.zone
         if zone.name is not None:
             zone_now = Now(zone.name, "on", zone_text)
@@ -350,6 +351,15 @@ class SystemsMonitor:
             "zone": zone_now,
             "chat_line": chat,
         }
+
+    def _chat_now(self) -> Now:
+        frame = self._workbench.newest_frame()
+        line = ChatLine.UNKNOWN if frame is None else chat_line(frame)
+        if line is ChatLine.CLOSED:
+            return Now("关着", "on")
+        if line is ChatLine.OPEN:
+            return Now("开着，或留着没发的字", "off", "不按键")
+        return Now("判不出来", "off", "当作可能开着，不按键")
 
     def _name_now(self, status: WorkbenchStatus, reading: HudReading) -> Now:
         archive = status.archive
@@ -418,8 +428,8 @@ class SystemsMonitor:
         ]
         if status.archive is None:
             why.append("没有启用数据库，认不出目标")
-        if not status.zone.allowed:
-            why.append("现在不在允许反击的地图，或者不知道在哪")
+        if status.authorisation.standing != "allowed":
+            why.append("这张地图现在没有你的打怪授权，或者读不出地图名")
         shadow = self._workbench.fight_shadow.view()
         if shadow.problem is not None:
             why.append(f"影子记录出错：{shadow.problem}")

@@ -92,11 +92,17 @@ def test_the_labels_are_the_detectors() -> None:
 def test_what_nobody_tested_does_not_claim_a_goal() -> None:
     """A level above `pending` names its score, and what only tuning sets have seen has none."""
     levels = {key: r.level for key, r in load_catalog().reliabilities()}
-    for key in ("game.channeling", "combat.selected", "combat.fighting", "figures", "hits"):
+    for key in (
+        "game.channeling",
+        "combat.selected",
+        "combat.fighting",
+        "figures",
+        "hits",
+        "chat_line",
+    ):
         assert levels[key] is Level.PENDING
     assert levels["tin_after"] is Level.WEAK
     assert levels["other_nodes"] is Level.UNSUPPORTED
-    assert levels["chat_line"] is Level.UNSUPPORTED  # until #142 records an open line
 
 
 def edited(tmp_path: Path, old: str, new: str) -> Path:

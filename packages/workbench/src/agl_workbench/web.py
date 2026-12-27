@@ -37,6 +37,7 @@ frame once however many pages ask; `get_status` does not run the tree, so the pa
 
 import datetime
 import json
+import math
 import secrets
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -58,6 +59,11 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agl_contracts import Actor, DecisionKind, Issuer
 from agl_workbench.agent_host import AgentBusyError
+from agl_workbench.authorisation import (
+    AUTHORISED_MINUTES,
+    MAX_AUTHORISED_MINUTES,
+    AuthorisationError,
+)
 from agl_workbench.browse import Thumbnails, clip_link, frame_view, select
 from agl_workbench.config import HOST, WorkbenchConfig
 from agl_workbench.evidence import KEEP_MARKER, frame_path
@@ -109,6 +115,7 @@ from agl_workbench.status import (
     NO_BACKUP_ROOT,
     PAUSE_OR_CONSENT,
     ArchiveStatus,
+    AuthorisationStatus,
     CaptureStatus,
     DatabaseStatus,
     FocusStatus,
@@ -591,7 +598,28 @@ AGENT_MODES: Final = {
     "settle": "打完了，等画面稳定",
 }
 SELF_DEFENCE_LOCKED: Final = "自卫反击还不能打开，要先在游戏里录像核对（#142），再由你同意"
-SELF_DEFENCE_NOT_HERE: Final = "这里不能打开自卫反击：当前地图不在允许清单里，或者认不出来"
+SELF_DEFENCE_NOT_HERE: Final = "这里不能打开自卫反击：这张地图没有你的打怪授权，或者认不出地图"
+GIVEN_BY: Final = {"web": "网页", "conversation": "对话"}
+AUTHORISATION_ENDS: Final = {
+    "time_up": "时间到了",
+    "other_map": "换了地图",
+    "left_game": "掉线、登出或在加载",
+    "map_unread": "连续读不出地图名（面板挡住、掉线）",
+    "withdrawn": "已撤回",
+}
+
+
+def authorisation_text(given: AuthorisationStatus) -> str:
+    """The user's authorisation to fight in words (Issue #210)."""
+    if given.map is None or given.given_by is None:
+        return "打怪授权：没有"
+    what = f"{given.map}，{given.minutes} 分钟，在{GIVEN_BY[given.given_by]}给的"
+    if given.end is not None or given.standing == "none":
+        why = AUTHORISATION_ENDS.get(given.end or "time_up", given.end)
+        return f"打怪授权：没有。上一次（{what}）已失效：{why}"
+    left = f"还剩 {math.ceil((given.left_s or 0) / 60)} 分钟"
+    pause = "" if given.standing == "allowed" else "，现在读不出地图名，暂停"
+    return f"打怪授权：{what}，{left}{pause}"
 
 
 def agent_text(status: WorkbenchStatus) -> str:
@@ -690,6 +718,7 @@ def create_routes(
             "problems": problems,
             "diagnosis": quiet,
             "agent": agent_text(status),
+            "authorisation": authorisation_text(status.authorisation),
             **decision,
         }
 
@@ -749,6 +778,8 @@ def create_routes(
             **status_context(status),
             **form_context(),
             "self_defence_locked": SELF_DEFENCE_LOCKED,
+            "authorised_minutes": AUTHORISED_MINUTES,
+            "authorised_minutes_max": MAX_AUTHORISED_MINUTES,
         }
         return templates.TemplateResponse(request, "index.html", context)
 
@@ -855,6 +886,35 @@ def create_routes(
             return answer(request, f"没有启动：{error}", 409)
         mode = "，被怪攻击时会还手" if self_defence else ""
         return answer(request, f"已启动：agent 会自己申请租约，开始找矿{mode}")
+
+    async def give_authorisation(request: Request) -> Response:
+        if (refusal := refused_write(request)) is not None:
+            return refusal
+        body = await request.body()
+        if len(body) > _MAX_FORM_BYTES:
+            return answer(request, "拒绝：表单太大", 413)
+        form = dict(parse_qsl(body.decode("utf-8", errors="replace")))
+        minutes = form.get("minutes", "")
+        if not (
+            minutes.isascii() and minutes.isdigit() and 1 <= int(minutes) <= MAX_AUTHORISED_MINUTES
+        ):
+            return answer(request, f"没有授权：时长要填 1 到 {MAX_AUTHORISED_MINUTES} 分钟", 422)
+        name = form.get("map", "").strip()
+        here = workbench.status().zone.name
+        if here is None:
+            return answer(request, "没有授权：现在读不出地图名", 409)
+        if name != here:
+            return answer(request, f"没有授权：角色现在在 {here}，不在 {name or '（没填）'}", 409)
+        try:
+            await run_in_threadpool(workbench.authorise_fighting, name, int(minutes), "web")
+        except AuthorisationError as error:
+            return answer(request, f"没有授权：{error}", 409)
+        return answer(request, f"已授权：在 {name} 打怪，{minutes} 分钟")
+
+    def withdraw_authorisation(request: Request) -> Response:
+        # Like the stop button: withdrawing is always safe, so no page token is needed.
+        ended = workbench.withdraw_authorisation("button on the status page")
+        return answer(request, "已撤回打怪授权" if ended else "现在没有打怪授权")
 
     def stop_agent(request: Request) -> Response:
         # Like the stop button: stopping is always safe, so no page token is needed.
@@ -1200,6 +1260,12 @@ def create_routes(
     )
     app.add_api_route("/recording/stop", stop_recording, methods=["POST"], response_model=None)
     app.add_api_route("/agent/start", start_agent, methods=["POST"], response_model=None)
+    app.add_api_route(
+        "/authorisation/give", give_authorisation, methods=["POST"], response_model=None
+    )
+    app.add_api_route(
+        "/authorisation/withdraw", withdraw_authorisation, methods=["POST"], response_model=None
+    )
     app.add_api_route("/agent/stop", stop_agent, methods=["POST"], response_model=None)
     app.add_api_route("/live", live_page, methods=["GET"], response_model=None)
     app.add_api_route("/live/state", live_fragment, methods=["GET"], response_model=None)

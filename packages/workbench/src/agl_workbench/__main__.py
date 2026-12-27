@@ -13,6 +13,7 @@ from agl_agent.ocr import load_recognizer
 from agl_io.input import AuditLog, SafetyConfig
 from agl_io.input.win32 import open_input_controller
 from agl_io.window import default_system
+from agl_workbench.authorisation import AuthorisationLog
 from agl_workbench.config import HOST, ConfigError, WorkbenchConfig, config_from_env
 from agl_workbench.db.database import Database
 from agl_workbench.db.files import DatabaseFiles
@@ -65,6 +66,7 @@ def open_workbench(config: WorkbenchConfig) -> Workbench:
         avatars_dir=config.avatars_dir,
         fights_dir=config.fights_dir,
         zones_dir=config.zones_dir,
+        authorisations=AuthorisationLog(config.authorisations_dir),
         commit=commit,
         detector=detector,
         no_detector=no_detector,
