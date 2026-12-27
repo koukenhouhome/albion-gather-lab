@@ -89,8 +89,8 @@ class AgentIO(Protocol):
         ...
 
     def click(self, look: Look, click: Click) -> Clicked:
-        """Record the decision, then click based on the look's frame. When `click.ground` says that
-        it is meant for the ground, look at what is under the pointer there first (#201)."""
+        """Record the decision, then click based on the look's frame. Look at what is under the
+        pointer there first (#201), on a node too: an animal may stand behind it (#203)."""
         ...
 
     def record(
@@ -265,7 +265,7 @@ def gather_step(
                     case Clicked.REFUSED:
                         machine.click_failed()
                     case Clicked.TAKEN:
-                        machine.click_failed(taken=True)
+                        machine.click_failed(taken=True, node=not decision.ground)
             case Note():
                 record(io, look, decision)
     return step

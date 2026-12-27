@@ -96,12 +96,22 @@ def agent_actions(rig: WorkbenchRig) -> list[InputAudit]:
     ]
 
 
+def done(rig: WorkbenchRig) -> list[str]:
+    """What the agent did, without what was refused."""
+    return [
+        a.intent.action.action_type
+        for a in agent_actions(rig)
+        if a.intent is not None and a.outcome is AuditOutcome.EXECUTED
+    ]
+
+
 def agent_decisions(rig: WorkbenchRig) -> list[DecisionRecord]:
     return [r for r in rig.decisions.records if r.decider is Issuer.AGENT]
 
 
 def clicked(rig: WorkbenchRig) -> None:
-    until(lambda: bool(agent_actions(rig)), "the agent never clicked")
+    """Until the click itself: the move before it, to look at the pointer, is an action too."""
+    until(lambda: "mouse_click" in done(rig), "the agent never clicked")
 
 
 def start_slow(rig: WorkbenchRig) -> None:
@@ -150,14 +160,18 @@ def test_the_agent_clicks_the_node_with_a_record_per_input(
 
     assert (stopped.outcome, stopped.running) == ("stopped", False)
     assert ready.controller.status().lease_holder is None  # stopping gives the lease back
-    (action,) = agent_actions(ready)
+    move, action = agent_actions(ready)  # it looks at the pointer first (Issue #203)
+    assert move.intent is not None
+    assert move.intent.action.action_type == "mouse_move"
     assert action.outcome is AuditOutcome.EXECUTED
     assert action.actor is Actor.AGENT
     assert action.intent is not None
     assert action.intent.action == MouseClick.model_validate(
         {"action_type": "mouse_click", "at": {"x": 1200, "y": 400}}
     )
-    (record,) = [r for r in agent_decisions(ready) if r.kind is DecisionKind.INPUT]
+    look, record = [r for r in agent_decisions(ready) if r.kind is DecisionKind.INPUT]
+    assert look.intent_id == move.intent.intent_id
+    assert look.reason.startswith(Rule.LOOK_FIRST)
     assert record.intent_id == action.intent.intent_id
     assert record.reason.startswith(Rule.CLICK_NEAREST_NODE)
     assert record.snapshot.frame == action.intent.based_on
@@ -170,7 +184,7 @@ def test_the_agent_clicks_the_node_with_a_record_per_input(
     today = datetime.date.today()
     result = reconcile(tmp_path, today, today, decider=Issuer.AGENT)
     assert result.clean
-    assert result.matched == 1
+    assert result.matched == 2
 
 
 def test_without_a_record_nothing_is_sent(ready: WorkbenchRig) -> None:
@@ -198,7 +212,7 @@ def test_a_target_plate_takes_the_lease_from_the_agent(ready: WorkbenchRig) -> N
     hand_back = agent_decisions(ready)[-1]
     assert hand_back.kind is DecisionKind.HAND_BACK
     assert hand_back.reason.startswith("lost_input: the lease was taken away (engaged")
-    assert len(agent_actions(ready)) == 1  # nothing after the target plate
+    assert done(ready) == ["mouse_move", "mouse_click"]  # nothing after the target plate
 
 
 def test_a_fight_without_a_target_plate_takes_the_lease_from_the_agent(
@@ -214,7 +228,7 @@ def test_a_fight_without_a_target_plate_takes_the_lease_from_the_agent(
     assert run is not None
     assert (run.outcome, run.reason) == (AgentOutcome.LOST_INPUT, Reason.ENGAGED.value)
     assert agent_decisions(ready)[-1].kind is DecisionKind.HAND_BACK
-    assert len(agent_actions(ready)) == 1
+    assert done(ready) == ["mouse_move", "mouse_click"]
 
 
 def test_the_guard_refuses_a_lease_taken_under_a_target_plate(ready: WorkbenchRig) -> None:
@@ -305,6 +319,23 @@ def test_ground_is_not_clicked_when_the_pointer_does_not_show_ground(
     assert agent_decisions(ready)[-1].reason.startswith(Rule.INPUT_REFUSED)  # not for ever
     matched = match(ready.audit.records, ready.decisions.records, decider=Issuer.AGENT)
     assert matched.clean  # a record for each move and each click
+
+
+@pytest.mark.parametrize("pointer", [pointer_over(Under.ENEMY), None])
+def test_a_node_is_not_clicked_when_the_pointer_shows_something_else(
+    ready: WorkbenchRig, pointer: PointerPicture | None
+) -> None:
+    """An antelope stood behind the node in `recordings/i201/s51-01` at 712.9 s: the click hit it
+    (Issue #203)."""
+    ready.pointer = pointer
+    ready.workbench.start_agent()
+    until(lambda: any(a.outcome == "rejected" for a in agent_actions(ready)), "never looked")
+    ready.workbench.stop_agent(Actor.USER, "test")
+    assert set(done(ready)) == {"mouse_move"}
+    refused = [a for a in agent_actions(ready) if a.outcome == "rejected"]
+    assert {a.reason for a in refused} == {Reason.SITUATION_CHANGED.value}
+    matched = match(ready.audit.records, ready.decisions.records, decider=Issuer.AGENT)
+    assert matched.clean
 
 
 def test_a_node_done_is_recorded_at_once_and_its_clip_saved_behind(ready: WorkbenchRig) -> None:

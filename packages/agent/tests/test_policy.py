@@ -1102,6 +1102,44 @@ def test_a_place_that_is_taken_counts_when_it_is_not_on_the_way_round() -> None:
     note(d.see(), DecisionKind.HAND_BACK, Rule.INPUT_REFUSED)
 
 
+def test_a_node_with_an_animal_at_it_is_left_alone_for_a_moment() -> None:
+    d = Driver()  # as in `recordings/i201/s51-01` at 712.9 s (#203)
+    both = [live(1100, 470), live(700, 300)]
+    assert click(d.see(both)).at == ClientPoint(x=1100, y=470)
+    d.machine.click_failed(taken=True, node=True)
+    assert click(d.see(both)).at == ClientPoint(x=700, y=300)  # the other one meanwhile
+
+    d = Driver()
+    click(d.see(both[:1]))
+    d.machine.click_failed(taken=True, node=True)
+    again = [s for s in d.run(2.5, both[:1]) if isinstance(s.decisions[0], Click)]
+    assert click(again[0]).at == ClientPoint(x=1100, y=470)  # and this one again
+
+
+def test_a_node_an_animal_stays_at_is_given_up_without_ending_the_run() -> None:
+    d = Driver()
+    tries = 0
+    for _ in range(200):
+        for decision in d.see([live(1100, 470)]).decisions:
+            if isinstance(decision, Click):
+                if decision.ground:
+                    d.machine.click_sent()
+                    continue
+                tries += 1
+                d.machine.click_failed(taken=True, node=True)
+            elif decision.kind is DecisionKind.HAND_BACK:
+                assert decision.reason.startswith(Rule.NO_NODES_IN_VIEW)
+    assert tries == d.params.max_occupied
+    assert d.machine.mode is Mode.FINISHED
+
+
+def test_an_animal_at_a_node_after_a_detour_does_not_count_as_a_refusal() -> None:
+    d = at_the_first_place((ClientPoint(x=960, y=620), ClientPoint(x=1200, y=700)))
+    click(d.see())
+    d.machine.click_failed(taken=True, node=True)
+    assert d.machine.mode is Mode.SEEK
+
+
 def test_only_clicks_on_a_node_are_not_meant_for_the_ground() -> None:
     d = Driver()
     assert not click(d.see([live(1300, 470)])).ground

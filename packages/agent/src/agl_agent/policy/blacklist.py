@@ -28,8 +28,10 @@ class Blacklist:
         self._radius = radius_px
         self._entries: list[Entry] = []
 
-    def add(self, place: WorldPoint, now_ns: int) -> None:
-        self._entries.append(Entry(place, now_ns + self._ttl_ns))
+    def add(self, place: WorldPoint, now_ns: int, ttl_s: float | None = None) -> None:
+        """Leave `place` alone, for `ttl_s` seconds instead of the usual time when given."""
+        ttl_ns = self._ttl_ns if ttl_s is None else round(ttl_s * 1e9)
+        self._entries.append(Entry(place, now_ns + ttl_ns))
 
     def blocks(self, place: WorldPoint, now_ns: int) -> bool:
         """Whether `place` is within the radius of an entry that has not expired."""

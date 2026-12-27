@@ -236,10 +236,9 @@ class WorkbenchIO(DefenceIO):
         frame = look.frame
         if frame is None or look.snapshot.frame is None:
             return Clicked.REFUSED  # nothing to base input on; the machine looks again
-        if not click.ground:
-            return _clicked(self._recorded(look, frame, MouseClick(at=click.at), click))
-        # Rest the pointer there first: the game changes it over what can be attacked (#201). The
-        # move is an action of its own, with a record and every check of the input layer.
+        # Rest the pointer there first: the game changes it over what can be attacked (#201), also
+        # where that stands behind the node to click (#203). The move is an action of its own, with
+        # a record and every check of the input layer.
         first = replace(
             click,
             decision="rest the pointer there before the click",
@@ -250,7 +249,7 @@ class WorkbenchIO(DefenceIO):
             return Clicked.REFUSED
         self._port.wait(POINTER_S)
         at = MouseClick(at=click.at)
-        return _clicked(self._recorded(look, frame, at, click, last_look=self._not_ground_there))
+        return _clicked(self._recorded(look, frame, at, click, last_look=self._why_not_there))
 
     def _recorded(
         self,
@@ -275,13 +274,13 @@ class WorkbenchIO(DefenceIO):
             self._port.focus_game()
         return self._execute(intent_id, frame, action, last_look=last_look)
 
-    def _not_ground_there(self) -> str | None:
+    def _why_not_there(self) -> str | None:
         """Why not to click where the pointer rests; None over ground, and over an ore: the way to
         one may end on it."""
         under = what_is_under(self._pointer())
         if under in (Under.GROUND, Under.RESOURCE):
             return None
-        return f"the pointer shows {under.value} there, not ground"
+        return f"the pointer shows {under.value} there, not ground or a node"
 
     def target(self, frame: Frame, reading: HudReading) -> TargetVerdict:
         return self._workbench.target_verdict(frame, reading)
