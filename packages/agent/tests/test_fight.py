@@ -1,6 +1,7 @@
 """The counterattack rules: every rule fires when it should and not a moment before (Issue #139)."""
 
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
 
 import pytest
 
@@ -54,7 +55,7 @@ class Game:
     target: tuple[int | None, int] | None = (480, 480)
     archive: TargetVerdict = POACHER
     map_allowed: bool = True
-    q_ready: bool | None = True
+    no_players: bool = False
     busy: str | None = None
     errand: Errand | None = None
     notes: list[tuple[float, FightNote]] = field(default_factory=list[tuple[float, FightNote]])
@@ -81,7 +82,7 @@ class Game:
             else TargetReading(hp=gauge(*target), mp=UNREAD, level=3, level_confidence=1.0),
         )
         sight = FightSight(
-            reading, self.archive, self.map_allowed, self.q_ready, self.busy, self.errand
+            reading, self.archive, self.map_allowed, self.no_players, self.busy, self.errand
         )
         new = self.machine.step(sight)
         self.notes += [(round((self.frame - 1) * LOOK_S, 2), note) for note in new]
@@ -120,7 +121,7 @@ def test_a_confirmed_attacker_is_struck_back_at_once(game: Game) -> None:
     assert start.key is None
     assert "偷猎者 level 3 480/480" in start.reason
     assert start.reason.startswith("fight_start: ")
-    assert (attack.rule, attack.key) == (FightRule.ATTACK_Q, FightKey.SKILL_Q)
+    assert (attack.rule, attack.key) == (FightRule.ATTACK_BASIC, FightKey.SPACE)
     assert game.machine.mode is FightMode.ATTACK
 
 
@@ -139,61 +140,63 @@ def test_the_name_may_take_a_moment(game: Game) -> None:
     assert [note.rule for note in game.watch(1.0)] == [FightRule.WAIT_TARGET]
     assert game.machine.mode is FightMode.IDENTIFY
     game.archive = POACHER
-    assert [note.rule for note in game.look()] == [FightRule.FIGHT_START, FightRule.ATTACK_Q]
+    assert [note.rule for note in game.look()] == [FightRule.FIGHT_START, FightRule.ATTACK_BASIC]
 
 
 # --- attacking -------------------------------------------------------------------------------
 
 
-def test_attacks_keep_their_distance_and_wait_for_the_effect(game: Game) -> None:
-    game.watch(3.0)
+def test_one_press_is_enough_while_the_target_loses_health(game: Game) -> None:
+    """The character goes on by itself until the target is dead (`recordings/i142/s27-09`)."""
+    for health in range(480, 0, -20):
+        game.target = (health, 480)
+        game.watch(1.0)
     attacks = [at for at, note in game.notes if note.key is not None]
-    assert attacks == pytest.approx([0.0, 0.7, 1.4, 2.1, 2.8])
-    rules = [rule for rule in game.rules() if rule is not FightRule.FIGHT_START]
-    assert rules == [FightRule.ATTACK_Q, FightRule.WAIT_EFFECT] * 5
+    assert attacks == [0.0]
+    assert game.rules() == [
+        FightRule.FIGHT_START,
+        FightRule.ATTACK_BASIC,
+        FightRule.WAIT_EFFECT,
+    ]
+
+
+def test_without_an_effect_it_is_pressed_again_after_a_while(game: Game) -> None:
+    game.watch(3.0)
+    game.target = (450, 480)  # at 3 s: the wait starts there
+    game.watch(10.0)
+    attacks = [at for at, note in game.notes if note.key is not None]
+    assert attacks == pytest.approx([0.0, 7.0, 11.0])
+
+
+def test_another_target_is_struck_at_once_but_never_faster_than_the_pace(game: Game) -> None:
+    game.watch(2.0)
+    for number in range(12):  # the frame goes back and forth on every look
+        game.target = (300, 480 + number % 2)
+        game.look()
+        game.look()
+    attacks = [at for at, note in game.notes if note.key is not None]
+    assert attacks[:2] == [0.0, 2.1]
+    assert all(b - a >= 0.7 - 1e-6 for a, b in pairwise(attacks))
 
 
 def test_the_effect_is_told_with_the_next_attack(game: Game) -> None:
     game.look()
     game.target = (311, 480)
-    attack = game.watch(0.7)[-1]
-    assert attack.rule is FightRule.ATTACK_Q
+    attack = game.watch(4.05)[-1]
+    assert attack.rule is FightRule.ATTACK_BASIC
     assert "169 lost since the last attack" in attack.reason
-    assert "unchanged since the last attack" in game.watch(0.7)[-1].reason
-
-
-@pytest.mark.parametrize(
-    ("q_ready", "energy", "why"),
-    [
-        (False, 352, "not ready"),
-        (None, 352, "cannot be judged"),
-        (True, 15, "energy 15 is below 16"),
-        (True, None, "energy cannot be read"),
-    ],
-)
-def test_without_q_it_is_the_basic_attack(
-    game: Game, q_ready: bool | None, energy: int | None, why: str
-) -> None:
-    game.q_ready, game.mp = q_ready, energy
-    attack = game.look()[-1]
-    assert (attack.rule, attack.key) == (FightRule.ATTACK_BASIC, FightKey.SPACE)
-    assert why in attack.reason
-
-
-def test_q_needs_no_more_energy_than_it_costs(game: Game) -> None:
-    game.mp = 16
-    assert game.look()[-1].rule is FightRule.ATTACK_Q
+    assert "unchanged since the last attack" in game.watch(4.0)[-1].reason
 
 
 def test_an_open_panel_is_waited_out(game: Game) -> None:
     """The inventory opened in the middle of a fight."""
     game.look()
     game.busy = "a panel is open (inventory_panel)"
-    notes = game.watch(3.0)
+    notes = game.watch(4.5)
     assert [note.rule for note in notes] == [FightRule.WAIT_EFFECT, FightRule.WAIT_BUSY]
     assert "inventory_panel" in notes[-1].reason
     game.busy = None
-    assert [note.rule for note in game.look()] == [FightRule.ATTACK_Q]
+    assert [note.rule for note in game.look()] == [FightRule.ATTACK_BASIC]
 
 
 def test_a_dead_target_is_not_struck(game: Game) -> None:
@@ -212,42 +215,38 @@ def test_without_the_glow_nobody_is_struck(game: Game) -> None:
 # --- stopping --------------------------------------------------------------------------------
 
 
-def test_low_health_stops_the_fight(game: Game) -> None:
-    """Struck down bit by bit: half is enough, less is not."""
-    health = FULL
-    while health - 29 >= FULL / 2:
-        health -= 29
-        game.hp = health
-        game.target = (max(1, health // 5), 480)
-        game.watch(0.25)
+def test_low_health_stops_no_fight(game: Game) -> None:
+    """Nobody may be there to take over (user, 2026-12-27)."""
+    game.look()
+    game.hp, game.target = 27, (100, 480)
+    game.watch(3.0)
     assert game.stop is None
-    game.hp = 1153  # 49.98%
-    (note,) = game.look()
-    assert (note.rule, note.stops, note.key) == (FightRule.FIGHT_LOW_HP, True, None)
-    assert "1153/2307" in note.reason
-    assert game.machine.mode is FightMode.STOPPED
+    game.target = (343, 343)  # and the next one is still struck back at
+    assert game.look()[-1].key is FightKey.SPACE
 
 
-def test_a_fight_that_takes_too_long_stops(game: Game) -> None:
-    game.watch(30.0)
+def test_a_fight_that_takes_too_long_stops_whatever_the_targets(game: Game) -> None:
+    for number in range(12):
+        game.target = (400 + number, 400 + number)
+        game.watch(10.0)
     assert game.stop is None
     game.watch(0.1)
-    assert game.stop == (30.05, FightRule.FIGHT_TOO_LONG)
+    assert game.stop == (120.05, FightRule.FIGHT_TOO_LONG)
 
 
 def test_attacks_without_effect_stop_the_fight(game: Game) -> None:
     for _ in range(4):
-        game.watch(0.7)
+        assert game.watch(4.0)[-1].rule is not FightRule.FIGHT_NO_EFFECT
         game.machine.attacked()
     assert game.stop is None
-    (note,) = game.watch(0.7)[-1:]
+    (note,) = game.watch(0.05)
     assert note.rule is FightRule.FIGHT_NO_EFFECT
     assert "4 attacks in a row" in note.reason
 
 
 def test_any_effect_starts_the_count_again(game: Game) -> None:
     for attack in range(20):
-        game.watch(0.7)
+        game.watch(4.0)
         game.machine.attacked()
         if attack % 3 == 2:
             assert game.target is not None
@@ -257,8 +256,27 @@ def test_any_effect_starts_the_count_again(game: Game) -> None:
 
 def test_attacks_nobody_sent_have_no_effect_to_miss(game: Game) -> None:
     """Shadow mode: the target keeps its health because no key was pressed."""
-    game.watch(10.0)
+    game.watch(60.0)
     assert game.stop is None
+
+
+@pytest.mark.parametrize("archive", [UNKNOWN_TARGET, CANDIDATE])
+def test_where_no_player_can_be_attacked_anything_is_struck_back_at(
+    game: Game, archive: TargetVerdict
+) -> None:
+    game.archive, game.no_players = archive, True
+    start, attack = game.look()
+    assert (start.rule, attack.key) == (FightRule.FIGHT_START, FightKey.SPACE)
+    game.watch(3.0)
+    assert game.stop is None
+
+
+def test_a_fall_ends_the_fight(game: Game) -> None:
+    game.watch(1.0)
+    game.machine.knocked_down()
+    assert game.machine.mode is FightMode.IDLE
+    game.glow, game.target = False, None
+    assert game.watch(3.0) == []
 
 
 def test_a_candidate_is_left_alone_at_once(game: Game) -> None:
@@ -277,12 +295,12 @@ def test_a_target_nobody_recognises_stops_after_two_seconds(game: Game) -> None:
     assert all(note.key is None for _, note in game.notes)
 
 
-def test_a_fight_without_a_target_frame_stops_after_two_seconds(game: Game) -> None:
+def test_a_fight_without_a_target_frame_stops_after_five_seconds(game: Game) -> None:
     game.target = None
-    game.watch(2.05)
+    game.watch(5.05)
     assert game.stop is None
     game.watch(0.1)
-    assert game.stop == (2.05, FightRule.FIGHT_NO_TARGET)
+    assert game.stop == (5.05, FightRule.FIGHT_NO_TARGET)
     assert game.rules() == [FightRule.WAIT_TARGET, FightRule.FIGHT_NO_TARGET]
 
 
@@ -325,15 +343,15 @@ def test_a_moment_without_numbers_is_no_reason_to_stop(game: Game) -> None:
 
 
 def test_after_a_stop_it_stays_silent_until_the_fight_is_over(game: Game) -> None:
-    game.hp = 1000
+    game.map_allowed = False
     game.watch(5.0)
-    assert game.rules() == [FightRule.FIGHT_LOW_HP]
-    game.hp = FULL  # recovered: still the user's fight
+    assert game.rules() == [FightRule.FIGHT_MAP_NOT_ALLOWED]
+    game.map_allowed = True  # allowed again: still the user's fight
     assert game.watch(5.0) == []
     game.glow, game.target = False, None
     assert [note.rule for note in game.watch(2.5)] == [FightRule.FIGHT_OVER]
     game.glow, game.target = True, (480, 480)
-    assert FightRule.ATTACK_Q in [note.rule for note in game.look()]
+    assert FightRule.ATTACK_BASIC in [note.rule for note in game.look()]
     assert game.machine.fights == 2
 
 
@@ -353,11 +371,11 @@ def test_the_fight_is_over_two_seconds_after_the_glow_and_the_target(game: Game)
 def test_a_gap_in_the_looks_is_not_two_quiet_seconds(game: Game, stopped: bool) -> None:
     """The look or the capture hung for 3 s and then missed the glow and the frame once. Nobody saw
     the fight end, so its time goes on, and a stop stays a stop."""
-    game.watch(20.0)
+    game.watch(110.0)
     if stopped:
-        game.hp = 1000
+        game.map_allowed = False
         game.look()
-        game.hp = FULL
+        game.map_allowed = True
     game.now += 3.0
     game.glow, game.target = False, None
     assert game.look() == ()
@@ -383,7 +401,7 @@ def test_a_glow_that_comes_back_goes_on_with_the_same_fight(game: Game) -> None:
 
 def test_a_target_frame_that_blinks_does_not_start_anything_again(game: Game) -> None:
     """In `recordings/i46/s4-04` the target frame is gone for a look in the middle of a fight."""
-    for _ in range(20):
+    for _ in range(80):
         game.target = (300, 480)
         game.watch(1.0)
         game.target = None
@@ -391,60 +409,37 @@ def test_a_target_frame_that_blinks_does_not_start_anything_again(game: Game) ->
     assert game.rules().count(FightRule.FIGHT_START) == 1
     game.target = (300, 480)
     game.watch(1.0)
-    assert game.stop == (30.05, FightRule.FIGHT_TOO_LONG)
+    assert game.stop == (120.05, FightRule.FIGHT_TOO_LONG)
 
 
-def test_the_next_attacker_is_checked_and_timed_on_its_own(game: Game) -> None:
+def test_the_next_attacker_is_checked_on_its_own(game: Game) -> None:
     game.watch(20.0)
     game.target, game.archive = (1302, 1302), UNKNOWN_TARGET
     assert all(note.key is None for note in game.watch(1.0))
     game.archive = TargetVerdict(TargetStanding.CONFIRMED, "残酷的割喉者")
-    assert [note.rule for note in game.look()] == [FightRule.FIGHT_START, FightRule.ATTACK_Q]
-    game.watch(28.5)
-    assert game.stop is None
-    game.watch(1.0)
-    assert game.stop is not None
-    assert game.stop[1] is FightRule.FIGHT_TOO_LONG
+    assert [note.rule for note in game.look()] == [FightRule.FIGHT_START, FightRule.ATTACK_BASIC]
     assert game.machine.fights == 1
 
 
-def test_the_next_attacker_of_the_same_kind_is_told_by_the_death_of_the_first(game: Game) -> None:
+def test_the_next_attacker_of_the_same_kind_is_struck_at_once(game: Game) -> None:
+    """The character only selects the next one, it does not strike it by itself (#199)."""
     game.target = (30, 480)
-    game.watch(20.0)
+    game.watch(1.0)
     game.target = (0, 480)
     game.look()
     game.target = None
     game.watch(0.5)
     game.target = (480, 480)
-    game.watch(20.0)
-    assert game.stop is None
-    assert game.rules().count(FightRule.FIGHT_START) == 2
+    assert [note.rule for note in game.look()] == [FightRule.FIGHT_START, FightRule.ATTACK_BASIC]
 
 
-def test_two_attackers_of_the_same_kind_share_the_time(game: Game) -> None:
-    """Two poachers at once in `recordings/i60/s14-04`: the target frame changes from one to the
-    other and back without going away, which must not start the time again and again."""
-    while game.stop is None:
-        for health in (100, 400):
-            game.target = (health, 480)
-            game.watch(0.5)
-        assert game.now < 200
-    assert game.stop == (30.05, FightRule.FIGHT_TOO_LONG)
-
-
-def test_two_of_a_kind_share_the_time_even_when_the_frame_blinks(game: Game) -> None:
-    """The target frame is gone for a look at every change from one to the other: neither has died,
-    so it is still the same fight against the same kind."""
-    while game.stop is None:
-        for health in (100, 400):
-            game.target = None
-            game.look()
-            game.target = (health, 480)
-            game.watch(0.5)
-        assert game.now < 200
-    assert game.stop[1] is FightRule.FIGHT_TOO_LONG
-    assert game.stop[0] < 31
-    assert game.rules().count(FightRule.FIGHT_START) == 1
+def test_a_healthier_one_of_the_same_kind_is_struck_though_nobody_saw_the_first_die(
+    game: Game,
+) -> None:
+    game.target = (30, 480)
+    game.watch(1.0)
+    game.target = (480, 480)
+    assert game.look()[-1].key is FightKey.SPACE
 
 
 @pytest.mark.parametrize("blinks", [False, True])
@@ -477,16 +472,13 @@ def test_the_other_one_of_a_kind_can_be_hurt(game: Game) -> None:
     assert game.stop is None
 
 
-def test_a_target_that_comes_back_keeps_its_time(game: Game) -> None:
+def test_a_target_that_comes_back_is_no_new_start(game: Game) -> None:
     """The target frame goes back and forth between two attackers (`recordings/i46/s4-03`)."""
-    while game.stop is None:
+    for _ in range(10):
         game.target = (600, 685)
         game.watch(1.0)
         game.target = (500, 543)
         game.watch(1.0)
-        assert game.now < 200
-    assert game.stop[1] is FightRule.FIGHT_TOO_LONG
-    assert game.stop[0] < 32
     assert game.rules().count(FightRule.FIGHT_START) == 2
 
 
@@ -498,10 +490,9 @@ def test_a_target_that_comes_back_keeps_its_time(game: Game) -> None:
     [
         {"attack_every_s": 0},
         {"max_fight_s": -1},
-        {"min_health": 0},
-        {"min_health": 1.0},
+        {"press_again_s": 0},
+        {"healed_share": 1.0},
         {"no_effect_attacks": 0},
-        {"q_energy": -1},
     ],
 )
 def test_settings_that_make_no_sense_are_refused(wrong: dict[str, float]) -> None:
@@ -513,7 +504,8 @@ def test_the_defaults_know_nobody_and_allow_nothing() -> None:
     sight = FightSight(HudReadingStub)
     assert sight.target.standing is TargetStanding.UNKNOWN
     assert not sight.map_allowed
-    assert sight.q_ready is None
+    assert not sight.no_players
+    assert not sight.known
     assert replace(sight, map_allowed=True).target.name is None
 
 

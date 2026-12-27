@@ -21,7 +21,7 @@ Columns:
 - **player idle**: the longest time the rules went on striking while the player did nothing;
 - **stopped**: which rule stopped, and when;
 - **wrong**: attacks that break the conditions, checked here once more from the records alone: the
-  target confirmed and shown, in a fight, own health known and high enough, not after a stop.
+  target confirmed and shown, in a fight, own health known, not after a stop.
 
 Exit status: 0 when no attack is wrong, 1 when one is, 2 when there is nothing to read.
 """
@@ -91,14 +91,14 @@ class Fight:
         seen = (_target_text(d) for d in self.decisions if d.reading.target is not None)
         return list(dict.fromkeys(text for text in seen if text is not None))
 
-    def wrong_attacks(self, params: FightParams) -> list[FightDecision]:
+    def wrong_attacks(self) -> list[FightDecision]:
         stop = self.stop
         return [
             attack
             for attack in self.attacks
             if attack.standing is not TargetStanding.CONFIRMED
             or attack.reading.situation is not Situation.FIGHTING
-            or not _healthy(attack.reading.hp, params.min_health)
+            or not _readable(attack.reading.hp)
             or (stop is not None and _at_ns(attack) >= _at_ns(stop))
         ]
 
@@ -125,13 +125,8 @@ def _at_ns(record: FightRecord) -> int:
     return record.reading.ts.monotonic_ns
 
 
-def _healthy(hp: Gauge | None, least: float) -> bool:
-    return (
-        hp is not None
-        and hp.current is not None
-        and bool(hp.maximum)
-        and (hp.current / hp.maximum >= least)
-    )
+def _readable(hp: Gauge | None) -> bool:
+    return hp is not None and hp.current is not None and bool(hp.maximum)
 
 
 def _target_text(decision: FightDecision) -> str | None:
@@ -248,7 +243,7 @@ def _row(fight: Fight, params: FightParams) -> tuple[str, ...]:
         f"{_seconds(fight, first_attack)} / {_seconds(fight, first_act)}",
         "-" if idle is None else f"{idle:.1f} s",
         "-" if stop is None else f"{stop.rule} {_seconds(fight, stop)}",
-        str(len(fight.wrong_attacks(params))),
+        str(len(fight.wrong_attacks())),
     )
 
 
@@ -358,7 +353,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for fight in found:
             print()
             print(details(fight))
-    return 1 if any(fight.wrong_attacks(params) for fight in found) else 0
+    return 1 if any(fight.wrong_attacks() for fight in found) else 0
 
 
 if __name__ == "__main__":

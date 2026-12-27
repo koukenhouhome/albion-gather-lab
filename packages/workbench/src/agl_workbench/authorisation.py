@@ -9,9 +9,17 @@ It names the map the character is on and ends for good when
 - the map has not been read for `UNREAD_S`: whatever hid it, a lost connection included, nobody
   knows any more where the character is.
 
+- the character was knocked down `MAX_FALLS` times: nobody may be there to see it go on and on.
+
 Until then an unread map only suspends it: `standing` says so, and nobody starts anything. It is
 kept in memory only, so a restarted workbench has none. Giving it is recorded before it counts and
 is refused when that fails; its end counts at once, recorded or not.
+
+When its time is up in the middle of a fight, that fight may still be fought to its end
+(`may_finish`): to stop is to stand there and be hit (user, 2026-12-27). No other end allows that.
+
+The user may add that no player can be attacked on the map (`no_players`). Only then may the agent
+strike back at a creature the archive does not know: elsewhere it may be a player (Issue #212).
 
 It is one condition of several. The lock (`agl_workbench.self_defence.RELEASED`) and every limit of
 the input layer stay as they are (ADR 0004, decision 5).
@@ -37,6 +45,8 @@ AUTHORISED_MINUTES: Final = 60
 MAX_AUTHORISED_MINUTES: Final = 480
 MAX_WORDS: Final = 500
 UNREAD_S: Final = 5.0
+MAX_FALLS: Final = 5
+"""Within one authorisation (#207)."""
 
 type GivenBy = Literal["web", "conversation"]
 
@@ -56,6 +66,7 @@ class End(StrEnum):
     MAP_UNREAD = "map_unread"
     WITHDRAWN = "withdrawn"
     REPLACED = "replaced"
+    KNOCKED_DOWN = "knocked_down"
 
 
 class AuthorisationError(RuntimeError):
@@ -76,6 +87,8 @@ class AuthorisationRecord(BaseModel):
     given_by: GivenBy
     words: str = ""
     """The user's own, when it was given in the conversation."""
+    no_players: bool = False
+    """The user said that no player can be attacked on this map."""
     end: End | None = None
     detail: str = ""
 
@@ -110,6 +123,7 @@ class Authorisation:
     given_by: GivenBy
     words: str
     given_ns: int
+    no_players: bool = False
 
     @property
     def until_ns(self) -> int:
@@ -146,13 +160,22 @@ class Authorisations:
         """Held for moments only: the guard asks for `standing` and must not wait for the disk."""
         self._given: Authorisation | None = None
         self._end: End | None = None
+        self._falls = 0
         self._read_ns = 0
         """When the map was last read as the authorised one."""
 
     def give(
-        self, map_name: str, minutes: int, given_by: GivenBy, *, here: str | None, words: str = ""
+        self,
+        map_name: str,
+        minutes: int,
+        given_by: GivenBy,
+        *,
+        here: str | None,
+        words: str = "",
+        no_players: bool = False,
     ) -> Authorisation:
-        """Authorise fighting on `map_name`, which must be where the character is (`here`)."""
+        """Authorise fighting on `map_name`, which must be where the character is (`here`).
+        `no_players`: the user said that no player can be attacked there."""
         words = words.strip()
         if not 1 <= minutes <= MAX_AUTHORISED_MINUTES:
             raise AuthorisationError(
@@ -169,7 +192,7 @@ class Authorisations:
         with self._change:
             now = self._now_ns()
             given = Authorisation(
-                secrets.token_hex(4), map_name, minutes, given_by, words, given_ns=now
+                secrets.token_hex(4), map_name, minutes, given_by, words, now, no_players
             )
             try:
                 self._sink.append(self._record(given, "given"))
@@ -178,6 +201,7 @@ class Authorisations:
             before = self._in_force()
             with self._lock:
                 self._given, self._end, self._read_ns = given, None, now
+                self._falls = 0
             if before is not None:
                 self._write_end(before, End.REPLACED, f"by {given.authorisation_id}")
             return given
@@ -186,6 +210,16 @@ class Authorisations:
         """End the one in force; whether there was one."""
         with self._change:
             return self._finish(End.WITHDRAWN, detail)
+
+    def fell(self) -> int:
+        """The character was knocked down once more; how often now. The last one ends it."""
+        with self._change:
+            if self._in_force() is None:
+                return self._falls
+            self._falls += 1
+            if self._falls >= MAX_FALLS:
+                self._finish(End.KNOCKED_DOWN, f"{self._falls} times")
+            return self._falls
 
     def watch(self, here: str | None, *, left_game: bool = False) -> None:
         """Take in where the character is (None: not known). Called twice a second."""
@@ -220,6 +254,24 @@ class Authorisations:
         if (now - read_ns) / 1e9 > UNREAD_S:
             return Standing.NONE
         return Standing.SUSPENDED if here is None else Standing.ALLOWED
+
+    def may_finish(self, here: str | None, since_ns: int | None) -> bool:
+        """Whether a fight that began at `since_ns` may go on although the time is up: it began
+        before that, and the character is still on the map."""
+        with self._lock:
+            given, end = self._given, self._end
+        return (
+            given is not None
+            and end in (None, End.TIME_UP)
+            and since_ns is not None
+            and given.given_ns <= since_ns < given.until_ns <= self._now_ns()
+            and here == given.map
+        )
+
+    def no_players(self) -> bool:
+        """Whether the user said so of the one in force, or of the last one."""
+        with self._lock:
+            return self._given is not None and self._given.no_players
 
     def view(self) -> AuthorisationView | None:
         """The one in force, or the last one of this run; None when none was ever given."""
@@ -270,6 +322,7 @@ class Authorisations:
             minutes=given.minutes,
             given_by=given.given_by,
             words=given.words,
+            no_players=given.no_players,
             end=end,
             detail=detail,
         )

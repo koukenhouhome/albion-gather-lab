@@ -4,7 +4,7 @@ its criteria."""
 import re
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
@@ -288,28 +288,9 @@ def test_every_maximum_and_the_one_in_use(site: Open, db: DatabaseRig) -> None:
     assert maxima == ["2307 / 352", "2307 / 319", "2305 / 351"], "the last seen first"
     assert ["现在用的" in r for r in shown] == [True, False, False]
     assert "HP <strong>2307</strong> / MP <strong>352</strong>" in html
-    assert "血量降到 <strong>1153</strong>" in html
-    assert "1152 或更少" in shown[2]
     assert "不是错误" in html
     picture = re.findall(r'src="(/knowledge/images/[^"]+)"', html)[0]
     assert opened.client.get(picture).status_code == 200
-
-
-def test_the_stop_line_is_the_setting_of_the_run(site: Open, db: DatabaseRig) -> None:
-    play(db)
-    opened = site()
-    machine = opened.rig.workbench.fight_shadow._machine  # pyright: ignore[reportPrivateUsage]
-    machine.params = replace(machine.params, min_health=0.4)
-    html = opened.page(CHARACTER)
-    assert "血量低于 40%" in html
-    assert "血量降到 <strong>922</strong>" in html
-
-
-@pytest.mark.parametrize("share", [0.5, 0.4, 0.3])
-@pytest.mark.parametrize("maximum", [1, 10, 2305, 2307])
-def test_the_stop_line_is_where_the_rule_stops(maximum: int, share: float) -> None:
-    line = knowledge.stop_health(maximum, share)
-    assert line / maximum < share <= (line + 1) / maximum
 
 
 def test_no_character_yet(site: Open) -> None:

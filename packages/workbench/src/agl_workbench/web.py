@@ -42,6 +42,7 @@ import secrets
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, Literal
 from urllib.parse import parse_qsl
@@ -595,6 +596,7 @@ AGENT_MODES: Final = {
     "finished": "已交还",
     "hold": "看到目标，先停下",
     "fight": "自卫反击中",
+    "down": "被打倒了，等站起来",
     "settle": "打完了，等画面稳定",
 }
 SELF_DEFENCE_LOCKED: Final = "自卫反击还不能打开，要先在游戏里录像核对（#142），再由你同意"
@@ -606,6 +608,7 @@ AUTHORISATION_ENDS: Final = {
     "left_game": "掉线、登出或在加载",
     "map_unread": "连续读不出地图名（面板挡住、掉线）",
     "withdrawn": "已撤回",
+    "knocked_down": "被打倒的次数到了上限",
 }
 
 
@@ -613,7 +616,8 @@ def authorisation_text(given: AuthorisationStatus) -> str:
     """The user's authorisation to fight in words (Issue #210)."""
     if given.map is None or given.given_by is None:
         return "打怪授权：没有"
-    what = f"{given.map}，{given.minutes} 分钟，在{GIVEN_BY[given.given_by]}给的"
+    players = "不能打玩家的地图" if given.no_players else "可能有能攻击的玩家，只打认识的怪"
+    what = f"{given.map}，{given.minutes} 分钟，{players}，在{GIVEN_BY[given.given_by]}给的"
     if given.end is not None or given.standing == "none":
         why = AUTHORISATION_ENDS.get(given.end or "time_up", given.end)
         return f"打怪授权：没有。上一次（{what}）已失效：{why}"
@@ -906,7 +910,15 @@ def create_routes(
         if name != here:
             return answer(request, f"没有授权：角色现在在 {here}，不在 {name or '（没填）'}", 409)
         try:
-            await run_in_threadpool(workbench.authorise_fighting, name, int(minutes), "web")
+            await run_in_threadpool(
+                partial(
+                    workbench.authorise_fighting,
+                    name,
+                    int(minutes),
+                    "web",
+                    no_players=form.get("no_players") == "1",
+                )
+            )
         except AuthorisationError as error:
             return answer(request, f"没有授权：{error}", 409)
         return answer(request, f"已授权：在 {name} 打怪，{minutes} 分钟")

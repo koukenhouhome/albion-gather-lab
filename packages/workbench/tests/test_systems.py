@@ -120,7 +120,7 @@ def test_the_settings_are_those_of_the_run(tmp_path: Path) -> None:
     rig = WorkbenchRig(tmp_path)
     rules = {r.name: r for f in view(rig).families for g in f.groups for r in g.rules}
     assert [s.value for s in rules["too_many_give_ups"].settings] == ["3 个"]
-    assert [s.value for s in rules["fight_low_hp"].settings] == ["50%"]
+    assert [s.value for s in rules["fight_too_long"].settings] == ["120 秒"]
     changed = replace(GatherParams(), max_give_ups=5, min_node_confidence=0.75)
     rig.workbench._agent_params = changed  # pyright: ignore[reportPrivateUsage]
     shown = view(rig)
@@ -278,7 +278,7 @@ def test_a_fight_rule_is_found_in_the_shadow_records(tmp_path: Path) -> None:
     record: dict[str, Any] = {
         "record_type": "fight_decision",
         "run_id": RUN_ID,
-        "rule": "fight_low_hp",
+        "rule": "fight_too_long",
         "captured_at": at.isoformat(),
         "reading": {"frame": {"frame_id": 42}},
     }
@@ -286,8 +286,8 @@ def test_a_fight_rule_is_found_in_the_shadow_records(tmp_path: Path) -> None:
     write(tmp_path / "f" / "fights-20261225.jsonl", json.dumps(record), json.dumps(act))
     last, problem = RuleHistory(tmp_path / "d", tmp_path / "f").update()
     assert problem is None
-    assert last["fight", "fight_low_hp"].at == datetime.datetime(2026, 12, 25, 11, 30)
-    assert last["fight", "fight_low_hp"].frame_id == 42
+    assert last["fight", "fight_too_long"].at == datetime.datetime(2026, 12, 25, 11, 30)
+    assert last["fight", "fight_too_long"].frame_id == 42
 
 
 def test_a_rule_of_self_defence_is_found_in_the_decision_log(tmp_path: Path) -> None:
@@ -338,15 +338,14 @@ def test_the_chat_line_is_shown_as_the_rules_see_it(rig: WorkbenchRig, client: T
 
 def test_the_fight_rules_are_marked_as_shadow_mode(rig: WorkbenchRig, client: TestClient) -> None:
     html = client.get("/systems/state").text
-    assert "反击：14 条，影子模式，只记录，不按键" in html
+    assert "反击：12 条，影子模式，只记录，不按键" in html
     limits = {limit.key: limit for limit in view(rig).limits}
     assert limits["self_defence"].now.text == "关闭，影子模式"
     assert "锁着，要求打开也会被拒绝" in limits["self_defence"].now.detail
-    assert "采矿途中自卫：10 条，锁着，现在打不开" in html
+    assert "采矿途中自卫：14 条，锁着，现在打不开" in html
     assert limits["fight_guard"].now.text == "用不到"
     assert [s.value for s in limits["fight_guard"].settings] == [
-        "50%",
-        "30 秒",
+        "125 秒",
         "2 秒",
         "2 秒",
         "0.5 秒前",

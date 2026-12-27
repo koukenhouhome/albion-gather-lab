@@ -179,12 +179,6 @@ def _recorded(directory: Path) -> _Recorded:
     )
 
 
-def stop_health(max_hp: int, share: float) -> int:
-    """The most health at which the counterattack rules stop; they compare in the same way
-    (`agl_agent.policy.fight`)."""
-    return next(hp for hp in range(max_hp, -1, -1) if hp / max_hp < share)
-
-
 def add_knowledge_routes(
     app: FastAPI,
     workbench: Workbench,
@@ -293,12 +287,7 @@ def add_knowledge_routes(
         except ArchiveUnreadableError as error:
             context |= {"unreadable": str(error)}
             return templates.TemplateResponse(request, "character.html", context)
-        share = workbench.settings.fight.min_health
-        context |= {
-            "characters": characters,
-            "share": share,
-            "stop_health": stop_health,
-        }
+        context |= {"characters": characters}
         return templates.TemplateResponse(request, "character.html", context)
 
     def zone_picture(zone_id: str) -> Response:

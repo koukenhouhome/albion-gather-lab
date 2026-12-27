@@ -139,7 +139,7 @@ def test_an_encounter_is_filed_under_the_current_map(start: Start, db: DatabaseR
     assert db.query("SELECT m.name FROM encounters e JOIN maps m USING (map_id)") == [(HOPE,)]
 
 
-ATTACKS = {FightRule.ATTACK_Q, FightRule.ATTACK_BASIC}
+ATTACKS = {FightRule.ATTACK_BASIC}
 
 
 def fight(rig: WorkbenchRig, zone: str) -> list[FightRule]:

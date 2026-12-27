@@ -277,7 +277,7 @@ class FightShadow:
             allowed = self._map_allowed()
             if reading.target is not None:
                 verdict = self._target(frame, reading)
-        notes = machine.step(FightSight(reading, verdict, allowed, bar.q_ready, bar.busy))
+        notes = machine.step(FightSight(reading, verdict, allowed, busy=bar.busy))
         if not fighting and machine.mode is FightMode.IDLE:
             return ()
         records: list[FightRecord] = [
