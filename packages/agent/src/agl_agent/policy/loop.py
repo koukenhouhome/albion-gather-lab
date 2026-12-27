@@ -50,7 +50,8 @@ from agl_io.capture import Frame
 TICK_S: Final = 0.25
 """How often the agent looks: as often as #88's recordings were taken (4 fps)."""
 TERRAIN_VAR: Final = "AGL_TERRAIN_DETOUR"
-"""1: go round obstacles by the parallax map first (#180). Off by default: an experiment."""
+"""0: do not go round obstacles by the parallax map (#180), only to the left and right. Anything
+else, or nothing, leaves it on: 25 of 27 detours led to the node in 30 minutes (#205)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +126,7 @@ class GatherAgent:
         self.params = params or GatherParams()
         self._tick_s = tick_s
         self._perf_ns = perf_ns
-        self._use_terrain = os.environ.get(TERRAIN_VAR) == "1"
+        self._use_terrain = os.environ.get(TERRAIN_VAR) != "0"
         self.machine: GatherMachine | None = None
         self.map: MapKeeper | None = None
         """The obstacle map while a run uses one, for the live page (Issue #183)."""
