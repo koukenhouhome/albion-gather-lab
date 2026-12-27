@@ -123,6 +123,7 @@ forbidden_modules = [
   "agl_agent.baseline_eval",
   "agl_agent.combat_eval",
   "agl_agent.state_eval",
+  "agl_agent.movers.evaluate",
   "agl_agent.node_done.__main__",
   "agl_agent.node_done.score",
   "agl_agent.nodes.__main__",
@@ -166,13 +167,15 @@ forbidden_modules = [
 ]
 
 # Issue #183: perception does not know the rules that use it. The rules import the obstacle map, so
-# the other direction would be a circle. `evaluate`, a tool, compares the map with a rule's colours.
+# the other direction would be a circle; the same holds for what moves (Issue #208). `evaluate`, a
+# tool, compares the map with a rule's colours.
 [[tool.importlinter.contracts]]
 name = "Issue #183 the obstacle map does not import the rules"
 type = "forbidden"
 source_modules = [
   "agl_agent.click_area",
   "agl_agent.motion",
+  "agl_agent.movers",
   "agl_agent.terrain.camera",
   "agl_agent.terrain.chart",
   "agl_agent.terrain.keeper",

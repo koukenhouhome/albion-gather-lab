@@ -222,6 +222,32 @@ Ultralytics（AGPL-3.0，精确固定版本，Dependabot 忽略）和 torch cu13
 - #188 改成闭合区域以后，同样 16 帧：漏认 7/78，误认 4/135，先试的一侧是地面 42/44；找路前算一次的中位数约 0.5 秒。各种做法的比较见 `docs/trials/2026-12-26-pixel-outline.md`。
 - 测试：`test_terrain.py` 用画出来的画面，CI 里运行；`test_terrain_real.py` 用真的卡住过的画面，没有录像时跳过。
 
+## 找出会动的东西（#208）
+
+`agl_agent.movers` 在角色站着时，框出画面上会动的东西：动物、人形的怪、别的玩家、坐骑。它只看画面，**不知道框里是什么，也不发送输入**；现在还没有别的代码用它（步骤见 #207）。
+
+```python
+from agl_agent.motion import PanEstimator
+from agl_agent.movers import MoverWatch, Unknown
+
+pan, watch = PanEstimator(), MoverWatch()
+for pixels, at_s in frames:
+    answer = watch.see(pixels, pan.update(pixels), at_s)
+    if not isinstance(answer, Unknown):
+        for mover in answer.found:
+            print(mover.box, mover.confidence, mover.idle_s)
+```
+
+- **做法**：比较连续三帧，中间一帧和前后两帧都不同的地方就是在动。最近 2 秒里动过的部分合成一个框。
+- **回答说的是倒数第二帧**：每秒 4 帧时，晚 0.25 秒；`Movers.at_s` 是那一帧的时间。
+- **置信度**：最近 2 秒里有多少次看到它在动；刚站住时最少按 4 次算，闪一下不会得到高分。
+- **`Unknown` 和空的回答不同**：角色在走、刚站住的头两帧、两帧隔得太久、画面大小不对时是 `Unknown`，表示不知道；空的表示没有东西在动。
+- **不看的地方**：界面、角色自己和它头上“锡矿 +3”飘字的位置。
+- **结果**（独立测试集 `movers_holdout_v2`）：动物和人形怪 39 只找到 38 只，30 个画面误报 7 个；土拨鼠 15 只找到 6 只。每帧的中位数 4 毫秒。
+- **局限**：游戏的影子效果要关着，开着时云影会变成大量误报；2 秒内完全不动的找不到；走路时不能用。做法、评测和误报的原因见 `docs/trials/2026-12-27-movers.md`。
+- 评测：`uv run python -m agl_agent.movers.evaluate <数据集目录> --misses`，数据集见 `docs/datasets/movers_holdout.md`。
+- 测试：`test_movers.py` 用画出来的画面，CI 里运行；`test_movers_real.py` 用独立测试集，没有数据时跳过。
+
 ## 自卫反击的规则（#139，影子模式）
 
 `agl_agent.policy.fight` 的 `FightMachine` 决定被怪攻击时怎么还手、什么时候停手（ADR 0001 第 7 条）。它是单独的一个状态机，和 `GatherMachine` 并排：**只说“打算按什么”，不发输入**，也没有打开按键的开关。采矿的状态机没有变，看到 `engaged` 仍然交还；真正按键和打完回去采矿见下面“采矿途中自卫”（#140），现在锁着打不开。现在由工作台的影子模式运行（`docs/WORKBENCH.md`“反击影子”）。
