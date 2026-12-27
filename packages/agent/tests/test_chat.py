@@ -3,7 +3,14 @@
 import numpy as np
 import pytest
 
-from agl_agent.state.chat import CHANNEL_RECT, HINT_RECT, ChatLine, chat_line, reference
+from agl_agent.state.chat import (
+    CHANNEL_RECT,
+    FOLDED_RECT,
+    HINT_RECT,
+    ChatLine,
+    chat_line,
+    reference,
+)
 from agl_agent.state.feature import ClientRect
 from agl_contracts import ClientGeometry
 from agl_io.capture import Pixels
@@ -46,7 +53,14 @@ def test_half_the_hint_is_not_the_hint() -> None:
     assert judge(pixels) is ChatLine.OPEN
 
 
-def test_without_the_pinned_chat_nobody_knows() -> None:
+@pytest.mark.parametrize("seen_through", [0.0, 0.1])
+def test_the_folded_chat_is_closed(seen_through: float) -> None:
+    pixels = scene()
+    put(pixels, FOLDED_RECT, "chat_folded.png", seen_through)
+    assert judge(pixels) is ChatLine.CLOSED
+
+
+def test_without_any_of_them_nobody_knows() -> None:
     assert judge(scene()) is ChatLine.UNKNOWN
 
 

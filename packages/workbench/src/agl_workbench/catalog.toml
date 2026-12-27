@@ -180,8 +180,8 @@ reliability = { level = "few", score = "3 张地图", plan = "#142", evidence = 
 [items.chat_line]
 system = "C"
 name = "聊天框输入栏"
-about = "看到“在这里输入文字”才算关着，其余一律不按键"
-note = "只在聊天框固定显示时能判断；不固定时打开是什么样子还没有录，一律不按键"
+about = "看到“在这里输入文字”，或者收起后的“聊天”按钮，才算关着，其余一律不按键"
+note = "录像只有白天的，都是“说话”频道"
 reliability = { level = "pending", plan = "#210", evidence = ["docs/game/client.md", "docs/modules/agent.md"], date = 2026-12-27 }
 
 # --- detections that only help the rules ---------------------------------------------------------
