@@ -30,11 +30,11 @@ STILL_PX: Final = 0.8
 """The picture stands when it moved less than this since the last frame."""
 MAX_GAP_S: Final = 0.6
 """Frames further apart than this are not compared: the light and the clouds change too."""
-MIN_CHANGE: Final = 12
+MIN_CHANGE: Final = 6
 """A pixel changed when its grey value differs by more than this (of 255)."""
 JOIN_PX: Final = 36
 """Changed pixels this close (client pixels) belong to one thing: a leg and the body."""
-MIN_AREA_PX: Final = 500
+MIN_AREA_PX: Final = 250
 """Less change than this (client pixels, before joining) is a blade of grass or a spark."""
 YIELD_TEXT: Final = (905, 170, 1030, 335)
 """Where "tin ore +3" floats up over the character while it gathers (x1, y1, x2, y2). Nothing is
