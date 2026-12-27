@@ -51,12 +51,12 @@ def answer(monkeypatch: pytest.MonkeyPatch, target: TargetCheck) -> None:
         return True
 
     monkeypatch.setattr(Workbench, "target_verdict", verdict)
-    monkeypatch.setattr(Workbench, "map_allowed", allowed)
+    monkeypatch.setattr(Workbench, "map_known", allowed)
 
 
 @pytest.fixture
 def answered(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> WorkbenchRig:
-    """A workbench whose shadow mode knows the target and is on an allowed map: the rules want to
+    """A workbench whose shadow mode knows the target and knows the map: the rules want to
     attack with everything they have."""
     answer(monkeypatch, known)
     return WorkbenchRig(tmp_path)

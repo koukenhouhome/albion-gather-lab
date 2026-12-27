@@ -38,6 +38,30 @@
     {% if status.agent.self_defence_locked %}
     <p class="note">{{ self_defence_locked }}。勾选后启动会被拒绝。</p>
     {% endif %}
+    <form class="agent-controls" hx-post="/authorisation/give" hx-target="#agent-result">
+      <label
+        >打怪授权：地图
+        <input name="map" required maxlength="64" value="{{ status.zone.name or '' }}"
+      /></label>
+      <label
+        >分钟
+        <input
+          type="number"
+          name="minutes"
+          required
+          min="1"
+          max="{{ authorised_minutes_max }}"
+          value="{{ authorised_minutes }}"
+      /></label>
+      <button type="submit">授权</button>
+      <button type="button" hx-post="/authorisation/withdraw" hx-target="#agent-result">
+        撤回授权
+      </button>
+    </form>
+    <p class="note">
+      地图名要和角色现在所在的地图一样。换地图、到时间、掉线、连续 5
+      秒读不出地图名时失效，要重新授权。授权不会启动 agent，也不会解除上面的锁。
+    </p>
     <p id="agent-result" role="status"></p>
   </section>
   <section class="column recording" aria-labelledby="recording-title">

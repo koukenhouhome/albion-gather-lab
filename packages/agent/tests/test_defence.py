@@ -287,8 +287,7 @@ def test_an_attack_goes_out_once_the_way_is_clear(game: Game) -> None:
     assert len(game.pressed) == 1
 
 
-def test_the_chat_line_cannot_be_judged_yet() -> None:
-    """Until #142 records an open line, no picture may allow a key press."""
+def test_a_picture_without_the_chat_allows_no_key() -> None:
     frame = make_frame(1, 0, GEOMETRY)
     assert chat_line(frame) is ChatLine.UNKNOWN
 

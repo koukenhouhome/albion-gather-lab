@@ -333,7 +333,7 @@ def test_the_fight_rules_are_marked_as_shadow_mode(rig: WorkbenchRig, client: Te
         "0.3 秒",
     ]
     assert "没有启用数据库，认不出目标" in limits["self_defence"].now.detail
-    assert "不在允许反击的地图" in limits["self_defence"].now.detail
+    assert "没有你的打怪授权" in limits["self_defence"].now.detail
 
 
 def test_the_limits_follow_the_input_layer(rig: WorkbenchRig) -> None:

@@ -37,8 +37,11 @@ TOOL_CALLS: dict[str, dict[str, Any]] = {
     # The rule agent (Issue #89): its own lease is refused while the stop is on, so it ends.
     "start_agent": {},
     "stop_agent": {},
+    # The user's authorisation to fight (Issue #210): refused here, no map is known.
+    "authorise_fighting": {"map": "Prospector's Hope", "words": "clear", "minutes": 5},
+    "withdraw_authorisation": {},
 }
-REFUSED_WHILE_STOPPED = {"acquire_input"}
+REFUSED_WHILE_STOPPED = {"acquire_input", "authorise_fighting"}
 """Tools that answer with an error while the stop is on; the others answer normally."""
 ROUTES = {
     ("/", "GET"),
@@ -76,6 +79,8 @@ ROUTES = {
     ("/knowledge/character", "GET"),
     ("/agent/start", "POST"),  # Issue #89: needs the page token and our Origin
     ("/agent/stop", "POST"),
+    ("/authorisation/give", "POST"),  # Issue #210: needs the page token and our Origin
+    ("/authorisation/withdraw", "POST"),
     ("/mcp", "*"),
     ("/control/clear-stop", "*"),  # Issue #101: token only, no browser; test_clear_stop.py
     ("/static", "*"),

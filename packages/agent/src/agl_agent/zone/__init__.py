@@ -10,7 +10,6 @@ workbench runs it twice a second and keeps what it learns (`agl_workbench.zones`
 This is an input of the world model, not of the state tree: `agl_agent.state` never imports it.
 """
 
-from agl_agent.zone.allowed import SELF_DEFENCE_ZONES, in_allowed_zone
 from agl_agent.zone.known import KnownZone, KnownZones, ZoneMatch, built_in_zones
 from agl_agent.zone.line import (
     ZONE_LINE_RECT,
@@ -25,7 +24,6 @@ from agl_agent.zone.reader import CONFIRM_LOOKS, LEARN_SCENES, ZoneLook, ZoneRea
 __all__ = [
     "CONFIRM_LOOKS",
     "LEARN_SCENES",
-    "SELF_DEFENCE_ZONES",
     "ZONE_LINE_RECT",
     "KnownZone",
     "KnownZones",
@@ -35,7 +33,6 @@ __all__ = [
     "ZoneReader",
     "built_in_zones",
     "find_line",
-    "in_allowed_zone",
     "load_line_picture",
     "misread_of",
     "read_line",

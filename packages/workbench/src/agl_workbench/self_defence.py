@@ -24,9 +24,9 @@ NOT_RELEASED: Final = (
     "self-defence is not released yet: what Q, the space bar and an open chat line do in the game "
     "has to be recorded and checked first (#142), and the user has to agree (#140)"
 )
-NOT_HERE: Final = (
-    "self-defence is only allowed in zones on the list (ADR 0001, decision 7), and the player is "
-    "not known to be in one; see the status (zone)"
+NOT_AUTHORISED: Final = (
+    "the user has not authorised fighting on this map at this time, or the map is not known "
+    "(ADR 0001, decision 7); see the status (authorisation, zone)"
 )
 
 

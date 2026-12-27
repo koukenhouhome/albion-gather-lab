@@ -10,7 +10,6 @@ from agl_agent.nodes.detector import BgrImage
 from agl_agent.ocr import OcrGroupMissingError, TextRecognizer
 from agl_agent.ocr.testing import FakeTextRecognizer
 from agl_agent.zone import (
-    SELF_DEFENCE_ZONES,
     ZONE_LINE_RECT,
     KnownZone,
     KnownZones,
@@ -19,7 +18,6 @@ from agl_agent.zone import (
     ZoneReader,
     built_in_zones,
     find_line,
-    in_allowed_zone,
     read_line,
 )
 from agl_agent.zone.line import diamond_pixels
@@ -379,14 +377,3 @@ def test_nearly_the_same_name_is_a_misreading() -> None:
     assert misread_of("Prospectors Hope", names) == HOPE
     assert misread_of(CROSS, names) is None
     assert misread_of("Highland Cross", names) is None
-
-
-def test_only_a_known_allowed_zone_allows_self_defence(looks: Looks) -> None:
-    assert frozenset({HOPE}) == SELF_DEFENCE_ZONES
-    assert not in_allowed_zone(None)
-    assert not in_allowed_zone(looks.show(HOPE).reading)  # not confirmed yet
-    looks.names(HOPE, 2)
-    assert in_allowed_zone(looks.show(HOPE).reading)
-    assert not in_allowed_zone(looks.show(None).reading)
-    looks.names(CROSS, 3)
-    assert not in_allowed_zone(looks.show(CROSS).reading)

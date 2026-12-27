@@ -173,16 +173,16 @@ reliability = { level = "few", score = "9 种", plan = "#142", evidence = ["docs
 [items.zone]
 system = "C"
 name = "当前地图"
-about = "读不出时当作不允许反击"
+about = "打怪授权只对一张地图有效，读不出时不打"
 note = "4,437 次里报错 0 次；没见过的地图没有验证过"
 reliability = { level = "few", score = "3 张地图", plan = "#142", evidence = ["docs/trials/2026-12-25-zone-line.md"], date = 2026-12-25 }
 
 [items.chat_line]
 system = "C"
 name = "聊天框输入栏"
-about = "看不出是不是正在输入，所以一律当作可能开着：自卫时不按键"
-note = "已有录像里没有正在输入的画面，#142 录到以后才能做"
-reliability = { level = "unsupported", plan = "#142", evidence = ["docs/game/ui.md", "docs/modules/agent.md"], date = 2026-12-25 }
+about = "看到“在这里输入文字”才算关着，其余一律不按键"
+note = "只在聊天框固定显示时能判断；不固定时打开是什么样子还没有录，一律不按键"
+reliability = { level = "pending", plan = "#210", evidence = ["docs/game/client.md", "docs/modules/agent.md"], date = 2026-12-27 }
 
 # --- detections that only help the rules ---------------------------------------------------------
 
@@ -504,7 +504,7 @@ params = ["fight.min_health"]
 [rules.fight.fight_map_not_allowed]
 group = "stop"
 uses = ["A", "C"]
-when = "不在允许反击的地图，或者不知道在哪"
+when = "这张地图没有用户的授权，或者不知道在哪"
 does = "停手"
 
 [rules.fight.fight_too_long]
@@ -668,7 +668,7 @@ params = ["fight_guard.min_health", "fight_guard.max_fight_s", "fight_guard.max_
 
 [limits.self_defence]
 name = "自卫反击"
-about = "默认关闭，而且锁着：启动、守卫、发按键三处各查一次，没有设置能绕过。放行以后也只能在允许的地图打开，每次启动单独打开。影子模式照常运行：写下打算按什么，不申请租约，不按键"
+about = "默认关闭，而且锁着：启动、守卫、发按键三处各查一次，没有设置能绕过。放行以后也要有你的授权（写明地图和时长），每次启动单独打开。影子模式照常运行：写下打算按什么，不申请租约，不按键"
 
 # --- settings: [what it is, unit]; unit "%" shows a share as a percentage --------------------------
 

@@ -14,12 +14,11 @@ from fastapi.testclient import TestClient
 from agl_agent.zone import (
     CONFIRM_LOOKS,
     LEARN_SCENES,
-    SELF_DEFENCE_ZONES,
     KnownZone,
     built_in_zones,
 )
 from agl_agent.zone.testing import draw_line
-from agl_workbench import knowledge, zone_view
+from agl_workbench import knowledge
 from agl_workbench.archive.testing import PLAYER, ArchiveRig, LookMaker, read_drawn
 from agl_workbench.archive.tracker import GONE_S
 from agl_workbench.archive.view import read_archive, read_maps
@@ -164,28 +163,6 @@ def test_the_pictures_are_the_kept_ones(site: Open, zones: Path) -> None:
     assert opened.client.get(f"/knowledge/zones/{built_in}").content.startswith(b"\x89PNG")
 
 
-# --- 2: where fighting back is allowed ------------------------------------------------------------
-
-
-def test_the_page_follows_the_list_in_the_code(
-    site: Open, zones: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    opened = site()
-
-    def allowed() -> set[str]:
-        html = opened.page(MAPS)
-        return {
-            name.replace("&#39;", "'")
-            for name in re.findall(r'<th scope="row">([^<]+)</th>', html)
-            if ">允许</span" in row(html, name.replace("&#39;", "'"))
-        }
-
-    assert allowed() == SELF_DEFENCE_ZONES
-    monkeypatch.setattr(zone_view, "SELF_DEFENCE_ZONES", frozenset({GROUND, "Far Shore"}))
-    assert allowed() == {GROUND, "Far Shore"}
-    assert "“Far Shore”在允许反击的清单里，但没有参考图" in opened.page(MAPS)
-
-
 # --- 3: where a learned one comes from ------------------------------------------------------------
 
 
@@ -233,13 +210,6 @@ def test_a_picture_without_a_row_and_a_row_without_a_picture(zones: Path, db: Da
     assert listed(zones).hints == (), "nobody can say what is missing in an unread database"
 
 
-def test_a_learned_picture_of_an_allowed_map_is_to_be_checked(zones: Path, db: DatabaseRig) -> None:
-    learn(zones, HOPE, scene=3)
-    visit(db, HOPE)
-    (hint,) = listed(zones, db).hints
-    assert "允许反击，又有自动登记的图" in hint
-
-
 def test_pictures_with_different_tiers(zones: Path, db: DatabaseRig) -> None:
     learn(zones, tier=2)
     learn(zones, scene=3, tier=3)
@@ -268,9 +238,7 @@ def test_creatures_met_there_and_when(site: Open, db: DatabaseRig) -> None:
     assert re.search(r'<a href="/knowledge/monsters/1"[^>]*>#1 偷猎者', found)
     assert f"{(MOMENT + timedelta(days=2)).astimezone():%Y-%m-%d %H:%M}" in found
     assert "没有去过的记录" in row(html, HOPE)
-    assert html.index(">Prospector") < html.index(">Fractured") < html.index(">Steppe"), (
-        "allowed ones first, then the last seen"
-    )
+    assert html.index(">Fractured") < html.index(">Prospector"), "the last seen first"
 
 
 def test_a_creature_merged_twice_counts_as_the_one_that_is_kept(

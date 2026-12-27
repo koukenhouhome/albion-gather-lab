@@ -418,8 +418,8 @@ class SystemsMonitor:
         ]
         if status.archive is None:
             why.append("没有启用数据库，认不出目标")
-        if not status.zone.allowed:
-            why.append("现在不在允许反击的地图，或者不知道在哪")
+        if status.authorisation.standing != "allowed":
+            why.append("这张地图现在没有你的打怪授权，或者读不出地图名")
         shadow = self._workbench.fight_shadow.view()
         if shadow.problem is not None:
             why.append(f"影子记录出错：{shadow.problem}")

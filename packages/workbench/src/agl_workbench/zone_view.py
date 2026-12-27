@@ -3,8 +3,7 @@
 A map is known from up to three places: the pictures that come with the program, those the
 workbench learned (`agl_workbench.zone_files`), and its row in the database, written when the player
 was there.
-`map_list` puts them together by name and says what does not fit. Where the agent may fight back is
-`agl_agent.zone.SELF_DEFENCE_ZONES`, in the code on purpose.
+`map_list` puts them together by name and says what does not fit.
 
 The player's zone is still decided by `ZoneFiles.load`. This module reads the same files again
 because it also has to show those that are left out there, and why.
@@ -20,7 +19,6 @@ from typing import Final
 import cv2
 
 from agl_agent.zone import (
-    SELF_DEFENCE_ZONES,
     KnownZone,
     KnownZones,
     built_in_zones,
@@ -62,8 +60,6 @@ class Place:
 
     name: str
     tier: int | None
-    allowed: bool
-    """Whether the agent may fight back there."""
     pictures: tuple[ZonePicture, ...]
     row: MapRow | None
     monsters: tuple[Monster, ...]
@@ -82,7 +78,7 @@ class Place:
 @dataclass(frozen=True, slots=True)
 class MapList:
     places: tuple[Place, ...]
-    """Where fighting back is allowed first, then the last seen."""
+    """The last seen first."""
     hints: tuple[str, ...]
     """What a person should look at. Nothing is changed because of it."""
     learned_text: str
@@ -156,14 +152,13 @@ def map_list(kept: Pictures, rows: Sequence[MapRow] | None, archive: Archive | N
     for picture in kept.pictures:
         pictures.setdefault(picture.name, []).append(picture)
     places: list[Place] = []
-    for name in {*pictures, *by_name, *SELF_DEFENCE_ZONES}:
+    for name in {*pictures, *by_name}:
         shown, row = pictures.get(name, []), by_name.get(name)
         tiers = [p.tier for p in shown] + [None if row is None else row.tier]
         places.append(
             Place(
                 name=name,
                 tier=next((tier for tier in tiers if tier is not None), None),
-                allowed=name in SELF_DEFENCE_ZONES,
                 pictures=tuple(shown),
                 row=row,
                 monsters=() if archive is None else _met_at(archive, name),
@@ -178,9 +173,9 @@ def _picture(zone_id: str, zone: KnownZone, record: ZoneRecord | None) -> ZonePi
     return ZonePicture(zone_id, zone.name, zone.tier, record, KnownZones().add(zone))
 
 
-def _order(place: Place) -> tuple[bool, float, str]:
+def _order(place: Place) -> tuple[float, str]:
     seen = math.inf if place.row is None else -place.row.last_seen.timestamp()
-    return not place.allowed, seen, place.name
+    return seen, place.name
 
 
 def _met_at(archive: Archive, name: str) -> tuple[Monster, ...]:
@@ -200,14 +195,7 @@ def _wrong(places: Sequence[Place], *, database: bool) -> list[str]:
         if misread_of(one.name, (two.name,)) is not None
     ]
     for place in places:
-        if place.allowed and place.learned:
-            hints.append(
-                f"“{place.name}”允许反击，又有自动登记的图，请看图核对名字：登记错了会在别的地图"
-                f"反击。错了就{_FORGET}。"
-            )
-        if place.allowed and not place.pictures:
-            hints.append(f"“{place.name}”在允许反击的清单里，但没有参考图，现在还认不出来。")
-        elif not place.pictures:
+        if not place.pictures:
             hints.append(
                 f"“{place.name}”只在数据库里，没有参考图：图没有存上，或者登记错了已经删掉。"
                 "留着这一行不影响识别。"

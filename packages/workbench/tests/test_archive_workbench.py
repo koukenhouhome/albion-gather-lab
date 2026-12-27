@@ -176,13 +176,14 @@ def test_the_shadow_rules_never_attack_a_target_whose_name_cannot_be_read(start:
     assert not ATTACKS & set(said)
 
 
-def test_the_shadow_rules_stop_at_once_where_self_defence_is_not_allowed(start: Start) -> None:
+def test_the_shadow_rules_play_a_fight_on_any_known_map(start: Start) -> None:
+    """They press nothing, so they need no authorisation, only a map to write down."""
     rig = start()
     look(rig, draw_target(), 30)
     settled(rig)
     said = fight(rig, "Fractured Ground")
-    assert FightRule.FIGHT_MAP_NOT_ALLOWED in said
-    assert not ATTACKS & set(said)
+    assert FightRule.FIGHT_MAP_NOT_ALLOWED not in said
+    assert ATTACKS & set(said)
 
 
 def test_the_rules_can_ask_whether_the_target_is_confirmed(start: Start) -> None:

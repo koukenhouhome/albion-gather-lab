@@ -36,13 +36,14 @@ from agl_io.testing import GEOMETRY, make_frame
 from agl_workbench import agent_task, self_defence
 from agl_workbench.agent_host import AgentLostInput, AgentOutcome, AgentPort
 from agl_workbench.agent_task import KEY_MS, RuleAgentTask, WorkbenchIO
+from agl_workbench.authorisation import Standing
 from agl_workbench.decisions import DecisionLog
 from agl_workbench.keys import key_named
 from agl_workbench.reconcile import reconcile
 from agl_workbench.self_defence import (
     GUARD_FRESH_S,
     MAX_FIGHT_S,
-    NOT_HERE,
+    NOT_AUTHORISED,
     NOT_RELEASED,
     OVER_S,
     FightGuard,
@@ -61,15 +62,24 @@ def released(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(self_defence, "RELEASED", True)
 
 
+def stand(rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch, standing: Standing) -> None:
+    """How the user's authorisation stands from now on, whatever the picture shows."""
+
+    def answer(_here: str | None) -> Standing:
+        return standing
+
+    monkeypatch.setattr(rig.workbench.authorisations, "standing", answer)
+
+
 @pytest.fixture
 def ready(rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch) -> Iterator[WorkbenchRig]:
-    """In game in an allowed zone with a known creature, the stop cleared, quiet enough.
+    """In game, authorised to fight, with a known creature, the stop cleared, quiet enough.
 
     Ask for `client` first where the service is needed: its lifespan starts the workbench."""
     own = rig.monitor.listener is None
     if own:
         rig.workbench.start()
-    monkeypatch.setattr(rig.workbench.zones, "in_allowed_zone", lambda: True)
+    stand(rig, monkeypatch, Standing.ALLOWED)
     known = TargetVerdict(TargetStanding.CONFIRMED, "偷猎者")
 
     def verdict(_frame: Frame | None, _reading: HudReading) -> TargetVerdict:
@@ -163,14 +173,15 @@ def test_while_locked_a_press_and_a_defended_lease_are_refused_too(ready: Workbe
     assert ready.decisions.records == []
 
 
+@pytest.mark.parametrize("standing", [Standing.SUSPENDED, Standing.NONE])
 @pytest.mark.usefixtures("released")
-def test_released_it_still_needs_an_allowed_zone(
-    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+def test_released_it_still_needs_the_users_authorisation(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch, standing: Standing
 ) -> None:
-    monkeypatch.setattr(ready.workbench.zones, "in_allowed_zone", lambda: False)
+    stand(ready, monkeypatch, standing)
     with pytest.raises(SelfDefenceRefusedError) as refused:
         ready.workbench.start_agent(self_defence=True)
-    assert str(refused.value) == NOT_HERE
+    assert str(refused.value) == NOT_AUTHORISED
     assert ready.workbench.agent.status() is None
 
 
@@ -333,14 +344,26 @@ def test_the_guard_ends_a_fight_when_the_health_cannot_be_read(ready: WorkbenchR
 
 
 @pytest.mark.usefixtures("released")
-def test_the_guard_checks_the_zone_itself(
+def test_with_the_map_unread_the_guard_ends_only_a_fight(
     ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     agent_lease(ready, defended=True)
-    monkeypatch.setattr(ready.workbench.zones, "in_allowed_zone", lambda: False)
+    stand(ready, monkeypatch, Standing.SUSPENDED)
     assert show(ready, draw_hud(), 1) is None
     assert show(ready, fighting(), STEP_S) is Reason.ENGAGED
-    assert "not known to be where" in last_end(ready)
+    assert "the map cannot be read" in last_end(ready)
+
+
+@pytest.mark.usefixtures("released")
+def test_without_an_authorisation_the_guard_ends_the_run_also_outside_a_fight(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR 0004, decision 5: its end takes the lease, since nobody may be watching."""
+    agent_lease(ready, defended=True)
+    assert show(ready, draw_hud(), 1) is None
+    stand(ready, monkeypatch, Standing.NONE)
+    assert show(ready, draw_hud(), STEP_S) is Reason.ENGAGED
+    assert "authorisation to fight has ended" in last_end(ready)
 
 
 @pytest.mark.usefixtures("released")
@@ -859,9 +882,12 @@ def test_a_run_without_self_defence_does_not_wait_for_the_guard(ready: Workbench
 
 
 @pytest.mark.usefixtures("released")
-def test_the_real_threads_let_a_defended_lease_through(tmp_path: Path) -> None:
+def test_the_real_threads_let_a_defended_lease_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The workbench's own guard thread reaches a new lease well within the wait."""
     rig = WorkbenchRig(tmp_path)
+    stand(rig, monkeypatch, Standing.ALLOWED)
     rig.workbench._background = True  # pyright: ignore[reportPrivateUsage]
     rig.workbench.start()
     try:

@@ -28,6 +28,7 @@ from agl_io.testing import (
     gradient,
 )
 from agl_io.window import ALBION_EXE
+from agl_workbench.authorisation import AuthorisationLog
 from agl_workbench.config import WorkbenchConfig
 from agl_workbench.db.database import Database
 from agl_workbench.decisions import MemoryDecisions
@@ -93,6 +94,7 @@ class WorkbenchRig:
             avatars_dir=self.config.avatars_dir,
             fights_dir=self.config.fights_dir,
             zones_dir=self.config.zones_dir,
+            authorisations=AuthorisationLog(self.config.authorisations_dir),
             run_id=RUN_ID,
             commit="abc1234",
             now_ns=self.clock.now_ns,

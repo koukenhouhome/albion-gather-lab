@@ -200,8 +200,6 @@ class ZoneStatus(_Status):
     confidence: float
     source: str | None
     """`picture` (like a kept picture) or `ocr` (just learned by the text recogniser)."""
-    allowed: bool
-    """Whether self-defence is allowed there; false while the zone is unknown."""
     unknown_because: str | None
     """`not_shown`, `confirming`, `learning`, `not_read`, `too_alike`, `no_ocr`
     (`agl_contracts.ZoneProblem`), or `no_picture`: no new frame lately."""
@@ -283,6 +281,21 @@ class AgentStatus(_Status):
     """The last failure to save the frames or clip of an agent decision; the record stays."""
 
 
+class AuthorisationStatus(_Status):
+    """The user's authorisation to fight (Issue #210): the one in force, or the last one of this
+    run. It is one condition of several: see `agent.self_defence_locked`."""
+
+    standing: Literal["allowed", "suspended", "none"]
+    """`suspended`: in force, but the map cannot be read right now."""
+    map: str | None = None
+    minutes: int | None = None
+    left_s: float | None = None
+    given_by: Literal["web", "conversation"] | None = None
+    end: str | None = None
+    """How it ended: `time_up`, `other_map`, `left_game`, `map_unread`, `withdrawn`. None while
+    it is in force, and just after its time was up."""
+
+
 class WorkbenchStatus(_Status):
     game: GameStatus
     capture: CaptureStatus
@@ -293,6 +306,7 @@ class WorkbenchStatus(_Status):
     database: DatabaseStatus | None = None
     """None only in tests: `python -m agl_workbench` always has one."""
     zone: ZoneStatus
+    authorisation: AuthorisationStatus
     archive: ArchiveStatus | None = None
     """None without a database."""
     service: ServiceStatus
