@@ -60,11 +60,12 @@ stands still is told by the pointer before the click (Issue #201), which then co
 ways after that keep off every place refused on the way to this target.
 
 A run with a time limit (Issue #218) gathers on the same spot until the limit. Used nodes come back
-where they were, mostly within two minutes, so with none in view it stands still and looks. After
+where they were, mostly within a few minutes, so with none in view it stands still and looks. After
 `revisit_wait_s` it walks to where a node was used up a while ago and which it does not see clearly
-from here, out of the picture or behind the character, the one not seen for the longest first
-(Issue #222): in the first runs up to two thirds of the time went by standing still. The three ends
-are checked only where a new node would be begun: the one under way is brought to its end first.
+from here, out of the picture or behind the character, the one not seen for the longest first; at
+once to a live one that is in the picture where it may not click (Issue #222). It clicks no node
+while it walks: the picture moves then, and the input layer refuses the click. The three ends are
+checked only where a new node would be begun: the one under way is brought to its end first.
 
 The machine is plain logic over the snapshots, node observations, picture shifts and ground
 likenesses the caller passes in, with the snapshots' monotonic clock; it sends nothing
@@ -80,7 +81,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final
 
-from agl_agent.click_area import CLICK_AREA, clickable
+from agl_agent.click_area import CLICK_AREA, MINIMAP, clickable
 from agl_agent.motion import Odometer, Shift, WorldPoint
 from agl_agent.node_done import (
     LIVE_LABELS,
@@ -170,6 +171,8 @@ None goes up: the name plate is above the character, so what it hides is there, 
 would only put the character itself over it."""
 
 
+IN_VIEW: Final = (60, 50, 1860, 930)
+"""Where in the picture the detector finds a node: more than `CLICK_AREA`, less than all of it."""
 TURNS: Final = (0.0, 45.0, -45.0)
 """Degrees off the straight way to a used node, one after the other: something stopped it before."""
 SIDEWAYS: Final = (180.0, 0.0, 90.0)
@@ -194,8 +197,9 @@ class GatherParams:
     is not in clear view (Issue #222)."""
     revisit_age_s: float = 60.0
     """But only this long after it was used up and last seen."""
-    revisit_short_px: float = 200.0
-    """Stop about this far before the place: it is then in clear view."""
+    revisit_short_px: float = 300.0
+    """Stop about this far before the place: it is then in clear view. In the game the character
+    went on for up to 75 px more than the click was away, and with 200 it once stood on the node."""
     revisit_rest_s: float = 120.0
     """A place not reached after every one of `TURNS` is left alone for this long."""
     used_radius_px: float = 100.0
@@ -508,6 +512,8 @@ class GatherMachine:
         """How far that was when the last walk to it began."""
         self._moved_ns = self._rests_ns = started.monotonic_ns
         """When the picture last moved, and since when it waits without having walked."""
+        self._stood_ns = started.monotonic_ns
+        """When the picture was last seen at rest."""
         self._weight_read: int | None = None
         self._weight: tuple[int, int] | None = None
         """(per cent, when) of the last weight two looks in a row agreed on."""
@@ -875,6 +881,8 @@ class GatherMachine:
         if self._run_s is not None and self._stands(now):
             found = (self._odometer.to_world(node.box.center) for node in sight.nodes.nodes)
             self._used.look(self._in_clear_view, found, now)
+        if self._run_s is not None and self._walks(now):
+            return Step()
         candidates = self.clickable_nodes(sight.nodes, now)
         if not candidates:
             return self._no_nodes(sight, now)
@@ -907,6 +915,13 @@ class GatherMachine:
         return self._start_gathering(self._target, now)
 
     def _no_nodes(self, sight: Sight, now: int) -> Step:
+        if (
+            self._run_s is not None
+            and sight.nodes is not None
+            and self._going is None
+            and self._live_out_of_reach(sight.nodes) is not None
+        ):  # before stepping aside, which may lose it again
+            return self._revisit(sight.nodes, now)
         if self._empty is None:
             self._empty = (now, 1 if sight.new_frame else 0)
             return Step(
@@ -954,18 +969,47 @@ class GatherMachine:
     def _stands(self, now: int) -> bool:
         return now - self._moved_ns >= self.params.detour_settle_s * 1e9
 
+    def _walks(self, now: int) -> bool:
+        """Whether the picture moves right now. A shift that stays unknown for longer than a walk
+        takes says nothing."""
+        return self._moved_ns == now and now - self._stood_ns < self.params.detour_max_s * 1e9
+
     def _in_clear_view(self, place: WorldPoint) -> bool:
-        """Whether a node there would be seen and could be clicked, even if the place is a little
-        off."""
-        at, off = self._client(place), 50
-        corners = ((at.x + dx, at.y + dy) for dx in (-off, off) for dy in (-off, off))
-        return all(clickable(x, y) for x, y in corners) and not _on_character(at)
+        """Whether a node there would be seen, even if the place is a little off."""
+        at = self._client(place)
+        x1, y1, x2, y2 = IN_VIEW
+        if not (x1 <= at.x <= x2 and y1 <= at.y <= y2) or _on_character(at):
+            return False
+        mx1, my1, mx2, my2 = MINIMAP
+        return not (mx1 <= at.x <= mx2 and my1 <= at.y <= my2)
+
+    def _live_out_of_reach(self, nodes: NodeObservations) -> UsedNode | None:
+        """The nearest live node in the picture where the agent may not click."""
+        player = self.params.player
+        live = [
+            node.box.center
+            for node in nodes.nodes
+            if node.label in LIVE_LABELS
+            and node.confidence >= self.params.min_node_confidence
+            and not clickable(node.box.center.x, node.box.center.y)
+        ]
+        due = [
+            self._odometer.to_world(at) for at in sorted(live, key=lambda c: _distance(c, player))
+        ]
+        for place in due:
+            node = self._used.at(place, self._now_ns)
+            if self._now_ns >= node.rest_until_ns:
+                return node
+        return None
 
     def _revisit(self, nodes: NodeObservations | None, now: int) -> Step:
         """While it waits: walk to where a used node may be back, unless one is in view."""
         if nodes is None or not self._stands(now):
             return Step()
         going, wait_s = self._going, self.params.revisit_wait_s
+        beyond = None if going is not None else self._live_out_of_reach(nodes)
+        if beyond is not None:
+            wait_s = 0.0
         if going is not None:
             if going.seen_ns >= self._rests_ns:  # `UsedNodes.look` saw it from where it stands now
                 self._going, self._rests_ns = None, now
@@ -973,7 +1017,7 @@ class GatherMachine:
             wait_s = self.params.stuck_s  # not there yet: go on
         if now - self._rests_ns < wait_s * 1e9:
             return Step()
-        node = going or self._used.next(now)
+        node = going or beyond or self._used.next(now)
         if node is None:
             return Step()
         away = self.position.distance(node.place)
@@ -1714,6 +1758,8 @@ class GatherMachine:
         leg = self._leg
         if sight.new_frame and (sight.shift is None or sight.shift.length > self.params.move_px):
             self._moved_ns = now
+        elif sight.new_frame:
+            self._stood_ns = now
         if leg is None or not sight.new_frame:
             return
         # An unknown shift on a new frame counts as walking: fast walking is what makes the

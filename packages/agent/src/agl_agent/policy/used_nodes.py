@@ -47,6 +47,16 @@ class UsedNodes:
         self._nodes = [node for node in self._nodes if node.place.distance(place) > self._radius]
         self._nodes.append(UsedNode(place, now, now))
 
+    def at(self, place: WorldPoint, now: int) -> UsedNode:
+        """The one remembered there; a live node never gathered yet is remembered from now on."""
+        for node in self._nodes:
+            if node.place.distance(place) <= self._radius:
+                node.place = place
+                return node
+        node = UsedNode(place, now, now)
+        self._nodes.append(node)
+        return node
+
     def look(
         self, clear: Callable[[WorldPoint], bool], found: Iterable[WorldPoint], now: int
     ) -> None:

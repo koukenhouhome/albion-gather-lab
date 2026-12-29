@@ -54,6 +54,8 @@ class Ground:
     params: GatherParams = field(default_factory=GatherParams)
     stuck: bool = False
     """The character does not walk, whatever is clicked."""
+    unknown_shift: bool = False
+    """How far the picture moved is never known."""
     refuse: str | None = None
     """What becomes of clicks on the ground: "taken" or "refused"."""
     t: float = 0.0
@@ -85,7 +87,8 @@ class Ground:
 
     def look(self) -> Step:
         self.t += DT
-        shift = self._walk()
+        walked = self._walk()
+        shift = None if self.unknown_shift else walked
         ns, frame = round(self.t * 1e9), FrameRef(frame_id=round(self.t / DT))
         stamp = Timestamp(monotonic_ns=ns, session_ns=ns)
         states = {
@@ -209,6 +212,35 @@ def test_a_place_seen_without_a_live_node_is_left_for_a_minute() -> None:
     assert times
     assert len(times) <= 2 * 290 / 60  # two places at most are out of view, each once a minute
     assert min((b - a for a, b in itertools.pairwise(times)), default=60) >= 10
+
+
+def test_no_node_is_clicked_while_the_picture_moves() -> None:
+    """In the game three clicks on the way back were refused in a row, and the run ended."""
+    ground = two_ores()
+    while ground.t < 400 and not ground.finished:
+        at = (ground.x, ground.y)
+        before = len(ground.log)
+        ground.look()
+        if any(rule == Rule.CLICK_NEAREST_NODE for _, rule in ground.log[before:]):
+            assert (ground.x, ground.y) == at
+    assert ground.clicks
+
+
+def test_an_unknown_shift_does_not_keep_it_from_clicking_for_ever() -> None:
+    ground = Ground([Ore(300, 0)], unknown_shift=True)
+    ground.run(8)
+    assert Rule.CLICK_NEAREST_NODE in ground.rules
+
+
+def test_a_live_node_it_may_not_click_is_walked_to_at_once() -> None:
+    """In the picture, but too near its upper edge to be clicked."""
+    ground = Ground([Ore(0, -410)])
+    ground.run(20)
+    assert ground.clicks
+    assert ground.clicks[0].y < 470
+    assert len(ground.gathered) == 1
+    first = next(t for t, rule in ground.log if rule == Rule.REVISIT_NODE)
+    assert first < 10  # right after the wait began
 
 
 def test_five_minutes_without_a_node_still_end_the_run() -> None:
