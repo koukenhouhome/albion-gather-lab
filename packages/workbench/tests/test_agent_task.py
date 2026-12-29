@@ -291,6 +291,13 @@ def start_right_after_a_click(rig: WorkbenchRig, quiet_wait_s: float = WAIT_S) -
     )
 
 
+def let_go_long_enough(rig: WorkbenchRig, last_s: float) -> None:
+    """The last bit of the quiet passes over a new frame. The other way round the agent may begin
+    on the old one, before the new one is there, and its click is refused."""
+    rig.push(pixels=in_game())
+    rig.clock.advance(last_s)
+
+
 def leases(rig: WorkbenchRig) -> list[AuditOutcome]:
     return [r.outcome for r in rig.audit.records if r.kind is AuditKind.LEASE]
 
@@ -304,8 +311,7 @@ def test_a_started_agent_waits_until_the_user_lets_go(ready: WorkbenchRig) -> No
     assert run is not None
     assert run.outcome is AgentOutcome.RUNNING
     assert leases(ready) == []  # not even asked for: 2 s have not passed
-    ready.clock.advance(0.2)
-    ready.push(pixels=in_game())
+    let_go_long_enough(ready, 0.15)
     clicked(ready)
     assert leases(ready) == [AuditOutcome.GRANTED]
     ready.workbench.stop_agent(Actor.USER)
@@ -351,8 +357,8 @@ def test_the_page_says_that_it_waits_and_starts_again_and_again(
         started = client.post("/agent/start", headers={"origin": BASE_URL, "x-agl-csrf": token})
         assert started.status_code == 200, started.text
         until(lambda: "等你松开键盘和鼠标" in client.get("/").text, "the page never said it")
-        ready.clock.advance(2.1)
-        ready.push(pixels=in_game())
+        ready.clock.advance(1.9)
+        let_go_long_enough(ready, 0.15)
         until(lambda n=before: len(done(ready)) > n, "the agent never began")
         client.post("/agent/stop", headers={"origin": BASE_URL})
 
