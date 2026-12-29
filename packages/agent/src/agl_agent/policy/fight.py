@@ -255,6 +255,8 @@ class FightMachine:
         """What gathering was doing when the last fight began."""
         self.held_up = False
         """At the last look an attack was due and something was in its way."""
+        self._struck_first = False
+        """The next fight begins with an attack that is under way already."""
         self._fight: _Fight | None = None
 
     @property
@@ -271,6 +273,11 @@ class FightMachine:
         count for `fight_no_effect`: a key nobody pressed cannot have an effect."""
         if self._fight is not None:
             self._fight.target.unanswered += 1
+
+    def struck_first(self, begun: bool = True) -> None:
+        """A click has begun an attack: the character strikes by itself, so the first target needs
+        no key unless it loses nothing for `press_again_s`. False: nothing came of the click."""
+        self._struck_first = begun
 
     def not_sent(self) -> None:
         """The attack just decided was refused: decide it again after `attack_every_s`, not only
@@ -295,6 +302,9 @@ class FightMachine:
             fight = self._fight = _Fight(now, now, now, _Target(now))
             self.fights += 1
             self.errand = sight.errand
+            if self._struck_first:
+                fight.attack_at, fight.attacked = now, fight.target
+            self._struck_first = False
         self._take_in(fight, reading, now)
         quiet_s = _s(fight.quiet_ns)
         if quiet_s >= self.params.over_s:

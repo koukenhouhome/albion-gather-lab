@@ -71,6 +71,8 @@ class Clicked(StrEnum):
     """By the input layer."""
     TAKEN = "taken"
     """Not sent: something other than ground, or nothing known, lies under the pointer there."""
+    ENEMY = "enemy"
+    """As `TAKEN`, and it is something a click would attack."""
 
 
 class AgentIO(Protocol):
@@ -126,7 +128,7 @@ class GatherAgent:
         self.params = params or GatherParams()
         self._tick_s = tick_s
         self._perf_ns = perf_ns
-        self._use_terrain = os.environ.get(TERRAIN_VAR) != "0"
+        self._use_terrain = use_terrain()
         self.machine: GatherMachine | None = None
         self.map: MapKeeper | None = None
         """The obstacle map while a run uses one, for the live page (Issue #183)."""
@@ -162,6 +164,10 @@ class GatherAgent:
             elapsed = (self._perf_ns() - started) / 1e9
             io.wait(max(0.0, self._tick_s - elapsed))
             look = io.look()
+
+
+def use_terrain() -> bool:
+    return os.environ.get(TERRAIN_VAR) != "0"
 
 
 class Wayfinder:
@@ -242,8 +248,10 @@ def gather_step(
     new_frame: bool,
     shift: Shift | None,
     ways: Wayfinder | None = None,
+    enemy: Callable[[Click], bool] | None = None,
 ) -> Step:
-    """One step of the gathering rules on `look`, carried out."""
+    """One step of the gathering rules on `look`, carried out. `enemy` is asked about a click that
+    was not sent because it would attack: True when it was attacked, and the rules stand still."""
     frame = look.frame
     on_mount = frame is not None and frame.pixels.shape[1::-1] == FRAME_SIZE and mounted(frame)
     sight = Sight(
@@ -260,12 +268,15 @@ def gather_step(
     for decision in step.decisions:
         match decision:
             case Click():
-                match io.click(look, decision):
+                clicked = io.click(look, decision)
+                if clicked is Clicked.ENEMY and enemy is not None and enemy(decision):
+                    continue
+                match clicked:
                     case Clicked.SENT:
                         machine.click_sent(io.clock.stamp().monotonic_ns)
                     case Clicked.REFUSED:
                         machine.click_failed()
-                    case Clicked.TAKEN:
+                    case Clicked.TAKEN | Clicked.ENEMY:
                         machine.click_failed(taken=True, node=not decision.ground)
             case Note():
                 record(io, look, decision)

@@ -24,9 +24,11 @@ from agl_agent.policy import (
     Rule,
     TargetVerdict,
 )
+from agl_agent.policy.pointer import Under
 from agl_agent.state import ENGAGED, classify_frame, load_frame
 from agl_agent.state.chat import ChatLine
 from agl_contracts import (
+    ClientPoint,
     DecisionKind,
     FightKey,
     FrameRef,
@@ -157,6 +159,20 @@ class Recorded:
 
     def fell(self) -> None:
         self.falls += 1
+
+    def point_at(self, look: Look, at: ClientPoint, reason: str) -> Under:
+        raise AssertionError("no players: never said")
+
+    def attack(
+        self,
+        look: Look,
+        at: ClientPoint,
+        decision: str,
+        reason: str,
+        expect: str,
+        still: Callable[[Look], str | None],
+    ) -> bool:
+        raise AssertionError("no players: never said")
 
     def wait(self, seconds: float) -> None:
         pass

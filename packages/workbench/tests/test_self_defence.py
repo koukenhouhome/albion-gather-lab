@@ -12,13 +12,15 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from agl_agent.policy import DefenceRule, FightRule, Look, TargetVerdict
+from agl_agent.policy import Click, Clicked, DefenceRule, FightRule, Look, TargetVerdict
+from agl_agent.policy.pointer import Under, pointer_over
 from agl_agent.state.chat import ChatLine
 from agl_agent.state.combat import CombatWatcher
 from agl_agent.state.combat.testing import Skills, draw_hud
 from agl_contracts import (
     AuditKind,
     AuditOutcome,
+    ClientPoint,
     DecisionKind,
     DecisionRecord,
     FightKey,
@@ -26,10 +28,11 @@ from agl_contracts import (
     InputAudit,
     Issuer,
     KeyHold,
+    MouseButton,
     TargetStanding,
 )
 from agl_io.capture import Frame, Pixels
-from agl_io.input import AuditLog, Lease, LeaseDeniedError, RawInput, RawKey, Reason
+from agl_io.input import AuditLog, Lease, LeaseDeniedError, RawButton, RawInput, RawKey, Reason
 from agl_io.testing import GEOMETRY, make_frame
 from agl_workbench import agent_task, self_defence
 from agl_workbench.agent_host import AgentLostInput, AgentOutcome, AgentPort
@@ -973,3 +976,91 @@ def test_a_press_that_breaks_off_ends_the_run_whatever_the_reason(
     assert downs(ready) == 1
     assert isinstance(ready.input.events[-1], RawKey)
     assert not ready.input.events[-1].down
+
+
+# --- striking first (Issue #214) ------------------------------------------------------------------
+
+
+AT = ClientPoint(x=1200, y=500)
+
+
+def attacker(rig: WorkbenchRig, under: Under) -> WorkbenchIO:
+    port, _ = agent_lease(rig, defended=True)
+    rig.pointer = pointer_over(under)
+    rig.push(pixels=draw_hud(skills=Skills.READY))
+    rig.workbench.guard_round()
+    return WorkbenchIO(rig.workbench, port, self_defence=True, pointer=lambda: rig.pointer)
+
+
+def strike(io: WorkbenchIO, still: Callable[[Look], str | None] = yes) -> bool:
+    return io.attack(io.look(), AT, "attack", "strike_near_node: test", "it dies", still)
+
+
+def buttons(rig: WorkbenchRig) -> list[RawInput]:
+    return [event for event in rig.input.events if isinstance(event, RawButton)]
+
+
+@pytest.mark.usefixtures("released")
+def test_an_attack_is_one_left_click_with_its_decision_first(ready: WorkbenchRig) -> None:
+    assert strike(attacker(ready, Under.ENEMY))
+    assert buttons(ready) == [RawButton(MouseButton.LEFT, True), RawButton(MouseButton.LEFT, False)]
+    moved, clicked = [r for r in decided(ready) if r.kind is DecisionKind.INPUT]
+    assert moved.decision == "point at what moves there"
+    assert clicked.reason.startswith("strike_near_node: ")
+
+
+@pytest.mark.usefixtures("released")
+@pytest.mark.parametrize("under", [Under.GROUND, Under.RESOURCE, Under.UNKNOWN])
+def test_without_a_sword_under_the_pointer_nothing_is_clicked(
+    ready: WorkbenchRig, under: Under
+) -> None:
+    io = attacker(ready, Under.ENEMY)
+    ready.pointer = None if under is Under.UNKNOWN else pointer_over(under)
+    assert not strike(io)
+    assert buttons(ready) == []
+
+
+@pytest.mark.usefixtures("released")
+@pytest.mark.parametrize("what", ["pointer", "situation", "guard"])
+def test_the_last_look_can_still_stop_an_attack(ready: WorkbenchRig, what: str) -> None:
+    io = attacker(ready, Under.ENEMY)
+    append = ready.decisions.append
+
+    def meanwhile(record: DecisionRecord) -> None:
+        append(record)
+        if record.decision == "attack":  # while the click's own record is written
+            if what == "pointer":
+                ready.pointer = pointer_over(Under.GROUND)  # it walked on
+            elif what == "guard":
+                ready.clock.advance(GUARD_FRESH_S + 0.1)
+
+    ready.decisions.append = meanwhile
+    if what == "guard":
+        with pytest.raises(AgentLostInput):
+            strike(io)
+    else:
+        assert not strike(io, (lambda _: "too little health") if what == "situation" else yes)
+    assert buttons(ready) == []
+
+
+def test_while_locked_nothing_is_attacked(ready: WorkbenchRig) -> None:
+    port, _ = agent_lease(ready, defended=False)
+    ready.pointer = pointer_over(Under.ENEMY)
+    io = WorkbenchIO(ready.workbench, port, self_defence=True, pointer=lambda: ready.pointer)
+    with pytest.raises(SelfDefenceRefusedError):
+        strike(io)
+    assert ready.input.events == []
+
+
+@pytest.mark.parametrize(
+    ("under", "said"), [(Under.ENEMY, Clicked.ENEMY), (Under.UNKNOWN, Clicked.TAKEN)]
+)
+def test_a_click_says_whether_it_would_have_attacked(
+    ready: WorkbenchRig, under: Under, said: Clicked
+) -> None:
+    port, _ = agent_lease(ready, defended=False)
+    ready.pointer = None if under is Under.UNKNOWN else pointer_over(under)
+    io = WorkbenchIO(ready.workbench, port, pointer=lambda: ready.pointer)
+    click = Click(AT, "click", "click_nearest_node: test", "it gathers")
+    assert io.click(io.look(), click) is said
+    assert buttons(ready) == []

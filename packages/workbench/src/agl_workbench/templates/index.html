@@ -32,7 +32,7 @@
     <p>
       <label>
         <input type="checkbox" id="self-defence" name="self_defence" autocomplete="off" />
-        被怪攻击时还手（自卫，默认关）
+        打怪：被攻击时还手，注明不能打玩家的授权里也主动打挡路的（默认关）
       </label>
     </p>
     {% if status.agent.self_defence_locked %}
@@ -55,7 +55,7 @@
       /></label>
       <label
         ><input type="checkbox" name="no_players" value="1" />
-        这张地图不能打玩家（勾选后，不认识的怪也还手）</label
+        这张地图不能打玩家（勾选后，不认识的怪也还手，也会主动打挡路的和矿旁的）</label
       >
       <button type="submit">授权</button>
       <button type="button" hx-post="/authorisation/withdraw" hx-target="#agent-result">
