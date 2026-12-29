@@ -82,6 +82,9 @@ QUIET_WAIT_S: Final = 15.0
 """How long a started run waits for the user to let go of the keyboard and mouse (Issue #216)."""
 WAITS_FOR_QUIET: Final = "hands_off"
 """The run's mode while it does, for the status."""
+WAITS_FOR_REGROWTH: Final = "regrowth"
+"""The run's mode while it stands still until a node comes back (Issue #218)."""
+MAX_RUN_MINUTES: Final = 480
 KEY_MS: Final = 50
 """How long an attack key stays down: always the same (ADR 0001, decision 6)."""
 FIGHT_KEYS: Final[Mapping[FightKey, Key]] = {
@@ -103,6 +106,10 @@ class AgentProgress:
     mode: str | None = None
     nodes_done: int = 0
     fights: int = 0
+    weight: int | None = None
+    """The per cent of what the character can carry."""
+    ended: str | None = None
+    """The reason of the agent's own hand-back, which starts with the rule's name."""
 
 
 class RuleAgentTask:
@@ -116,6 +123,7 @@ class RuleAgentTask:
         *,
         tick_s: float | None = None,
         quiet_wait_s: float = QUIET_WAIT_S,
+        run_minutes: int | None = None,
         self_defence: bool = False,
         chat: ChatCheck = chat_line,
         pointer: PointerReader = read_pointer,
@@ -127,6 +135,8 @@ class RuleAgentTask:
         self._params = params
         self._tick_s = tick_s
         self._quiet_wait_s = quiet_wait_s
+        self.run_minutes = run_minutes
+        """How long to go on gathering on the spot; None: until no node is in view."""
         self._waits_for_quiet = False
         self.self_defence = self_defence
         self._chat = chat
@@ -146,9 +156,17 @@ class RuleAgentTask:
         machine = None if agent is None else agent.machine
         if agent is None or machine is None:
             return AgentProgress()
-        if isinstance(agent, DefendingAgent):
-            return AgentProgress(agent.mode, machine.nodes_done, agent.defence.fights)
-        return AgentProgress(machine.mode.value, machine.nodes_done)
+        defence = agent.defence if isinstance(agent, DefendingAgent) else None
+        mode = agent.mode if isinstance(agent, DefendingAgent) else machine.mode.value
+        return AgentProgress(
+            WAITS_FOR_REGROWTH
+            if machine.waits_for_regrowth and mode == machine.mode.value
+            else mode,
+            machine.nodes_done,
+            0 if defence is None else defence.fights,
+            machine.weight,
+            machine.ended,
+        )
 
     @property
     def map(self) -> MapKeeper | None:
@@ -161,10 +179,13 @@ class RuleAgentTask:
         detector = self._detector()  # seconds for the real model: before the lease is taken
         self._let_go(port)
         tick_s = TICK_S if self._tick_s is None else self._tick_s
+        run_s = None if self.run_minutes is None else self.run_minutes * 60.0
         if self.self_defence:
-            agent = DefendingAgent(detector, self._params, tick_s=tick_s, chat=self._chat)
+            agent = DefendingAgent(
+                detector, self._params, tick_s=tick_s, run_s=run_s, chat=self._chat
+            )
         else:
-            agent = GatherAgent(detector, self._params, tick_s=tick_s)
+            agent = GatherAgent(detector, self._params, tick_s=tick_s, run_s=run_s)
         with self._lock:
             self._agent = agent
         io = WorkbenchIO(

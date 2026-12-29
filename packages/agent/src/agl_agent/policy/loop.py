@@ -35,6 +35,7 @@ from agl_agent.policy.machine import (
     Step,
 )
 from agl_agent.state.combat import mounted
+from agl_agent.state.weight import read_weight
 from agl_agent.terrain import MapKeeper, NoRoute, plan_route
 from agl_agent.watchdog import transition_cause
 from agl_contracts import (
@@ -122,11 +123,13 @@ class GatherAgent:
         params: GatherParams | None = None,
         *,
         tick_s: float = TICK_S,
+        run_s: float | None = None,
         perf_ns: Callable[[], int] = time.perf_counter_ns,
     ) -> None:
         self._detector = detector
         self.params = params or GatherParams()
         self._tick_s = tick_s
+        self._run_s = run_s
         self._perf_ns = perf_ns
         self._use_terrain = use_terrain()
         self.machine: GatherMachine | None = None
@@ -137,7 +140,7 @@ class GatherAgent:
         """Run until the machine finishes; exceptions from `io` end the run."""
         io.take_input()
         look = io.look()
-        machine = GatherMachine(look.snapshot.ts, self.params)
+        machine = GatherMachine(look.snapshot.ts, self.params, run_s=self._run_s)
         self.machine = machine
         ways = Wayfinder() if self._use_terrain else None
         self.map = None if ways is None else ways.map
@@ -255,7 +258,13 @@ def gather_step(
     frame = look.frame
     on_mount = frame is not None and frame.pixels.shape[1::-1] == FRAME_SIZE and mounted(frame)
     sight = Sight(
-        look.snapshot, nodes, new_frame, shift, mounted=on_mount, with_map=ways is not None
+        look.snapshot,
+        nodes,
+        new_frame,
+        shift,
+        mounted=on_mount,
+        with_map=ways is not None,
+        weight=read_weight(frame) if frame is not None and new_frame else None,
     )
     query = None if look.frame is None else machine.ground_query(sight)
     if look.frame is not None and query is not None:

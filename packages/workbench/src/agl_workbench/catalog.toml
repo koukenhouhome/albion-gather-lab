@@ -257,6 +257,13 @@ when = "确认没有能点的矿，而且点过上一个矿以后还没有挪过
 does = "往最像地面的方向挪一步再看，排除矿被自己的名牌挡住"
 params = ["gather.step_aside_px"]
 
+[rules.gather.wait_regrowth]
+group = "find"
+uses = ["A", "B"]
+when = "连续采矿时，挪过一步仍然看不到能点的矿"
+does = "原地等矿重新长出来，长出来就继续采"
+params = ["gather.empty_s"]
+
 [rules.gather.detour_left]
 group = "detour"
 uses = ["A", "B"]
@@ -362,9 +369,30 @@ does = "等它结束，不打断"
 [rules.gather.no_nodes_in_view]
 group = "hand_back"
 uses = ["A", "B"]
-when = "挪过一步，仍然看不到能点的矿"
+when = "不是连续采矿，挪过一步，仍然看不到能点的矿"
 does = "交还；不会自己走远去找"
 params = ["gather.no_nodes_s", "gather.no_nodes_frames"]
+
+[rules.gather.time_up]
+group = "hand_back"
+uses = []
+when = "连续采矿的时间到了，手上的矿也采完了"
+does = "交还"
+params = []
+
+[rules.gather.bag_full]
+group = "hand_back"
+uses = []
+when = "连续采矿时，右上角的负重连续两眼都读到满了"
+does = "采完手上的矿就交还；读不出负重时不停"
+params = ["gather.full_weight", "gather.weight_stale_s"]
+
+[rules.gather.nothing_gathered]
+group = "hand_back"
+uses = ["A"]
+when = "连续采矿时，太久没有采完一个矿"
+does = "交还"
+params = ["gather.empty_s"]
 
 [rules.gather.too_many_give_ups]
 group = "hand_back"
@@ -723,6 +751,9 @@ about = "默认关闭，而且锁着：启动、守卫、发按键三处各查�
 min_node_confidence = ["可采锡矿的可信度至少", ""]
 no_nodes_s = ["看不到矿，连续看", "秒"]
 no_nodes_frames = ["并且至少看", "帧"]
+empty_s = ["连续采矿时，最多多久没采完一个矿", "秒"]
+full_weight = ["负重到多少算满（%）", ""]
+weight_stale_s = ["负重多久没读到就算不知道", "秒"]
 move_px = ["两帧之间平移超过这么多算在走", "像素"]
 stuck_s = ["没走动多久算卡住", "秒"]
 reach_px = ["离角色多近算在手边", "像素"]

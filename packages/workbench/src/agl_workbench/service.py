@@ -161,7 +161,13 @@ from agl_io.input import (
 from agl_io.pointer import read_pointer
 from agl_io.window import GameProbe
 from agl_workbench.agent_host import AgentHost, AgentOutcome
-from agl_workbench.agent_task import AgentProgress, DetectorFactory, PointerReader, RuleAgentTask
+from agl_workbench.agent_task import (
+    MAX_RUN_MINUTES,
+    AgentProgress,
+    DetectorFactory,
+    PointerReader,
+    RuleAgentTask,
+)
 from agl_workbench.archive.known import KnownMonster
 from agl_workbench.archive.monitor import ArchiveMonitor
 from agl_workbench.authorisation import (
@@ -701,13 +707,20 @@ class Workbench:
 
     # --- the agent (Issue #89) -----------------------------------------------------------------
 
-    def start_agent(self, self_defence: bool = False) -> AgentStatus:
+    def start_agent(
+        self, self_defence: bool = False, run_minutes: int | None = None
+    ) -> AgentStatus:
         """Start the rule agent; raises `AgentUnavailableError` without a detector and
         `AgentBusyError` while it runs. It takes the lease itself, once its detector is loaded.
+
+        With `run_minutes` it goes on gathering on the spot for that long (Issue #218), 1 to
+        `MAX_RUN_MINUTES`; raises `ValueError` for anything else.
 
         With `self_defence` it strikes back when attacked (Issue #140); raises
         `SelfDefenceRefusedError`, starting nothing, while that is locked or where it is not
         allowed."""
+        if run_minutes is not None and not 1 <= run_minutes <= MAX_RUN_MINUTES:
+            raise ValueError(f"a run lasts 1 to {MAX_RUN_MINUTES} minutes, not {run_minutes}")
         if self_defence:
             why = locked() or (None if self.map_allowed() else NOT_AUTHORISED)
             if why is not None:
@@ -720,6 +733,7 @@ class Workbench:
             self._agent_params,
             tick_s=self._agent_tick_s,
             self_defence=self_defence,
+            run_minutes=run_minutes,
             pointer=self._pointer,
         )
         self._agent.start(task)
@@ -757,6 +771,9 @@ class Workbench:
             nodes_done=progress.nodes_done,
             self_defence=task is not None and task.self_defence,
             fights=progress.fights,
+            run_minutes=None if task is None else task.run_minutes,
+            weight=progress.weight,
+            ended_by=progress.ended,
             self_defence_locked=locked(),
             evidence_problem=self._agent_evidence_problem,
         )

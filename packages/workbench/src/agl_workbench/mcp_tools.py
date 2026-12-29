@@ -19,6 +19,7 @@ from pydantic import Field, ValidationError
 from agl_contracts import MAX_DECISION_CHARS, MAX_REASON_CHARS, Action, Actor, DecisionKind
 from agl_io.input import MAX_LEASE_S, LeaseDeniedError
 from agl_workbench.agent_host import AgentBusyError
+from agl_workbench.agent_task import MAX_RUN_MINUTES
 from agl_workbench.authorisation import (
     AUTHORISED_MINUTES,
     MAX_AUTHORISED_MINUTES,
@@ -426,6 +427,16 @@ def build_mcp(workbench: Workbench) -> MCPServer:
                 "status says why: agent.self_defence_locked). Only when the user asked for it."
             ),
         ] = False,
+        run_minutes: Annotated[
+            int | None,
+            Field(
+                ge=1,
+                le=MAX_RUN_MINUTES,
+                description="Go on gathering on the spot for this many minutes: wait for used "
+                "nodes to come back, and stop when the time is up, the bag is full, or nothing "
+                "was gathered for five minutes. Leave out to stop as soon as no node is in view.",
+            ),
+        ] = None,
     ) -> AgentStatus:
         """Start the rule agent (Issue #89): it gathers tin nodes in view on its own, as issuer
         'agent', until none is left or something needs the user, then hands back.
@@ -435,7 +446,7 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         It first waits up to 15 s for the keyboard and mouse to be quiet (mode hands_off).
         While it runs, Claude's acquire_input is refused. Watch it with get_status (agent)."""
         try:
-            return workbench.start_agent(self_defence)
+            return workbench.start_agent(self_defence, run_minutes)
         except (AgentUnavailableError, AgentBusyError, SelfDefenceRefusedError) as error:
             raise ToolError(f"agent not started: {error}") from error
 
