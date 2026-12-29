@@ -504,6 +504,8 @@ class GatherMachine:
         self._used = UsedNodes(self.params.revisit_age_s, self.params.used_radius_px)
         self._going: UsedNode | None = None
         """The used node it walks to, to look at it."""
+        self._going_away = 0.0
+        """How far that was when the last walk to it began."""
         self._moved_ns = self._rests_ns = started.monotonic_ns
         """When the picture last moved, and since when it waits without having walked."""
         self._weight_read: int | None = None
@@ -974,6 +976,9 @@ class GatherMachine:
         node = going or self._used.next(now)
         if node is None:
             return Step()
+        away = self.position.distance(node.place)
+        if going is not None and away < self._going_away - self.params.used_radius_px:
+            node.tries = 0  # it came nearer, so nothing is in the way: a long walk takes several
         point = self._towards(node, nodes)
         if point is None:
             node.rest_until_ns = now + round(self.params.revisit_rest_s * 1e9)
@@ -981,8 +986,7 @@ class GatherMachine:
             self._going, self._rests_ns = None, now
             return Step()
         node.tries += 1
-        self._going, self._rests_ns = node, now
-        away = self.position.distance(node.place)
+        self._going, self._going_away, self._rests_ns = node, away, now
         return Step(
             (
                 Click(

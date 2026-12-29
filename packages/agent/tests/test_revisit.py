@@ -244,6 +244,19 @@ def test_a_place_it_cannot_reach_is_tried_three_ways_and_then_left() -> None:
     assert not ground.finished
 
 
+def test_a_long_walk_goes_straight_on() -> None:
+    """Farther than one click reaches: the second walk is no way round."""
+    ground = two_ores(regrow_s=10_000.0)
+    ground.run(50)
+    ground.x += 1500  # carried off, as by a longer walk; the rules see the picture move
+    ground.machine._odometer.add(Shift(-1500, 0))  # pyright: ignore[reportPrivateUsage]
+    ground.run(60)
+    assert len(ground.clicks) >= 2
+    assert all(at.x < 960 and at.y == pytest.approx(470, abs=60) for at in ground.clicks[:2]), (
+        ground.clicks
+    )
+
+
 @pytest.mark.parametrize("refuse", ["taken", "refused"])
 def test_a_refused_walk_leaves_the_place_and_goes_on(refuse: str) -> None:
     """A creature where to click, or a picture that changed: not a reason to end the run."""
