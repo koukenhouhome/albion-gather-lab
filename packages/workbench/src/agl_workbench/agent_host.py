@@ -105,6 +105,23 @@ class AgentPort:
                 return
             self._lease = self._controller.acquire_lease(Issuer.AGENT, duration_s)
 
+    def wait_for_quiet(self, quiet_s: float, timeout_s: float) -> None:
+        """Before `take_input`: wait until nobody has touched the keyboard or mouse for `quiet_s`,
+        at most `timeout_s`. The click that starts the agent is such a touch (Issue #216). It
+        returns at once while the stop is on: clearing it must not start anything. `take_input`
+        still makes every check itself. Raises `AgentStopping`."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            self.wait(0)
+            now = self._controller.status()
+            human_s = now.since_human_input_s
+            if now.emergency_stopped or human_s is None or human_s >= quiet_s:
+                return
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return
+            self.wait(min(left, WAIT_SLICE_S))
+
     def give_back(self) -> None:
         """Give the lease back (releasing anything held). Losing it this way ends nothing."""
         with self._lock:

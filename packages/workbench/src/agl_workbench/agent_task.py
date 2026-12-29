@@ -78,6 +78,10 @@ node-done judgement spans (its last gathering frame comes about a second before 
 
 GUARD_WAIT_S: Final = 2.0
 """How long a run with self-defence waits for the guard's first look at its lease."""
+QUIET_WAIT_S: Final = 15.0
+"""How long a started run waits for the user to let go of the keyboard and mouse (Issue #216)."""
+WAITS_FOR_QUIET: Final = "hands_off"
+"""The run's mode while it does, for the status."""
 KEY_MS: Final = 50
 """How long an attack key stays down: always the same (ADR 0001, decision 6)."""
 FIGHT_KEYS: Final[Mapping[FightKey, Key]] = {
@@ -111,6 +115,7 @@ class RuleAgentTask:
         params: GatherParams | None = None,
         *,
         tick_s: float | None = None,
+        quiet_wait_s: float = QUIET_WAIT_S,
         self_defence: bool = False,
         chat: ChatCheck = chat_line,
         pointer: PointerReader = read_pointer,
@@ -121,6 +126,8 @@ class RuleAgentTask:
         self._detector = detector
         self._params = params
         self._tick_s = tick_s
+        self._quiet_wait_s = quiet_wait_s
+        self._waits_for_quiet = False
         self.self_defence = self_defence
         self._chat = chat
         self._pointer = pointer
@@ -133,7 +140,9 @@ class RuleAgentTask:
 
     def progress(self) -> AgentProgress:
         with self._lock:
-            agent = self._agent
+            agent, waits = self._agent, self._waits_for_quiet
+        if waits:
+            return AgentProgress(WAITS_FOR_QUIET)
         machine = None if agent is None else agent.machine
         if agent is None or machine is None:
             return AgentProgress()
@@ -150,6 +159,7 @@ class RuleAgentTask:
 
     def run(self, port: AgentPort) -> None:
         detector = self._detector()  # seconds for the real model: before the lease is taken
+        self._let_go(port)
         tick_s = TICK_S if self._tick_s is None else self._tick_s
         if self.self_defence:
             agent = DefendingAgent(detector, self._params, tick_s=tick_s, chat=self._chat)
@@ -171,6 +181,17 @@ class RuleAgentTask:
         except Exception as error:
             io.hand_back_quietly(f"agent_error: {type(error).__name__}: {error}")
             raise
+
+    def _let_go(self, port: AgentPort) -> None:
+        """The click on the start button is human input itself. The first run loads its model for
+        longer than the quiet it needs, later ones would always be refused (Issue #216)."""
+        with self._lock:
+            self._waits_for_quiet = True
+        try:
+            port.wait_for_quiet(self._workbench.settings.input.human_quiet_s, self._quiet_wait_s)
+        finally:
+            with self._lock:
+                self._waits_for_quiet = False
 
 
 def _clicked(result: ExecutionResult, under: Under) -> Clicked:

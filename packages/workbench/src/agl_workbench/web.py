@@ -588,6 +588,7 @@ AGENT_OUTCOMES: Final = {
     "crashed": "出错结束",
 }
 AGENT_MODES: Final = {
+    "hands_off": "等你松开键盘和鼠标",
     "seek": "找矿",
     "approach": "走向矿",
     "detour": "绕行",
