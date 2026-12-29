@@ -35,7 +35,8 @@ from agl_io.window import ALBION_EXE, Rect, probe_game
 
 # BGR colours taken from real frames.
 BEIGE = (170, 205, 230)  # name plates, inventory parchment, map search box
-DEEP_RED = (20, 20, 110)  # login and character banners
+DEEP_RED = (0, 11, 46)  # login and character banners, the exact paint
+DIMMED_ROCK = (18, 30, 68)  # sunlit red rock behind the reconnect overlay (Issue #220)
 MENU_GREY = (45, 45, 45)  # Esc menu
 SHADED_ROCK = (73, 52, 59)  # purple rock in the shade, as dark and grey as the Esc menu
 RAIL = (225, 225, 225)  # top edge of the gathering bar's rail
@@ -240,6 +241,13 @@ def test_gold_where_the_buttons_would_be_is_not_the_map() -> None:
     for y in (500, 548, 596):
         paint(image, 1872, y, 34, 34, GOLD)  # sand or artwork of the same colour, no button shape
     assert classify(image) == (VISIBLE,)
+
+
+def test_dimmed_red_rock_while_reconnecting_is_unknown() -> None:
+    """Whether it fills the place of the character banner or of the login banner."""
+    image = blank((30, 40, 40))
+    paint(image, 0, 300, 1200, 600, DIMMED_ROCK)
+    assert classify(image) == ("visible",)
 
 
 def test_a_zone_map_over_dimmed_red_ground_is_not_character_select() -> None:

@@ -109,7 +109,10 @@ def _mean_value(parts: tuple[Pixels, ...]) -> float:
 _BEIGE = Hsv(hue=(8, 25), saturation=(25, 110), value=(170, 255))
 _SEARCH_BEIGE = Hsv(hue=(8, 28), saturation=(40, 140), value=(150, 255))
 _PARCHMENT = Hsv(hue=(8, 25), saturation=(30, 120), value=(150, 255))
-_DEEP_RED = Hsv(hue=(170, 8), saturation=(120, 255), value=(30, 150))
+_BANNER_RED = Hsv(hue=(2, 11), saturation=(240, 255), value=(30, 150))
+"""The paint of the login and character banners: always BGR (0, 11, 46), with no blue at all. Red
+rock dimmed by the reconnect overlay has some (18, 30, 68), and once passed for a banner under a
+wider range (Issue #220)."""
 _RAIL = Hsv(hue=(0, 179), saturation=(0, 70), value=(185, 255))
 _BLACK = Hsv(hue=(0, 179), saturation=(0, 255), value=(0, 10))
 
@@ -349,18 +352,19 @@ standing up, spells. `state_obs_tune_v5` adds 17 of the others to its 49 gatheri
 Only tin is known so far. The rest of the tile changes with the tier (tier II is brown, III
 green) but the ore does not: tier II tin reads 0.985 against the tier III reference."""
 LOGIN_BANNER: Final = Feature(
-    "login_banner", (ClientRect(790, 330, 340, 80),), _share(_DEEP_RED), 0.6, 0.02, 1.0
+    "login_banner", (ClientRect(790, 330, 340, 80),), _share(_BANNER_RED), 0.6, 0.02, 1.0
 )
 """The deep red of the login banner in the centre, between the logo and the form."""
 CHARACTER_BANNER: Final = Feature(
-    "character_banner", (ClientRect(40, 470, 320, 380),), _share(_DEEP_RED), 0.9, 0.2, 1.0
+    "character_banner", (ClientRect(40, 470, 320, 380),), _share(_BANNER_RED), 0.9, 0.2, 1.0
 )
 """The deep red of the character banner on the left, below the character cards.
 
 The banner is painted flat: the share is 1.000 on all 704 character select frames in
-`recordings/i46` and `recordings/i60` (11 visits, 9 sessions). A zone map over dimmed reddish
-ground reached 0.76 in Steppe Cross (`state_obs_tune_v3`, s11-01 frames 4559-4665; #60, decision
-4), so the threshold sits at 0.9, between the two.
+`recordings/i46` and `recordings/i60` (11 visits, 9 sessions). Under the wider red used until #220
+a zone map over dimmed reddish ground reached 0.76 (#60, decision 4) and dimmed rock behind the
+reconnect overlay 0.955, above the threshold. With `_BANNER_RED` the first reads 0.003 at most and
+the second 0; the login and character frames of `state_obs_tune_v6` still read 1.
 """
 LETTERBOX: Final = Feature(
     "loading_letterbox",
