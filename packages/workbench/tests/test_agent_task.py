@@ -273,6 +273,90 @@ def test_claude_cannot_take_input_while_the_agent_runs(ready: WorkbenchRig) -> N
     ready.workbench.stop_agent(Actor.CLAUDE)
 
 
+# --- the click on the start button is human input (Issue #216) -----------------------------------
+
+
+def start_right_after_a_click(rig: WorkbenchRig, quiet_wait_s: float = WAIT_S) -> None:
+    """As from the page once the model is loaded: the mouse was used just now."""
+    rig.monitor.human()
+    rig.controller.poll()
+    rig.workbench.agent.start(
+        RuleAgentTask(
+            rig.workbench,
+            lambda: rig.detector,
+            tick_s=WAIT_S,
+            quiet_wait_s=quiet_wait_s,
+            pointer=lambda: rig.pointer,
+        )
+    )
+
+
+def leases(rig: WorkbenchRig) -> list[AuditOutcome]:
+    return [r.outcome for r in rig.audit.records if r.kind is AuditKind.LEASE]
+
+
+def test_a_started_agent_waits_until_the_user_lets_go(ready: WorkbenchRig) -> None:
+    start_right_after_a_click(ready)
+    time.sleep(0.2)
+    ready.clock.advance(1.9)
+    time.sleep(0.2)
+    run = ready.workbench.agent.status()
+    assert run is not None
+    assert run.outcome is AgentOutcome.RUNNING
+    assert leases(ready) == []  # not even asked for: 2 s have not passed
+    ready.clock.advance(0.2)
+    ready.push(pixels=in_game())
+    clicked(ready)
+    assert leases(ready) == [AuditOutcome.GRANTED]
+    ready.workbench.stop_agent(Actor.USER)
+
+
+@pytest.mark.parametrize("by", ["stop button", "stop key"])
+def test_stopping_while_it_waits_ends_it_for_good(ready: WorkbenchRig, by: str) -> None:
+    start_right_after_a_click(ready)
+    if by == "stop button":
+        ready.workbench.stop_agent(Actor.USER)
+        expected = AgentOutcome.STOPPED
+    else:
+        ready.monitor.press_hotkey()
+        ready.controller.poll()
+        expected = AgentOutcome.DENIED
+    run = ready.workbench.agent.join(WAIT_S)
+    assert run is not None
+    assert run.outcome is expected
+    if by == "stop key":
+        assert run.reason == Reason.EMERGENCY_STOP.value
+        ready.monitor.press_hotkey()  # cleared again
+    ready.clock.advance(5)
+    time.sleep(0.2)
+    assert agent_actions(ready) == []
+
+
+def test_a_user_who_does_not_let_go_keeps_the_input(ready: WorkbenchRig) -> None:
+    start_right_after_a_click(ready, quiet_wait_s=0.3)
+    run = ready.workbench.agent.join(WAIT_S)
+    assert run is not None
+    assert (run.outcome, run.reason) == (AgentOutcome.DENIED, Reason.HUMAN_INPUT.value)
+    assert agent_actions(ready) == []
+
+
+def test_the_page_says_that_it_waits_and_starts_again_and_again(
+    client: TestClient, ready: WorkbenchRig
+) -> None:
+    token = client.get("/").text.split('"X-AGL-CSRF": "')[1].split('"')[0]
+    for _ in range(2):  # the second start used to be refused every time
+        before = len(done(ready))
+        ready.monitor.human()
+        ready.controller.poll()
+        started = client.post("/agent/start", headers={"origin": BASE_URL, "x-agl-csrf": token})
+        assert started.status_code == 200, started.text
+        until(lambda: "等你松开键盘和鼠标" in client.get("/").text, "the page never said it")
+        ready.clock.advance(2.1)
+        ready.push(pixels=in_game())
+        until(lambda n=before: len(done(ready)) > n, "the agent never began")
+        client.post("/agent/stop", headers={"origin": BASE_URL})
+
+
 # --- the agent's own hand-back and its evidence -------------------------------------------------
 
 

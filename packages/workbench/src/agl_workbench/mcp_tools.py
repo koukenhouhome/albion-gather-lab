@@ -431,6 +431,7 @@ def build_mcp(workbench: Workbench) -> MCPServer:
 
         It takes the input lease itself, so do not hold it (release_input first); it is refused
         under the same rules as acquire_input (the stop, the user's own input, the target plate).
+        It first waits up to 15 s for the keyboard and mouse to be quiet (mode hands_off).
         While it runs, Claude's acquire_input is refused. Watch it with get_status (agent)."""
         try:
             return workbench.start_agent(self_defence)
