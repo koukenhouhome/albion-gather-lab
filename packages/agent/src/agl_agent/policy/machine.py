@@ -44,8 +44,11 @@ At the end of a way of the obstacle map the character may stand right before its
 (Issue #184). The remembered place is not exact enough to click then: beside a rock the click lands
 on the rock. So it steps off first, once for each way, and clicks the node where it is seen.
 With the map it does the same when it stands still beside a target it clicked and does not see it
-(Issue #188): waiting out `reach_grace_s` brings nothing. And when the way ends with the target just
-outside the area it may click, it walks closer first instead of giving up.
+(Issue #188): waiting out `reach_grace_s` brings nothing. A target that is in sight but partly
+behind the character is stepped off as well once a click on it was refused (Issue #218): what the
+character carries moves in front of it, so the picture there never stands still. And
+when the way ends with the target just outside the area it may click, it walks closer first instead
+of giving up.
 When the target is in sight close by before the way ends, it clicks the target at once (Issue #195):
 the last places of the way often lie at its foot, where a click does not walk.
 
@@ -507,6 +510,8 @@ class GatherMachine:
         """Nodes not clicked because something stood there, once for each time (#203)."""
         self._occupied_too_often = False
         """The target node is one of them, `max_occupied` times: give it up at the next step."""
+        self._with_map = False
+        """Whether the run uses the obstacle map, as the last look said."""
         self._detoured_on_foot = False
         """A detour was clicked on foot since the last gathering: being on a mount now means the
         click hit one."""
@@ -558,7 +563,11 @@ class GatherMachine:
             return
         if (
             target is not None
-            and (target.detours + target.routes > 0 or target.stepped_off)
+            and (
+                target.detours + target.routes > 0
+                or target.stepped_off
+                or self._stands_before(target)
+            )
             and self._mode in (Mode.DETOUR, Mode.APPROACH)
         ):
             self._click_refused = True
@@ -575,6 +584,16 @@ class GatherMachine:
             self._stepped_aside = False
         if self._mode is not Mode.FINISHED:
             self._reset(Mode.SEEK)
+
+    def _stands_before(self, target: _Target) -> bool:
+        """With the obstacle map: whether the target it clicks shows on the character, and it has
+        not stepped off it yet."""
+        return (
+            self._with_map
+            and self._mode is Mode.APPROACH
+            and not target.stepped_off
+            and _on_character(self._client(target.place))
+        )
 
     def _leave_for_now(self, place: WorldPoint, now: int) -> None:
         self._occupied.append(place)
@@ -608,7 +627,9 @@ class GatherMachine:
         if sight.new_frame and transition_cause(sight.snapshot) is None:
             odometer = odometer.after(sight.shift)  # where the step will take the character to be
         player, target = self.params.player, self._target
-        if self._hides_target(sight, odometer):
+        if self._hides_target(sight, odometer) or (
+            self._click_refused and target is not None and self._stands_before(target)
+        ):
             underfoot = tuple(ClientPoint(x=player.x + x, y=player.y + y) for x, y in UNDERFOOT)
             return GroundQuery(tuple(self._aside_points().values()), underfoot)
         if self._mode is Mode.APPROACH and target is not None and target.order is None:
@@ -676,6 +697,7 @@ class GatherMachine:
             return Step()
         snapshot = sight.snapshot
         now = self._now_ns = snapshot.ts.monotonic_ns
+        self._with_map = sight.with_map
         if sight.new_frame:
             if sight.weight is not None and sight.weight == self._weight_read:
                 self._weight = (sight.weight, now)
@@ -925,6 +947,12 @@ class GatherMachine:
             )
         if self._click_refused:
             self._click_refused = False
+            if sight.nodes is not None and self._stands_before(target):
+                step = self._step_off(
+                    target, sight, now, "the click on it was refused", "partly behind the character"
+                )
+                if step is not None:
+                    return step
             return self._click_again(
                 sight, now, f"{Rule.CLICK_AFTER_DETOUR}: the last click was refused"
             )
@@ -1125,7 +1153,14 @@ class GatherMachine:
             return None
         return self._step_off(target, sight, now, "at the end of the way")
 
-    def _step_off(self, target: _Target, sight: Sight, now: int, when: str) -> Step | None:
+    def _step_off(
+        self,
+        target: _Target,
+        sight: Sight,
+        now: int,
+        when: str,
+        where: str = "not in sight",
+    ) -> Step | None:
         """Walk a little, off a target the character hides; None when every way off leads onto
         another node."""
         assert sight.nodes is not None
@@ -1148,7 +1183,7 @@ class GatherMachine:
                     points[way],
                     "step off the target, which the character hides",
                     f"{Rule.STEP_OFF_TARGET}: {when}, the target "
-                    f"{self.position.distance(target.place):.0f} px away but not in sight; "
+                    f"{self.position.distance(target.place):.0f} px away but {where}; "
                     f"{self.params.step_aside_px:g} px {way}; likeness to the ground at the "
                     f"feet: {seen}",
                     "the target node shows up",

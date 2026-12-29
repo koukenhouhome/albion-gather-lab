@@ -958,6 +958,43 @@ def test_gathering_that_starts_during_the_step_off_is_not_interrupted() -> None:
     note(d.see(game=GATHERING), DecisionKind.WAIT, Rule.WAIT_GATHERING)
 
 
+@pytest.mark.parametrize("after_a_way", [True, False])
+def test_a_refused_target_partly_behind_the_character_is_stepped_off_first(
+    after_a_way: bool,
+) -> None:
+    """In the game (2026-12-29) what the character carries moved in front of the node: three clicks
+    were refused in a row, and the run ended."""
+    near = live(911, 410)
+    if after_a_way:
+        d, step = at_the_end_of_the_way([near])
+    else:
+        d = Driver()
+        step = d.see([near], with_map=True)
+    assert click(step).at == ClientPoint(x=911, y=410)
+    d.machine.click_failed()
+    aside = click(d.see([near], with_map=True))
+    assert aside.reason.startswith(f"{Rule.STEP_OFF_TARGET}: the click on it was refused")
+    assert "partly behind the character" in aside.reason
+    d.machine.click_sent()
+    d.see([live(911, 330)], shift=Shift(0, -80), with_map=True)
+    d.see([live(911, 260)], shift=Shift(0, -70), with_map=True)
+    (again,) = d.run(1.5, [live(911, 260)], with_map=True)
+    assert click(again).at == ClientPoint(x=911, y=260)
+    last = again
+    for _ in range(3):  # only one step: after that refusals count as before
+        d.machine.click_failed()
+        last = d.see([live(911, 260)], with_map=True)
+    assert last.finish
+    note(last, DecisionKind.HAND_BACK, Rule.INPUT_REFUSED)
+
+
+def test_a_refused_target_clear_of_the_character_is_clicked_again() -> None:
+    d = Driver()
+    click(d.see([live(1300, 470)], with_map=True))
+    d.machine.click_failed()
+    assert click(d.see([live(1300, 470)], with_map=True)).at == ClientPoint(x=1300, y=470)
+
+
 def test_without_the_obstacle_map_it_never_steps_off_the_target() -> None:
     d = Driver()
     click(d.see([live(1080, 400)]))
