@@ -267,7 +267,8 @@ class AgentStatus(_Status):
     """How long the run has lasted, or lasted."""
     mode: str | None
     """The state machine's mode: `seek`, `approach`, `detour`, `gather`, `wait`, `finished`; with
-    self-defence also `hold`, `fight`, `settle`."""
+    self-defence also `hold`, `fight`, `settle`; `hands_off` while it waits for the user to let go
+    of the keyboard and mouse, `regrowth` while it waits for a node to come back."""
     nodes_done: int
     """Nodes the agent judged used up in this run."""
     self_defence: bool
@@ -275,6 +276,13 @@ class AgentStatus(_Status):
     fights: int
     """Fights in this run, one more for every further creature struck back at in one of them; the
     run has a limit."""
+    run_minutes: int | None
+    """How long this run goes on gathering on the spot; None: until no node is in view."""
+    weight: int | None
+    """The per cent of what the character can carry, as the run last read it; None when it cannot
+    be read."""
+    ended_by: str | None
+    """Why the agent itself ended the run; starts with the rule's name, e.g. `bag_full`."""
     self_defence_locked: str | None
     """Why no run can be started with self-defence at all; None once it is released."""
     evidence_problem: str | None

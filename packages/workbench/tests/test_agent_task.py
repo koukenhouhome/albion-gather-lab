@@ -41,6 +41,7 @@ from agl_workbench.evidence import clip_dir
 from agl_workbench.reconcile import match, reconcile
 from agl_workbench.service import AgentUnavailableError, Workbench
 from agl_workbench.testing import BASE_URL, WorkbenchRig, call_mcp
+from agl_workbench.web import agent_text
 
 WAIT_S = 5.0
 BEIGE = (170, 205, 230)
@@ -361,6 +362,67 @@ def test_the_page_says_that_it_waits_and_starts_again_and_again(
         let_go_long_enough(ready, 0.15)
         until(lambda n=before: len(done(ready)) > n, "the agent never began")
         client.post("/agent/stop", headers={"origin": BASE_URL})
+
+
+# --- gathering on the spot for a time (Issue #218) ----------------------------------------------
+
+
+def test_the_page_starts_a_long_run_and_says_why_it_ended(
+    client: TestClient, ready: WorkbenchRig
+) -> None:
+    token = client.get("/").text.split('"X-AGL-CSRF": "')[1].split('"')[0]
+    headers = {"origin": BASE_URL, "x-agl-csrf": token}
+    for minutes in ("0", "481", "", "1.5", "x"):
+        refused = client.post(
+            "/agent/start", headers=headers, data={"keep_going": "on", "run_minutes": minutes}
+        )
+        assert refused.status_code == 400, minutes
+    assert ready.workbench.agent.status() is None
+    started = client.post(
+        "/agent/start", headers=headers, data={"keep_going": "on", "run_minutes": "7"}
+    )
+    assert started.status_code == 200, started.text
+    assert "连续采最多 7 分钟" in started.text
+    clicked(ready)
+    assert ready.workbench.agent_status().run_minutes == 7
+    page = client.get("/").text
+    assert "最长 7 分钟" in page
+    assert "负重读不出" in page
+    client.post("/agent/stop", headers=headers)
+    # The minutes alone, without the tick, change nothing.
+    client.post("/agent/start", headers=headers, data={"run_minutes": "7"})
+    assert ready.workbench.agent_status().run_minutes is None
+    client.post("/agent/stop", headers=headers)
+
+
+def test_the_end_of_a_run_is_told_in_words(ready: WorkbenchRig) -> None:
+    ready.detector.detections = []
+    task = RuleAgentTask(ready.workbench, lambda: ready.detector, tick_s=0.01)
+    ready.workbench.agent.start(task)
+    until(lambda: len(agent_decisions(ready)) > 0, "it never looked")
+    ready.workbench.stop_agent(Actor.USER)
+    status = ready.workbench.status()
+    ended = status.agent.model_copy(
+        update={
+            "outcome": "finished",
+            "reason": None,
+            "running": False,
+            "ended_by": "bag_full: the character carries 100% of what it can",
+            "nodes_done": 84,
+            "elapsed_s": 1740.0,
+            "run_minutes": 60,
+            "weight": 100,
+        }
+    )
+    text = agent_text(status.model_copy(update={"agent": ended}))
+    assert text == "已结束（agent 自己交还）：背包满了，采完 84 个，29 分钟，负重 100%"
+
+
+@pytest.mark.parametrize("minutes", [0, 481])
+def test_a_run_of_an_impossible_length_is_refused(ready: WorkbenchRig, minutes: int) -> None:
+    with pytest.raises(ValueError, match="1 to 480"):
+        ready.workbench.start_agent(run_minutes=minutes)
+    assert ready.workbench.agent.status() is None
 
 
 # --- the agent's own hand-back and its evidence -------------------------------------------------

@@ -23,13 +23,35 @@
       <button
         type="button"
         hx-post="/agent/start"
-        hx-include="#self-defence"
+        hx-include="#self-defence, #keep-going, #run-minutes"
         hx-target="#agent-result"
       >
         启动 agent
       </button>
       <button type="button" hx-post="/agent/stop" hx-target="#agent-result">停止 agent</button>
     </div>
+    <p>
+      <label>
+        <input type="checkbox" id="keep-going" name="keep_going" autocomplete="off" />
+        连续采矿：没有矿时原地等它长出来，最长
+      </label>
+      <label>
+        <input
+          type="number"
+          id="run-minutes"
+          name="run_minutes"
+          min="1"
+          max="{{ run_minutes_max }}"
+          value="60"
+          autocomplete="off"
+        />
+        分钟
+      </label>
+    </p>
+    <p class="note">
+      连续采矿在三种情况下自己停：时间到（先采完手上这块）、负重到 100%、连续 5
+      分钟没采到。战斗锁着时被怪攻击，它会停手，角色站着挨打，所以要有人看着。
+    </p>
     <p>
       <label>
         <input type="checkbox" id="self-defence" name="self_defence" autocomplete="off" />

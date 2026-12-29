@@ -60,6 +60,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agl_contracts import Actor, DecisionKind, Issuer
 from agl_workbench.agent_host import AgentBusyError
+from agl_workbench.agent_task import MAX_RUN_MINUTES
 from agl_workbench.authorisation import (
     AUTHORISED_MINUTES,
     MAX_AUTHORISED_MINUTES,
@@ -589,6 +590,7 @@ AGENT_OUTCOMES: Final = {
 }
 AGENT_MODES: Final = {
     "hands_off": "等你松开键盘和鼠标",
+    "regrowth": "等矿重新长出来",
     "seek": "找矿",
     "approach": "走向矿",
     "detour": "绕行",
@@ -600,6 +602,19 @@ AGENT_MODES: Final = {
     "down": "被打倒了，等站起来",
     "settle": "打完了，等画面稳定",
 }
+AGENT_ENDS: Final = {
+    "time_up": "时间到了",
+    "bag_full": "背包满了",
+    "nothing_gathered": "太久没有采到矿",
+    "no_nodes_in_view": "看不到能采的矿",
+    "engaged": "出现了目标或战斗",
+    "occluded": "有面板挡住游戏",
+    "dropped_to_login": "掉回登录画面",
+    "transition_watchdog": "画面太久认不出来",
+    "input_refused": "点击连续被拒绝",
+    "too_many_give_ups": "连续放弃了几个矿",
+}
+"""The rules that end a run, in words; the others keep their name."""
 SELF_DEFENCE_LOCKED: Final = "自卫反击还不能打开，要先在游戏里录像核对（#142），再由你同意"
 SELF_DEFENCE_NOT_HERE: Final = "这里不能打开自卫反击：这张地图没有你的打怪授权，或者认不出地图"
 GIVEN_BY: Final = {"web": "网页", "conversation": "对话"}
@@ -637,13 +652,20 @@ def agent_text(status: WorkbenchStatus) -> str:
     text = AGENT_OUTCOMES.get(agent.outcome, agent.outcome)
     if agent.reason:
         text += f"（{agent.reason}）"
+    elif agent.ended_by and not agent.running:
+        rule = agent.ended_by.split(":")[0]
+        text += f"：{AGENT_ENDS.get(rule, rule)}"
     if agent.running and agent.mode:
         text += f"，{AGENT_MODES.get(agent.mode, agent.mode)}"
     text += f"，采完 {agent.nodes_done} 个"
     if agent.self_defence:
         text += f"，自卫已打开，战斗 {agent.fights} 次"
     if agent.elapsed_s is not None:
-        text += f"，{agent.elapsed_s:.0f} 秒"
+        long = agent.elapsed_s >= 120
+        text += f"，{agent.elapsed_s / 60:.0f} 分钟" if long else f"，{agent.elapsed_s:.0f} 秒"
+    if agent.run_minutes is not None:
+        text += f"（连续采矿，最长 {agent.run_minutes} 分钟）" if agent.running else ""
+        text += "，负重读不出" if agent.weight is None else f"，负重 {agent.weight}%"
     return text
 
 
@@ -785,6 +807,7 @@ def create_routes(
             "self_defence_locked": SELF_DEFENCE_LOCKED,
             "authorised_minutes": AUTHORISED_MINUTES,
             "authorised_minutes_max": MAX_AUTHORISED_MINUTES,
+            "run_minutes_max": MAX_RUN_MINUTES,
         }
         return templates.TemplateResponse(request, "index.html", context)
 
@@ -882,14 +905,22 @@ def create_routes(
             return answer(request, "拒绝：表单太大", 413)
         form = dict(parse_qsl(body.decode("utf-8", errors="replace")))
         self_defence = form.get("self_defence") == "on"
+        run_minutes: int | None = None
+        if form.get("keep_going") == "on":
+            given = form.get("run_minutes", "")
+            if not (given.isascii() and given.isdigit() and 1 <= int(given) <= MAX_RUN_MINUTES):
+                return answer(request, f"没有启动：连续采矿要写 1 到 {MAX_RUN_MINUTES} 分钟", 400)
+            run_minutes = int(given)
         try:
-            await run_in_threadpool(workbench.start_agent, self_defence)
+            await run_in_threadpool(workbench.start_agent, self_defence, run_minutes)
         except SelfDefenceRefusedError as error:
             why = SELF_DEFENCE_LOCKED if locked() else SELF_DEFENCE_NOT_HERE
             return answer(request, f"没有启动：{why}（{error}）", 409)
         except (AgentUnavailableError, AgentBusyError) as error:
             return answer(request, f"没有启动：{error}", 409)
         mode = "，被怪攻击时会还手" if self_defence else ""
+        if run_minutes is not None:
+            mode += f"，在这里连续采最多 {run_minutes} 分钟"
         return answer(request, f"已启动：agent 会自己申请租约，开始找矿{mode}")
 
     async def give_authorisation(request: Request) -> Response:

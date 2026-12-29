@@ -638,9 +638,12 @@ def test_the_agent_as_it_ships_presses_nothing() -> None:
     world = FakeWorld(
         (3.0, quiet), (30.0, draw_hud(glow=True, target_hp="171/171", skills=Skills.READY))
     )
-    DefendingAgent(FakeNodeDetector(), perf_ns=lambda: 0).run(world)
+    agent = DefendingAgent(FakeNodeDetector(), perf_ns=lambda: 0)
+    agent.run(world)
     assert not any(entry.startswith("press") for entry in world.log)
     assert world.log[-1] == DefenceRule.FIGHT_BLOCKED
+    assert agent.machine is not None
+    assert (agent.machine.ended or "").startswith(DefenceRule.FIGHT_BLOCKED)
 
 
 def test_the_press_carries_the_rules_reason(game: Game) -> None:
@@ -1226,6 +1229,20 @@ def test_after_a_walk_it_looks_what_moves_before_it_clicks_a_node(
                 node_later(world), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0
             ).run(world)
     assert clicked[True] - clicked[False] == pytest.approx(1.5, abs=0.3)  # not for ever
+
+
+def test_a_run_whose_time_is_up_attacks_nothing_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(defence_module, "MoverWatch", Moving)
+    world = FakeWorld((3.0, quiet_picture()))
+    world.enemy = MOA
+    agent = DefendingAgent(
+        node_later(world), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0, run_s=0.5
+    )
+    agent.run(world)  # it ends by itself, before the script does
+    assert world.attacks == []
+    assert world.clicks == []
+    assert agent.machine is not None
+    assert (agent.machine.ended or "").startswith(Rule.TIME_UP)
 
 
 def test_the_first_looks_of_a_run_wait_for_the_health(monkeypatch: pytest.MonkeyPatch) -> None:

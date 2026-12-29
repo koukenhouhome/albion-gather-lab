@@ -779,8 +779,14 @@ def _number(value: int | None) -> str:
 class InterruptedGathering(GatherMachine):
     """The gathering rules, able to stand still for a fight and go on after it."""
 
-    def __init__(self, started: Timestamp, params: GatherParams | None = None) -> None:
-        super().__init__(started, params)
+    def __init__(
+        self,
+        started: Timestamp,
+        params: GatherParams | None = None,
+        *,
+        run_s: float | None = None,
+    ) -> None:
+        super().__init__(started, params, run_s=run_s)
         self._unfinished: WorldPoint | None = None
         self._step_ns = 0
         self.clicked_ns: int | None = None
@@ -902,6 +908,7 @@ class DefendingAgent:
         *,
         tick_s: float = TICK_S,
         fight_tick_s: float = FIGHT_TICK_S,
+        run_s: float | None = None,
         chat: ChatCheck = chat_line,
         perf_ns: Callable[[], int] = time.perf_counter_ns,
     ) -> None:
@@ -909,6 +916,7 @@ class DefendingAgent:
         self.params = params or GatherParams()
         self.defence = Defence(defence)
         self._tick_s = tick_s
+        self._run_s = run_s
         self._fight_tick_s = min(tick_s, fight_tick_s)
         self._chat = chat
         self._perf_ns = perf_ns
@@ -937,7 +945,7 @@ class DefendingAgent:
         """Run until handed back; exceptions from `io` end the run."""
         io.take_input()
         look = io.look()
-        machine = InterruptedGathering(look.snapshot.ts, self.params)
+        machine = InterruptedGathering(look.snapshot.ts, self.params, run_s=self._run_s)
         self.machine = machine
         ways = Wayfinder() if self._use_terrain else None
         self.map = None if ways is None else ways.map
@@ -1046,6 +1054,8 @@ class DefendingAgent:
         if nodes is None or (not unread and self.defence.may_start(sight) is not None):
             return False
         now = sight.reading.ts.monotonic_ns
+        if machine.enough(now) is not None:
+            return False
         wanted = machine.clickable_nodes(nodes, now)
         if not wanted:
             return False
@@ -1161,3 +1171,5 @@ class DefendingAgent:
                         self.defence.key_refused()
                 case Note():
                     record(io, look, decision)
+                    if decision.kind is DecisionKind.HAND_BACK and self.machine is not None:
+                        self.machine.ended = decision.reason

@@ -123,6 +123,9 @@ class Driver:
     """Feeds the machine one frame at a time, `dt` seconds apart."""
 
     params: GatherParams = field(default_factory=GatherParams)
+    run_s: float | None = None
+    weight: int | None = None
+    """What the top right corner shows."""
     t: float = 0.0
     frame_id: int = 0
     machine: GatherMachine = field(init=False)
@@ -132,7 +135,9 @@ class Driver:
     """The way round it asked for at the last look."""
 
     def __post_init__(self) -> None:
-        self.machine = GatherMachine(Timestamp(monotonic_ns=T0, session_ns=0), self.params)
+        self.machine = GatherMachine(
+            Timestamp(monotonic_ns=T0, session_ns=0), self.params, run_s=self.run_s
+        )
 
     def see(
         self,
@@ -170,6 +175,7 @@ class Driver:
             route=route,
             route_note=route_note,
             with_map=with_map or bool(route),
+            weight=self.weight,
         )
         self.query = self.machine.ground_query(sight)
         self.route_query = self.machine.route_query(sight)
@@ -350,6 +356,100 @@ def test_gathering_until_the_node_is_used_up() -> None:
     assert d.machine.nodes_done == 1
     assert d.machine.mode is Mode.SEEK
     assert click(d.see([live(700, 300)])).at == ClientPoint(x=700, y=300)  # a next one
+
+
+# --- a run with a time limit (Issue #218) ----------------------------------------------------
+
+
+def use_up(d: Driver) -> Step:
+    """Walk to a node, gather it, and see its stump until it counts as used up."""
+    walk_and_gather(d)
+    for _ in range(12):
+        step = d.see([(STUMP, 1040, 450, 0.8)])
+        if step.decisions:
+            note(step, DecisionKind.NODE_DONE, Rule.NODE_DONE)
+            return step
+    raise AssertionError("never used up")
+
+
+def rules(steps: Sequence[Step]) -> list[str]:
+    return [decision.reason.split(":")[0] for step in steps for decision in step.decisions]
+
+
+def test_it_stands_still_until_a_used_node_comes_back() -> None:
+    d = Driver(run_s=3600)
+    use_up(d)
+    steps = d.run(120, [(STUMP, 1040, 450, 0.8)])
+    assert rules(steps) == [Rule.CONFIRM_NO_NODES, Rule.STEP_ASIDE, Rule.WAIT_REGROWTH]
+    assert not steps[-1].finish
+    assert d.machine.waits_for_regrowth
+    again = click(d.see([live(1040, 450)]))
+    assert again.reason.startswith(Rule.CLICK_NEAREST_NODE)
+    assert not d.machine.waits_for_regrowth
+
+
+def test_five_minutes_without_a_used_up_node_end_it() -> None:
+    d = Driver(run_s=3600)
+    use_up(d)
+    begun = d.t
+    steps = d.run(310)
+    assert steps[-1].finish
+    assert rules(steps)[-1] == Rule.NOTHING_GATHERED
+    assert d.machine.ended is not None
+    assert d.machine.ended.startswith(Rule.NOTHING_GATHERED)
+    assert d.t - begun >= 300
+    d = Driver(run_s=3600)  # each node counts afresh
+    for _ in range(3):
+        d.run(200)
+        use_up(d)
+    assert d.machine.mode is not Mode.FINISHED
+
+
+def test_when_the_time_is_up_the_node_under_way_is_brought_to_its_end() -> None:
+    d = Driver(run_s=3.0)
+    walk_and_gather(d)  # beyond the 3 s
+    assert d.t > 3.0
+    assert d.run(5.0, [live(1040, 450)], game=GATHERING) == []
+    steps = d.run(2.0, [(STUMP, 1040, 450, 0.8), live(700, 300)])
+    assert rules(steps) == [Rule.NODE_DONE, Rule.TIME_UP]
+    assert steps[-1].finish
+    assert d.machine.nodes_done == 1
+
+
+def test_a_full_bag_begins_no_other_node() -> None:
+    d = Driver(run_s=3600, weight=99)
+    walk_and_gather(d)
+    assert d.machine.weight == 99
+    d.weight = 101
+    assert d.run(1.0, [live(1040, 450)], game=GATHERING) == []
+    steps = d.run(2.0, [(STUMP, 1040, 450, 0.8), live(700, 300)])
+    assert rules(steps) == [Rule.NODE_DONE, Rule.BAG_FULL]
+    assert "101%" in (d.machine.ended or "")
+
+
+def test_a_weight_counts_once_two_looks_agree_and_not_for_ever() -> None:
+    d = Driver(run_s=3600, weight=100)
+    assert click(d.see([live(1200, 400)]))  # one look may be wrong
+    d = Driver(run_s=3600, weight=80)
+    d.run(1.0)
+    d.weight = None  # a panel over it
+    d.run(20)
+    assert d.machine.weight == 80
+    d.run(15)
+    assert d.machine.weight is None
+    assert d.machine.mode is not Mode.FINISHED
+
+
+def test_a_run_without_a_time_limit_does_not_look_at_the_bag() -> None:
+    d = Driver(weight=115)
+    d.run(1.0)
+    assert click(d.see([live(1200, 400)]))
+
+
+@pytest.mark.parametrize("run_s", [0, -1])
+def test_a_run_needs_a_time(run_s: float) -> None:
+    with pytest.raises(ValueError, match="time"):
+        Driver(run_s=run_s)
 
 
 def test_a_used_up_node_with_a_live_neighbour_is_done_and_the_neighbour_is_next() -> None:
@@ -856,6 +956,43 @@ def test_gathering_that_starts_during_the_step_off_is_not_interrupted() -> None:
     d, step = at_the_end_of_the_way()
     click(step)
     note(d.see(game=GATHERING), DecisionKind.WAIT, Rule.WAIT_GATHERING)
+
+
+@pytest.mark.parametrize("after_a_way", [True, False])
+def test_a_refused_target_partly_behind_the_character_is_stepped_off_first(
+    after_a_way: bool,
+) -> None:
+    """In the game (2026-12-29) what the character carries moved in front of the node: three clicks
+    were refused in a row, and the run ended."""
+    near = live(911, 410)
+    if after_a_way:
+        d, step = at_the_end_of_the_way([near])
+    else:
+        d = Driver()
+        step = d.see([near], with_map=True)
+    assert click(step).at == ClientPoint(x=911, y=410)
+    d.machine.click_failed()
+    aside = click(d.see([near], with_map=True))
+    assert aside.reason.startswith(f"{Rule.STEP_OFF_TARGET}: the click on it was refused")
+    assert "partly behind the character" in aside.reason
+    d.machine.click_sent()
+    d.see([live(911, 330)], shift=Shift(0, -80), with_map=True)
+    d.see([live(911, 260)], shift=Shift(0, -70), with_map=True)
+    (again,) = d.run(1.5, [live(911, 260)], with_map=True)
+    assert click(again).at == ClientPoint(x=911, y=260)
+    last = again
+    for _ in range(3):  # only one step: after that refusals count as before
+        d.machine.click_failed()
+        last = d.see([live(911, 260)], with_map=True)
+    assert last.finish
+    note(last, DecisionKind.HAND_BACK, Rule.INPUT_REFUSED)
+
+
+def test_a_refused_target_clear_of_the_character_is_clicked_again() -> None:
+    d = Driver()
+    click(d.see([live(1300, 470)], with_map=True))
+    d.machine.click_failed()
+    assert click(d.see([live(1300, 470)], with_map=True)).at == ClientPoint(x=1300, y=470)
 
 
 def test_without_the_obstacle_map_it_never_steps_off_the_target() -> None:

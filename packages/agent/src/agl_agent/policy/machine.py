@@ -5,7 +5,9 @@
     approach --stuck--> detour (one side, then the other) --> approach (click the target again)
     approach/detour --detour_failed / gather_never_started--> give_up --> seek
     seek: no clickable live node for `no_nodes_s` and `no_nodes_frames` --> one step aside, look
-          again as long --> hand_back, finished
+          again as long --> hand_back, finished; in a run with a time limit it waits there instead
+    seek, in such a run: the time is up, the bag is full, or no node was used up for `empty_s`
+          --> hand_back, finished
     seek: the game already gathering (after a wait, or on its own) --> gather, without a click
 
 Checked before anything else: `max_refused_clicks` clicks in a row refused by the input layer
@@ -42,8 +44,11 @@ At the end of a way of the obstacle map the character may stand right before its
 (Issue #184). The remembered place is not exact enough to click then: beside a rock the click lands
 on the rock. So it steps off first, once for each way, and clicks the node where it is seen.
 With the map it does the same when it stands still beside a target it clicked and does not see it
-(Issue #188): waiting out `reach_grace_s` brings nothing. And when the way ends with the target just
-outside the area it may click, it walks closer first instead of giving up.
+(Issue #188): waiting out `reach_grace_s` brings nothing. A target that is in sight but partly
+behind the character is stepped off as well once a click on it was refused (Issue #218): what the
+character carries moves in front of it, so the picture there never stands still. And
+when the way ends with the target just outside the area it may click, it walks closer first instead
+of giving up.
 When the target is in sight close by before the way ends, it clicks the target at once (Issue #195):
 the last places of the way often lie at its foot, where a click does not walk.
 
@@ -53,6 +58,11 @@ anew from where the character stands (Issue #199). A click is mostly refused bec
 moves there: the new way keeps off that place, as clicking an animal attacks it. An animal that
 stands still is told by the pointer before the click (Issue #201), which then counts as refused; the
 ways after that keep off every place refused on the way to this target.
+
+A run with a time limit (Issue #218) gathers on the same spot until the limit. Used nodes come back
+where they were, mostly within two minutes, so with none in view it stands still and looks. The
+three ends are checked only where a new node would be begun: the one under way is brought to its
+end first.
 
 The machine is plain logic over the snapshots, node observations, picture shifts and ground
 likenesses the caller passes in, with the snapshots' monotonic clock; it sends nothing
@@ -116,6 +126,10 @@ class Rule(StrEnum):
     CONFIRM_NO_NODES = "confirm_no_nodes"
     STEP_ASIDE = "step_aside"
     NO_NODES_IN_VIEW = "no_nodes_in_view"
+    WAIT_REGROWTH = "wait_regrowth"
+    TIME_UP = "time_up"
+    BAG_FULL = "bag_full"
+    NOTHING_GATHERED = "nothing_gathered"
     WAIT_GATHERING = "wait_gathering"
     NODE_DONE = "node_done"
     DETOUR_LEFT = "detour_left"
@@ -163,6 +177,13 @@ class GatherParams:
     no_nodes_s: float = 3.0
     no_nodes_frames: int = 3
     """No clickable live node for this long and this many frames: hand back (decision 3)."""
+    empty_s: float = 300.0
+    """In a run with a time limit: no node used up for this long, hand back (Issue #218)."""
+    full_weight: int = 100
+    """In such a run: carrying this many per cent, begin no other node. Gathering went on up to 115
+    once; what comes above that is not known."""
+    weight_stale_s: float = 30.0
+    """A weight read longer ago than this counts as unknown: a panel may cover it."""
     move_px: float = 2.0
     """A shift between two frames longer than this means the character is walking."""
     stuck_s: float = 1.5
@@ -251,6 +272,8 @@ class GatherParams:
     def __post_init__(self) -> None:
         positive = (
             self.no_nodes_s,
+            self.empty_s,
+            self.weight_stale_s,
             self.stuck_s,
             self.reach_px,
             self.reach_grace_s,
@@ -279,12 +302,13 @@ class GatherParams:
             raise ValueError("the side margin must not be negative")
         counts = (
             self.no_nodes_frames,
+            self.full_weight,
             self.max_give_ups,
             self.max_refused_clicks,
             self.max_occupied,
         )
         if any(count < 1 for count in counts):
-            raise ValueError("frame and give-up counts must be at least 1")
+            raise ValueError("counts and the full weight must be at least 1")
 
     @property
     def player(self) -> ClientPoint:
@@ -346,6 +370,8 @@ class Sight:
     route_note: str = ""
     with_map: bool = False
     """Whether the run uses the obstacle map at all."""
+    weight: int | None = None
+    """The per cent of what the character can carry, as read on this frame."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -432,8 +458,28 @@ class _Leg:
 class GatherMachine:
     """The rules, one step per look at the game. Not thread safe: one loop owns it."""
 
-    def __init__(self, started: Timestamp, params: GatherParams | None = None) -> None:
+    def __init__(
+        self,
+        started: Timestamp,
+        params: GatherParams | None = None,
+        *,
+        run_s: float | None = None,
+    ) -> None:
+        """`run_s`: go on gathering here for this long (Issue #218); without it the run ends when
+        no node is in view."""
+        if run_s is not None and run_s <= 0:
+            raise ValueError("a run's time must be positive")
         self.params = params or GatherParams()
+        self._run_s = run_s
+        self._started_ns = self._done_ns = self._now_ns = started.monotonic_ns
+        """When the run began, when it last used up a node, and when it last looked."""
+        self._regrowth = False
+        """Whether it stands still until a node comes back."""
+        self._weight_read: int | None = None
+        self._weight: tuple[int, int] | None = None
+        """(per cent, when) of the last weight two looks in a row agreed on."""
+        self.ended: str | None = None
+        """The reason of the hand-back that ended the run."""
         self._watchdog = TransitionWatchdog(started, self.params.watchdog_timeout_s)
         self._odometer = Odometer(self.params.player)
         self._blacklist = Blacklist(self.params.blacklist_ttl_s, self.params.blacklist_radius_px)
@@ -464,6 +510,8 @@ class GatherMachine:
         """Nodes not clicked because something stood there, once for each time (#203)."""
         self._occupied_too_often = False
         """The target node is one of them, `max_occupied` times: give it up at the next step."""
+        self._with_map = False
+        """Whether the run uses the obstacle map, as the last look said."""
         self._detoured_on_foot = False
         """A detour was clicked on foot since the last gathering: being on a mount now means the
         click hit one."""
@@ -471,6 +519,18 @@ class GatherMachine:
     @property
     def mode(self) -> Mode:
         return self._mode
+
+    @property
+    def waits_for_regrowth(self) -> bool:
+        return self._regrowth and self._mode is Mode.SEEK
+
+    @property
+    def weight(self) -> int | None:
+        """The per cent of what the character can carry; None when it was not read lately."""
+        if self._weight is None:
+            return None
+        weight, at = self._weight
+        return weight if self._now_ns - at < self.params.weight_stale_s * 1e9 else None
 
     @property
     def position(self) -> WorldPoint:
@@ -503,7 +563,11 @@ class GatherMachine:
             return
         if (
             target is not None
-            and (target.detours + target.routes > 0 or target.stepped_off)
+            and (
+                target.detours + target.routes > 0
+                or target.stepped_off
+                or self._stands_before(target)
+            )
             and self._mode in (Mode.DETOUR, Mode.APPROACH)
         ):
             self._click_refused = True
@@ -520,6 +584,16 @@ class GatherMachine:
             self._stepped_aside = False
         if self._mode is not Mode.FINISHED:
             self._reset(Mode.SEEK)
+
+    def _stands_before(self, target: _Target) -> bool:
+        """With the obstacle map: whether the target it clicks shows on the character, and it has
+        not stepped off it yet."""
+        return (
+            self._with_map
+            and self._mode is Mode.APPROACH
+            and not target.stepped_off
+            and _on_character(self._client(target.place))
+        )
 
     def _leave_for_now(self, place: WorldPoint, now: int) -> None:
         self._occupied.append(place)
@@ -553,7 +627,9 @@ class GatherMachine:
         if sight.new_frame and transition_cause(sight.snapshot) is None:
             odometer = odometer.after(sight.shift)  # where the step will take the character to be
         player, target = self.params.player, self._target
-        if self._hides_target(sight, odometer):
+        if self._hides_target(sight, odometer) or (
+            self._click_refused and target is not None and self._stands_before(target)
+        ):
             underfoot = tuple(ClientPoint(x=player.x + x, y=player.y + y) for x, y in UNDERFOOT)
             return GroundQuery(tuple(self._aside_points().values()), underfoot)
         if self._mode is Mode.APPROACH and target is not None and target.order is None:
@@ -620,7 +696,12 @@ class GatherMachine:
         if self._mode is Mode.FINISHED:
             return Step()
         snapshot = sight.snapshot
-        now = snapshot.ts.monotonic_ns
+        now = self._now_ns = snapshot.ts.monotonic_ns
+        self._with_map = sight.with_map
+        if sight.new_frame:
+            if sight.weight is not None and sight.weight == self._weight_read:
+                self._weight = (sight.weight, now)
+            self._weight_read = sight.weight
         if self._refused >= self.params.max_refused_clicks:
             return self._hand_back(
                 Rule.INPUT_REFUSED,
@@ -732,14 +813,31 @@ class GatherMachine:
             key=lambda node: _distance(node.box.center, player),
         )
 
+    def enough(self, now: int) -> tuple[Rule, str] | None:
+        """Why a run with a time limit begins no other node, or None."""
+        if self._run_s is None:
+            return None
+        lasted = (now - self._started_ns) / 1e9
+        weight = self.weight
+        if weight is not None and weight >= self.params.full_weight:
+            return Rule.BAG_FULL, f"the character carries {weight}% of what it can"
+        if lasted >= self._run_s:
+            return Rule.TIME_UP, f"the {self._run_s / 60:g} minutes of this run are over"
+        if now - self._done_ns >= self.params.empty_s * 1e9:
+            return Rule.NOTHING_GATHERED, f"no node used up for {self.params.empty_s:g} s"
+        return None
+
     def _seek(self, sight: Sight, now: int) -> Step:
+        enough = self.enough(now)
+        if enough is not None:
+            return self._hand_back(*enough, sight.snapshot)
         if sight.nodes is None:
             return Step()
         candidates = self.clickable_nodes(sight.nodes, now)
         if not candidates:
             return self._no_nodes(sight, now)
         self._empty = None
-        self._stepped_aside = False
+        self._stepped_aside = self._regrowth = False
         player = self.params.player
         node = candidates[0]
         centre = node.box.center
@@ -789,6 +887,21 @@ class GatherMachine:
         why = f"no clickable live node for {(now - since) / 1e9:.1f} s and {frames} frames"
         if not self._stepped_aside:
             return self._step_aside(sight, now, why)
+        if self._run_s is not None:
+            if self._regrowth:
+                return Step()
+            self._regrowth = True
+            return Step(
+                (
+                    Note(
+                        DecisionKind.WAIT,
+                        "wait for a node to come back",
+                        f"{Rule.WAIT_REGROWTH}: {why} after stepping aside; standing still for at "
+                        f"most {self.params.empty_s:g} s since the last node was used up",
+                        expect="a used node comes back where it was",
+                    ),
+                )
+            )
         return self._hand_back(
             Rule.NO_NODES_IN_VIEW,
             f"{why} after stepping aside; exploring is out of scope",
@@ -834,6 +947,12 @@ class GatherMachine:
             )
         if self._click_refused:
             self._click_refused = False
+            if sight.nodes is not None and self._stands_before(target):
+                step = self._step_off(
+                    target, sight, now, "the click on it was refused", "partly behind the character"
+                )
+                if step is not None:
+                    return step
             return self._click_again(
                 sight, now, f"{Rule.CLICK_AFTER_DETOUR}: the last click was refused"
             )
@@ -1034,7 +1153,14 @@ class GatherMachine:
             return None
         return self._step_off(target, sight, now, "at the end of the way")
 
-    def _step_off(self, target: _Target, sight: Sight, now: int, when: str) -> Step | None:
+    def _step_off(
+        self,
+        target: _Target,
+        sight: Sight,
+        now: int,
+        when: str,
+        where: str = "not in sight",
+    ) -> Step | None:
         """Walk a little, off a target the character hides; None when every way off leads onto
         another node."""
         assert sight.nodes is not None
@@ -1057,7 +1183,7 @@ class GatherMachine:
                     points[way],
                     "step off the target, which the character hides",
                     f"{Rule.STEP_OFF_TARGET}: {when}, the target "
-                    f"{self.position.distance(target.place):.0f} px away but not in sight; "
+                    f"{self.position.distance(target.place):.0f} px away but {where}; "
                     f"{self.params.step_aside_px:g} px {way}; likeness to the ground at the "
                     f"feet: {seen}",
                     "the target node shows up",
@@ -1073,6 +1199,7 @@ class GatherMachine:
         if isinstance(event, NodeDone):
             self._give_ups = 0
             self.nodes_done += 1
+            self._done_ns = now
             place = self._target.place if self._target is not None else self.position
             gone = f"no live node within {tracker.params.radius_px:g} px of the character"
             if event.neighbour is not None:
@@ -1431,6 +1558,7 @@ class GatherMachine:
 
     def _finish(self, note: Note) -> Step:
         self._mode = Mode.FINISHED
+        self.ended = note.reason
         return Step((note,), finish=True)
 
     def _wait(self, what: str, rule: Rule, why: str, now: int, snapshot: StateSnapshot) -> Step:
