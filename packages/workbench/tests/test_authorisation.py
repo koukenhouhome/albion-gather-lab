@@ -12,6 +12,7 @@ from agl_workbench.authorisation import (
     MAX_AUTHORISED_MINUTES,
     MAX_FALLS,
     UNREAD_S,
+    UNWATCHED_S,
     AuthorisationError,
     AuthorisationLog,
     AuthorisationRecord,
@@ -167,6 +168,20 @@ def test_a_short_gap_only_suspends_it(held: Authorisations, sink: Sink, clock: C
     assert ends(sink) == []
 
 
+def test_a_lost_connection_that_comes_back_only_suspends_it(
+    held: Authorisations, sink: Sink, clock: Clock
+) -> None:
+    """The longest one seen that came back took about 7 s (Issue #220)."""
+    give(held)
+    watch(held, clock, None, 10)
+    assert held.standing(None) is Standing.SUSPENDED  # nothing is begun meanwhile
+    watch(held, clock, HOPE, 0.5)
+    assert held.standing(HOPE) is Standing.ALLOWED
+    watch(held, clock, None, 10)
+    held.watch("Steppe Cross")
+    assert ends(sink) == [End.OTHER_MAP]
+
+
 def test_a_long_gap_ends_it_for_good(held: Authorisations, sink: Sink, clock: Clock) -> None:
     give(held)
     watch(held, clock, None, UNREAD_S + 0.5)
@@ -178,7 +193,7 @@ def test_a_long_gap_ends_it_for_good(held: Authorisations, sink: Sink, clock: Cl
 def test_a_hanging_watcher_ends_it_too(held: Authorisations, sink: Sink, clock: Clock) -> None:
     """Nobody saw what was between: the map being readable again does not bring it back."""
     give(held)
-    clock.advance(UNREAD_S + 1)
+    clock.advance(UNWATCHED_S + 1)
     assert held.standing(HOPE) is Standing.NONE
     held.watch(HOPE)
     assert held.standing(HOPE) is Standing.NONE

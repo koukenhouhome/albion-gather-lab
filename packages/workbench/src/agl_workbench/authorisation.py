@@ -7,7 +7,9 @@ It names the map the character is on and ends for good when
 - its time is up;
 - another map is seen, or the login or character screen;
 - the map has not been read for `UNREAD_S`: whatever hid it, a lost connection included, nobody
-  knows any more where the character is.
+  knows any more where the character is. The game often reconnects by itself within ten seconds
+  (Issue #220), and nothing is begun while the map is unread;
+- nobody has looked for `UNWATCHED_S`, because the thread that reads the map hangs;
 
 - the character was knocked down `MAX_FALLS` times: nobody may be there to see it go on and on.
 
@@ -44,7 +46,9 @@ from agl_workbench.decisions import check_tail
 AUTHORISED_MINUTES: Final = 60
 MAX_AUTHORISED_MINUTES: Final = 480
 MAX_WORDS: Final = 500
-UNREAD_S: Final = 5.0
+UNREAD_S: Final = 30.0
+"""As long as the transition watchdog waits (`agl_agent.watchdog`; user, 2026-12-29)."""
+UNWATCHED_S: Final = 5.0
 MAX_FALLS: Final = 5
 """Within one authorisation (#207)."""
 
@@ -163,6 +167,8 @@ class Authorisations:
         self._falls = 0
         self._read_ns = 0
         """When the map was last read as the authorised one."""
+        self._watched_ns = 0
+        """When `watch` last looked, whatever it saw."""
 
     def give(
         self,
@@ -201,6 +207,7 @@ class Authorisations:
             before = self._in_force()
             with self._lock:
                 self._given, self._end, self._read_ns = given, None, now
+                self._watched_ns = now
                 self._falls = 0
             if before is not None:
                 self._write_end(before, End.REPLACED, f"by {given.authorisation_id}")
@@ -229,6 +236,7 @@ class Authorisations:
                 return
             now = self._now_ns()
             unread_s = (now - self._read_ns) / 1e9
+            unwatched_s = (now - self._watched_ns) / 1e9
             if now >= given.until_ns:
                 self._finish(End.TIME_UP)
             elif left_game:
@@ -237,21 +245,25 @@ class Authorisations:
                 self._finish(End.OTHER_MAP, f"now on {here}")
             elif unread_s > UNREAD_S:  # also when it can be read again: what was between?
                 self._finish(End.MAP_UNREAD, f"for {unread_s:.1f} s")
-            elif here is not None:
+            elif unwatched_s > UNWATCHED_S:
+                self._finish(End.MAP_UNREAD, f"nobody looked for {unwatched_s:.1f} s")
+            else:
                 with self._lock:
-                    self._read_ns = now
+                    self._watched_ns = now
+                    if here is not None:
+                        self._read_ns = now
 
     def standing(self, here: str | None) -> Standing:
         """Whether fighting is authorised now, with the character on `here`. From memory; it does
         not wait for `watch`."""
         with self._lock:
-            given, read_ns = self._given, self._read_ns
+            given, read_ns, watched_ns = self._given, self._read_ns, self._watched_ns
             if given is None or self._end is not None:
                 return Standing.NONE
         now = self._now_ns()
         if now >= given.until_ns or (here is not None and here != given.map):
             return Standing.NONE
-        if (now - read_ns) / 1e9 > UNREAD_S:
+        if (now - read_ns) / 1e9 > UNREAD_S or (now - watched_ns) / 1e9 > UNWATCHED_S:
             return Standing.NONE
         return Standing.SUSPENDED if here is None else Standing.ALLOWED
 
