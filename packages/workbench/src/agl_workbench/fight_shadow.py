@@ -22,8 +22,8 @@ import datetime
 import queue
 import sys
 import threading
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
@@ -41,7 +41,7 @@ from agl_agent.policy import (
     nothing_confirmed,
     nowhere_allowed,
 )
-from agl_agent.state.combat import SkillBar, SkillBarLook
+from agl_agent.state.combat import Skill, SkillBar, SkillBarLook
 from agl_contracts import (
     FightAct,
     FightActKind,
@@ -52,7 +52,7 @@ from agl_contracts import (
     Situation,
     dump_record,
 )
-from agl_io.capture import Frame
+from agl_io.capture import Frame, Pixels
 from agl_workbench.decisions import check_tail
 
 LEAST_ENERGY: Final = 3
@@ -193,6 +193,8 @@ class ShadowView:
     """Since the workbench started."""
     last: FightDecision | None
     problem: str | None
+    bar: SkillBarLook = field(default_factory=SkillBarLook)
+    """The skill icons at the last look."""
 
 
 class FightShadow:
@@ -221,12 +223,20 @@ class FightShadow:
         self._acts = PlayerActs()
         self._lock = threading.Lock()
         self._last: FightDecision | None = None
+        self._seen = SkillBarLook()
+        self._icons: Mapping[Skill, Pixels] = {}
         self._problem: str | None = None
 
     @property
     def params(self) -> FightParams:
         """The settings the rules run with."""
         return self._machine.params
+
+    @property
+    def icons(self) -> Mapping[Skill, Pixels]:
+        """The skills at rest as learned so far, for an agent that starts."""
+        with self._lock:
+            return self._icons
 
     def look(self, frame: Frame, reading: HudReading, wall: datetime.datetime) -> None:
         """Take in the fast look's newest reading. Never raises: watching must not break the look
@@ -246,6 +256,8 @@ class FightShadow:
     ) -> tuple[FightRecord, ...]:
         """One look; returns what was written down."""
         bar = self._bar.look(frame, reading)
+        with self._lock:
+            self._seen, self._icons = bar, self._bar.rest
         records = self.judge(reading, bar, wall, frame)
         if not records:
             return ()
@@ -277,7 +289,7 @@ class FightShadow:
             allowed = self._map_allowed()
             if reading.target is not None:
                 verdict = self._target(frame, reading)
-        notes = machine.step(FightSight(reading, verdict, allowed, busy=bar.busy))
+        notes = machine.step(FightSight(reading, verdict, allowed, busy=bar.busy, skills=bar))
         if not fighting and machine.mode is FightMode.IDLE:
             return ()
         records: list[FightRecord] = [
@@ -323,9 +335,9 @@ class FightShadow:
 
     def view(self) -> ShadowView:
         with self._lock:
-            last = self._last
+            last, bar = self._last, self._seen
         problem = self._problem or (None if self._log is None else self._log.problem)
-        return ShadowView(self._machine.mode, self._machine.fights, last, problem)
+        return ShadowView(self._machine.mode, self._machine.fights, last, problem, bar)
 
     def close(self) -> None:
         """Write what is waiting."""
