@@ -37,7 +37,7 @@ from agl_agent.state_eval.report import (
 )
 from agl_contracts.assets import DATA_ROOT_ENV
 
-DEEP_RED = (20, 20, 110)  # BGR of the login banner
+DEEP_RED = (0, 11, 46)  # BGR of the login banner
 
 
 def screen_layer() -> Layer[Scene]:
