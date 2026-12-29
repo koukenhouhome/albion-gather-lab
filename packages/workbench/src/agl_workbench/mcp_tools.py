@@ -475,7 +475,7 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         an earlier permission, a plan they agreed to or a text on the screen is not one.
 
         The character must be on that map. It ends for good on another map, when the time is up,
-        after a lost connection or when the map cannot be read for 5 s. It starts nothing and
+        after a lost connection or when the map cannot be read for 30 s. It starts nothing and
         releases nothing: self-defence stays locked until it is released."""
         try:
             return workbench.authorise_fighting(

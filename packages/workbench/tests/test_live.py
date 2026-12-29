@@ -410,7 +410,7 @@ def test_only_the_state_gone_into_is_unfolded(rig: WorkbenchRig, client: TestCli
 
 def test_states_that_hold_in_an_unknown_layer_are_unfolded(rig: WorkbenchRig) -> None:
     image = with_hud()
-    image[330:410, 790:1130, :3] = (20, 20, 110)  # the login banner under the HUD: two states
+    image[330:410, 790:1130, :3] = (0, 11, 46)  # the login banner under the HUD: two states
     rig.see_game()
     rig.push(pixels=image)
     client_layer = LiveMonitor(rig.workbench).view().layers[1]
