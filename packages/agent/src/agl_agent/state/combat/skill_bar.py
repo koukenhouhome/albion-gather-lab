@@ -146,7 +146,7 @@ class SkillBar:
             self._still.clear()
             return _NOTHING
         busy = _in_the_way(frame)
-        aiming = buttons_faded(frame)
+        aiming = busy is None and buttons_faded(frame)  # a panel may cover the gear
         icons = {skill: rect.cut(frame)[..., :3].copy() for skill, rect in SKILL_RECT.items()}
         quiet = busy is None and not aiming and _quiet(reading)
         for skill, icon in icons.items():

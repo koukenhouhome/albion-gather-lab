@@ -51,7 +51,8 @@ def test_nothing_goes_out_at_a_target_that_is_as_good_as_dead() -> None:
     assert choice.key is None
     assert "925 damage on its way" in choice.why
     # It missed, or did less than it says: after a while it is not counted on any more.
-    assert key(rotation, bar(e=COOLING), 311, 685, 2 * S) is FightKey.SKILL_Q
+    assert key(rotation, bar(e=COOLING), 311, 685, round(2.3 * S)) is None  # E lands about now
+    assert key(rotation, bar(e=COOLING), 311, 685, 3 * S) is FightKey.SKILL_Q
 
 
 def test_a_shot_that_landed_is_not_counted_twice() -> None:

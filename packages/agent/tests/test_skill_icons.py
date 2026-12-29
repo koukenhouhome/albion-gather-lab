@@ -99,3 +99,12 @@ def test_faded_icons_are_never_learned() -> None:
     look = look_at(*[screen("aim_e", aiming=True, fighting=False)] * 25, screen("rest"))
     assert not look.aiming
     assert states(look) == [READY] * 3
+
+
+def test_a_panel_over_the_gear_is_no_aiming() -> None:
+    """Otherwise the agent would press Esc and close what the user opened."""
+    image = screen("ready", aiming=True)
+    image[190:370, 1858:1888, :3] = (150, 200, 230)
+    look = look_at(image)
+    assert look.busy == "a panel is open (inventory_panel)"
+    assert not look.aiming

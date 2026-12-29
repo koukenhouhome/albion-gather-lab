@@ -32,9 +32,9 @@ class RotationParams:
     e_energy: int = 41
     e_least_health: int = 340
     """Two Firebolts take as long as E and bring a target below this down."""
-    lands_s: float = 2.0
+    lands_s: float = 2.6
     """An attack that has not shown on the target after this long is not counted on any more: Q
-    shows about 1 s after the key, E about 1.5 s."""
+    shows about 1 s after the key, E about 2.3 s (docs/game/combat.md)."""
     e_again_s: float = 3.0
     """Not E again this soon after E, whatever its icon seems to show."""
 
