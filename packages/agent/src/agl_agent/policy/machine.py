@@ -713,23 +713,35 @@ class GatherMachine:
 
     # --- modes -------------------------------------------------------------------------------
 
+    def world(self, at: ClientPoint) -> WorldPoint:
+        """Where that place of the newest picture is."""
+        return self._odometer.to_world(at)
+
+    def clickable_nodes(self, nodes: NodeObservations, now: int) -> list[DetectedNode]:
+        """The live nodes it would click, the nearest to the character first."""
+        player = self.params.player
+        return sorted(
+            (
+                node
+                for node in nodes.nodes
+                if node.label in LIVE_LABELS
+                and node.confidence >= self.params.min_node_confidence
+                and clickable(node.box.center.x, node.box.center.y)
+                and not self._blacklist.blocks(self._odometer.to_world(node.box.center), now)
+            ),
+            key=lambda node: _distance(node.box.center, player),
+        )
+
     def _seek(self, sight: Sight, now: int) -> Step:
         if sight.nodes is None:
             return Step()
-        candidates = [
-            node
-            for node in sight.nodes.nodes
-            if node.label in LIVE_LABELS
-            and node.confidence >= self.params.min_node_confidence
-            and clickable(node.box.center.x, node.box.center.y)
-            and not self._blacklist.blocks(self._odometer.to_world(node.box.center), now)
-        ]
+        candidates = self.clickable_nodes(sight.nodes, now)
         if not candidates:
             return self._no_nodes(sight, now)
         self._empty = None
         self._stepped_aside = False
         player = self.params.player
-        node = min(candidates, key=lambda n: _distance(n.box.center, player))
+        node = candidates[0]
         centre = node.box.center
         self._target = _Target(self._odometer.to_world(centre))
         return self._click_target(

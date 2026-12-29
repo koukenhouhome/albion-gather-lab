@@ -420,9 +420,10 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         self_defence: Annotated[
             bool,
             Field(
-                description="Let the agent strike back with Q and the space bar when a creature "
-                "attacks it. Off by default, and refused until it is released (the status says "
-                "why: agent.self_defence_locked). Only when the user asked for it."
+                description="Let the agent fight: strike back when a creature attacks it, and "
+                "first at creatures in the way or beside the next node where the user said that "
+                "no player can be attacked. Off by default, and refused until it is released (the "
+                "status says why: agent.self_defence_locked). Only when the user asked for it."
             ),
         ] = False,
     ) -> AgentStatus:
