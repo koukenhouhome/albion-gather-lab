@@ -30,6 +30,7 @@ from agl_contracts import (
     Issuer,
     KeyHold,
     MouseButton,
+    ScreenPoint,
     TargetStanding,
 )
 from agl_io.capture import Frame, Pixels
@@ -1113,6 +1114,8 @@ def test_after_the_time_no_new_fight_is_begun(
     ready.decisions.append = meanwhile
     assert not strike(io)
     assert buttons(ready) == []
+    if when == "before":
+        assert ready.input.events == []  # not even the pointer moves there
 
 
 @pytest.mark.usefixtures("released")
@@ -1151,8 +1154,17 @@ def test_an_attack_that_breaks_off_half_way_ends_the_run(
 @pytest.mark.usefixtures("released")
 def test_a_pointer_that_does_not_get_to_the_creature_is_no_break(ready: WorkbenchRig) -> None:
     io = attacker(ready, Under.ENEMY)
-    ready.input.cursor_drift = (40, 0)
+    append = ready.decisions.append
+
+    def pushed_away(record: DecisionRecord) -> None:
+        append(record)
+        if record.decision == "attack":
+            ready.input.cursor = ScreenPoint(x=5, y=5)
+            ready.input.cursor_drift = (40, 0)
+
+    ready.decisions.append = pushed_away
     assert not strike(io)
+    assert actions(ready)[-1].reason == Reason.CURSOR_MISMATCH
     assert buttons(ready) == []
     assert ready.controller.status().lease_holder is Issuer.AGENT
 

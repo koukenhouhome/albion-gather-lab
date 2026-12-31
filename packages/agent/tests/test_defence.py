@@ -1231,26 +1231,27 @@ def test_what_stands_in_the_way_near_a_lost_fight_is_left_alone(
 
 
 @pytest.mark.parametrize("what", ["authorisation", "fight"])
-def test_the_last_look_before_an_attack_asks_all_conditions_again(what: str) -> None:
+def test_the_last_look_before_an_attack_asks_all_conditions_again(
+    monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
     """The authorisation ends, or a creature strikes, while the click is written down (#233)."""
     world = FakeWorld((3.0, quiet_picture()))
     world.enemy = ClientPoint(x=1060, y=470)
     allowed, answers = [True], list[str | None]()
 
-    def attack(*args: object) -> bool:
-        still = args[-1]
-        assert callable(still)
+    def attack(*args: Any) -> bool:
+        still: Callable[[Look], str | None] = args[-1]
         answers.append(still(world.look()))
         if what == "authorisation":
             allowed[0] = False
         else:
             world.script[0] = (3.0, draw_hud(glow=True, target_hp="171/171", skills=Skills.READY))
-        for _ in range(2):  # the glow counts from its second look on
-            newest = world.look()
-        answers.append(still(newest))
+        still(world.look())  # the glow counts from its second look on
+        answers.append(still(world.look()))
         raise Stopped
 
-    world.attack, world.map_allowed = attack, lambda: allowed[0]
+    monkeypatch.setattr(world, "attack", attack)
+    monkeypatch.setattr(world, "map_allowed", lambda: allowed[0])
     with pytest.raises(Stopped):
         DefendingAgent(
             FakeNodeDetector(detections=[NEAR]), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0
@@ -1495,8 +1496,9 @@ def test_the_very_picture_an_attack_was_decided_on_clicks_no_node(
         stuck.extend([first] * 3)
         return done
 
-    world.look = lambda: stuck.pop() if stuck else look()
-    world.attack, world.attacked = strike, fight_and_win(world)
+    monkeypatch.setattr(world, "look", lambda: stuck.pop() if stuck else look())
+    monkeypatch.setattr(world, "attack", strike)
+    world.attacked = fight_and_win(world)
     with pytest.raises(Stopped):
         DefendingAgent(node_later(world), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0).run(
             world
@@ -1630,13 +1632,21 @@ def test_no_esc_on_a_picture_the_tree_does_not_know(game: Game) -> None:
     assert cancels(game) == []
 
 
-def test_no_esc_goes_with_a_hand_back(game: Game) -> None:
-    after_a_skill(game)
-    game.accepts = False
-    turn = game.look()
-    while not turn.finish:
-        turn = game.look()
-    assert not any(isinstance(decision, Press) for decision in turn.decisions)
+def test_no_esc_goes_with_a_hand_back() -> None:
+    """Whenever the game begins to wait for a target, also when Esc is due on the very last look."""
+    for looks in range(30):
+        game = Game(skills=READY_BAR)
+        game.attacked()
+        game.look()
+        game.hp = None  # hands back after two seconds
+        turn = Turn()
+        for number in range(60):
+            game.skills = AIMING if number >= looks else READY_BAR
+            turn = game.look()
+            if turn.finish:
+                break
+        assert game.handed_back == FightRule.FIGHT_UNREADABLE
+        assert not any(isinstance(decision, Press) for decision in turn.decisions)
 
 
 def test_a_refused_esc_is_no_refused_attack(game: Game) -> None:
