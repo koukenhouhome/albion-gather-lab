@@ -14,7 +14,13 @@ from agl_contracts import Actor, Issuer
 from agl_io.testing import HWND
 from agl_workbench import web
 from agl_workbench.__main__ import bind, main
-from agl_workbench.config import TOKEN_ENV, ConfigError, WorkbenchConfig, config_from_env
+from agl_workbench.config import (
+    RECORDINGS_ROOT_ENV,
+    TOKEN_ENV,
+    ConfigError,
+    WorkbenchConfig,
+    config_from_env,
+)
 from agl_workbench.testing import BASE_URL, TOKEN, WorkbenchRig, call_mcp
 from agl_workbench.web import lamps
 
@@ -90,6 +96,20 @@ def test_the_token_is_required_and_never_printed(
             config_from_env()
         assert bad not in str(error.value)
     assert TOKEN not in repr(WorkbenchConfig(token=TOKEN, data_root=Path()))
+
+
+def test_recordings_can_go_to_another_disk(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    monkeypatch.setenv("AGL_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.delenv(RECORDINGS_ROOT_ENV, raising=False)
+    assert config_from_env().recordings_dir == tmp_path / "data" / "recordings"
+    monkeypatch.setenv(RECORDINGS_ROOT_ENV, str(tmp_path / "fast"))
+    config = config_from_env()
+    assert config.recordings_dir == tmp_path / "fast"
+    assert config.decisions_dir == tmp_path / "data" / "decisions"
+    monkeypatch.setenv(RECORDINGS_ROOT_ENV, "fast")
+    with pytest.raises(ConfigError, match="absolute"):
+        config_from_env()
 
 
 def test_there_is_no_option_for_a_second_workbench(capsys: pytest.CaptureFixture[str]) -> None:

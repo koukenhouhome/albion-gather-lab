@@ -17,6 +17,7 @@ changing blocks of that range, 8765 among them (measured for Issue #7)."""
 TOKEN_ENV: Final = "AGL_WORKBENCH_TOKEN"
 MIN_TOKEN_LENGTH: Final = 32
 BACKUP_ROOT_ENV: Final = "AGL_BACKUP_ROOT"
+RECORDINGS_ROOT_ENV: Final = "AGL_RECORDINGS_ROOT"
 """Where database backups go, best on another disk (Issue #137). Optional."""
 
 
@@ -32,6 +33,9 @@ class WorkbenchConfig:
     port: int = DEFAULT_PORT
     backup_root: Path | None = None
     """None: the workbench runs, but makes no database backups and says so."""
+    recordings_root: Path | None = None
+    """Where recordings go instead of the data directory. A recording on the same hard disk as the
+    decision log makes keys late: each waits for its record to be on the disk (Issue #141)."""
 
     def __post_init__(self) -> None:
         if len(self.token) < MIN_TOKEN_LENGTH:
@@ -74,7 +78,7 @@ class WorkbenchConfig:
     @property
     def recordings_dir(self) -> Path:
         """Lossless recordings, one directory per source and segment (Issue #68)."""
-        return self.data_root / "recordings"
+        return self.recordings_root or self.data_root / "recordings"
 
     @property
     def flags_dir(self) -> Path:
@@ -119,6 +123,12 @@ def config_from_env() -> WorkbenchConfig:
     if not root:
         raise ConfigError("AGL_DATA_ROOT is not set; it names the data directory (ADR 0006)")
     backup = os.environ.get(BACKUP_ROOT_ENV)
+    recordings = os.environ.get(RECORDINGS_ROOT_ENV)
+    if recordings and not Path(recordings).is_absolute():
+        raise ConfigError(f"{RECORDINGS_ROOT_ENV} must be an absolute path, not {recordings}")
     return WorkbenchConfig(
-        token=token, data_root=Path(root), backup_root=Path(backup) if backup else None
+        token=token,
+        data_root=Path(root),
+        backup_root=Path(backup) if backup else None,
+        recordings_root=Path(recordings) if recordings else None,
     )
