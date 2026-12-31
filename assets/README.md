@@ -10,26 +10,43 @@
 
 ## 数据放在哪里
 
-找素材先看这张表。`AGL_DATA_ROOT` 在 kou-01 上是 `F:\agl-data`（固态硬盘）。
+找素材先看这张表。`AGL_DATA_ROOT` 在 kou-01 上是 `F:\agl-data`（机械硬盘 HDD，2026-12-31 核实）。
 
-| 内容                                                       | 实际位置                                                       | 说明                                                                                             |
-| ---------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| 模型 `models/`、数据集 `datasets/`                         | `AGL_DATA_ROOT`                                                | 登记在 `manifest.toml`                                                                           |
-| 录像 `recordings/i46`、`i60`、`i88`                        | 外接硬盘 `E:\agl-archive\recordings\`（2026-12-26 迁移，#187） | `AGL_DATA_ROOT\recordings\` 里同名的是目录联接（junction，指向另一个文件夹的入口），路径写法不变 |
-| 其他录像 `recordings/<来源>/`                              | `AGL_DATA_ROOT`                                                | 新录像也写在这里；来源一般是 `i` 加 Issue 编号                                                   |
-| 试验记录和脚本 `trials/`、画面存盘 `frames/`、数据库 `db/` | `AGL_DATA_ROOT`                                                | 数据库备份在 `AGL_BACKUP_ROOT`（`docs/modules/database.md`）                                     |
+| 内容                                                                                                                                          | 实际位置                                                       | 说明                                                                                             |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| 模型 `models/`、数据集 `datasets/`                                                                                                            | `AGL_DATA_ROOT`                                                | 登记在 `manifest.toml`                                                                           |
+| 录像 `recordings/i46`、`i60`、`i88`                                                                                                           | 外接硬盘 `E:\agl-archive\recordings\`（2026-12-26 迁移，#187） | `AGL_DATA_ROOT\recordings\` 里同名的是目录联接（junction，指向另一个文件夹的入口），路径写法不变 |
+| 录像 `recordings/i68`、`i91`、`i172`、`i180`、`i183`、`i184`、`i188`、`i190`、`i193`、`i195`、`i197`、`i199`、`i201`、`i203`、`i210`、`hover` | 外接硬盘 `E:\agl-archive\recordings\`（2026-12-31 迁移，#226） | 同上                                                                                             |
+| 其他录像 `recordings/<来源>/`（包括 `i106`、`i142`）                                                                                          | `AGL_DATA_ROOT`                                                | 新录像也写在这里；来源一般是 `i` 加 Issue 编号                                                   |
+| 试验记录和脚本 `trials/`、画面存盘 `frames/`、数据库 `db/`                                                                                    | `AGL_DATA_ROOT`                                                | 数据库备份在 `AGL_BACKUP_ROOT`（`docs/modules/database.md`）                                     |
 
-**E 盘没有接上时**：这三组录像在录像页里不显示，用到它们的真实画面测试（`npm run test:real`）会跳过，其余功能不受影响。接上 E 盘就恢复，不用改设置。`test:real` 里突然多出很多跳过时，先看 E 盘接上没有。盘符变了（不再是 `E:`）时目录联接会失效，把盘符改回 `E:`，或者按下面的办法重建联接。
+**E 盘没有接上时**：表里放在 E 盘的 19 组录像在录像页里不显示，用到它们的真实画面测试（`npm run test:real`）会跳过，其余功能不受影响。接上 E 盘就恢复，不用改设置。`test:real` 里突然多出很多跳过时，先看 E 盘接上没有。盘符变了（不再是 `E:`）时目录联接会失效，把盘符改回 `E:`，或者按下面的办法重建联接。
 
 ### 迁移记录
 
-| 日期       | 内容                      | 从                           | 到                              | 文件数 |      大小 | 校验清单     |
-| ---------- | ------------------------- | ---------------------------- | ------------------------------- | -----: | --------: | ------------ |
-| 2026-12-26 | `i46`（12 月 20 日录）    | `F:\agl-data\recordings\i46` | `E:\agl-archive\recordings\i46` |  4,657 | 10.59 GiB | `i46.sha256` |
-| 2026-12-26 | `i60`（12 月 20–22 日录） | `F:\agl-data\recordings\i60` | `E:\agl-archive\recordings\i60` | 13,429 | 33.27 GiB | `i60.sha256` |
-| 2026-12-26 | `i88`（12 月 23 日录）    | `F:\agl-data\recordings\i88` | `E:\agl-archive\recordings\i88` |  2,742 |  7.77 GiB | `i88.sha256` |
+| 日期       | 内容                      | 从                             | 到                                | 文件数 |      大小 | 校验清单       |
+| ---------- | ------------------------- | ------------------------------ | --------------------------------- | -----: | --------: | -------------- |
+| 2026-12-26 | `i46`（12 月 20 日录）    | `F:\agl-data\recordings\i46`   | `E:\agl-archive\recordings\i46`   |  4,657 | 10.59 GiB | `i46.sha256`   |
+| 2026-12-26 | `i60`（12 月 20–22 日录） | `F:\agl-data\recordings\i60`   | `E:\agl-archive\recordings\i60`   | 13,429 | 33.27 GiB | `i60.sha256`   |
+| 2026-12-26 | `i88`（12 月 23 日录）    | `F:\agl-data\recordings\i88`   | `E:\agl-archive\recordings\i88`   |  2,742 |  7.77 GiB | `i88.sha256`   |
+| 2026-12-31 | `i68`（12 月 23 日录）    | `F:\agl-data\recordings\i68`   | `E:\agl-archive\recordings\i68`   |    279 |  0.58 GiB | `i68.sha256`   |
+| 2026-12-31 | `i91`（12 月 25 日录）    | `F:\agl-data\recordings\i91`   | `E:\agl-archive\recordings\i91`   |    337 |  1.00 GiB | `i91.sha256`   |
+| 2026-12-31 | `i172`（12 月 26 日录）   | `F:\agl-data\recordings\i172`  | `E:\agl-archive\recordings\i172`  |  1,127 |  3.41 GiB | `i172.sha256`  |
+| 2026-12-31 | `i180`（12 月 26 日录）   | `F:\agl-data\recordings\i180`  | `E:\agl-archive\recordings\i180`  |  1,027 |  2.83 GiB | `i180.sha256`  |
+| 2026-12-31 | `i183`（12 月 26 日录）   | `F:\agl-data\recordings\i183`  | `E:\agl-archive\recordings\i183`  |  3,665 | 10.92 GiB | `i183.sha256`  |
+| 2026-12-31 | `i184`（12 月 26 日录）   | `F:\agl-data\recordings\i184`  | `E:\agl-archive\recordings\i184`  |  2,388 |  6.53 GiB | `i184.sha256`  |
+| 2026-12-31 | `i188`（12 月 26 日录）   | `F:\agl-data\recordings\i188`  | `E:\agl-archive\recordings\i188`  |  1,206 |  3.41 GiB | `i188.sha256`  |
+| 2026-12-31 | `i190`（12 月 26 日录）   | `F:\agl-data\recordings\i190`  | `E:\agl-archive\recordings\i190`  |    745 |  2.09 GiB | `i190.sha256`  |
+| 2026-12-31 | `i193`（12 月 26 日录）   | `F:\agl-data\recordings\i193`  | `E:\agl-archive\recordings\i193`  |  1,508 |  4.39 GiB | `i193.sha256`  |
+| 2026-12-31 | `i195`（12 月 26 日录）   | `F:\agl-data\recordings\i195`  | `E:\agl-archive\recordings\i195`  |  1,213 |  3.64 GiB | `i195.sha256`  |
+| 2026-12-31 | `i197`（12 月 26 日录）   | `F:\agl-data\recordings\i197`  | `E:\agl-archive\recordings\i197`  |  1,230 |  3.62 GiB | `i197.sha256`  |
+| 2026-12-31 | `i199`（12 月 26 日录）   | `F:\agl-data\recordings\i199`  | `E:\agl-archive\recordings\i199`  |  2,618 |  7.55 GiB | `i199.sha256`  |
+| 2026-12-31 | `i201`（12 月 27 日录）   | `F:\agl-data\recordings\i201`  | `E:\agl-archive\recordings\i201`  |  4,493 | 12.73 GiB | `i201.sha256`  |
+| 2026-12-31 | `i203`（12 月 27 日录）   | `F:\agl-data\recordings\i203`  | `E:\agl-archive\recordings\i203`  |  1,759 |  4.92 GiB | `i203.sha256`  |
+| 2026-12-31 | `i210`（12 月 27 日录）   | `F:\agl-data\recordings\i210`  | `E:\agl-archive\recordings\i210`  |    370 |  1.03 GiB | `i210.sha256`  |
+| 2026-12-31 | `hover`（12 月 27 日录）  | `F:\agl-data\recordings\hover` | `E:\agl-archive\recordings\hover` |    571 |  1.70 GiB | `hover.sha256` |
 
-- 做法：复制 → 两边逐个文件算 SHA-256，全部一致 → 删除 F 盘原件 → 在原位置建目录联接。
+- 做法：复制 → 两边逐个文件算 SHA-256，全部一致 → 删除 F 盘原件 → 在原位置建目录联接。第一批是 #187，第二批是 #226（16 组，共 24,536 个文件、70.36 GiB，F 盘从剩约 10 GiB 变成 78.7 GiB）。
 - 校验清单（每行 `<SHA-256>  <相对路径>`）在 `E:\agl-archive\checksums\`，`AGL_DATA_ROOT\archive-checksums\` 里有一份副本。
 - 没有搬 `i106` 和 `i142`：里面分别有 11.5 GiB 和 13.3 GiB 的文件和 `datasets/` 里的画面是硬链接（同一份数据的两个名字），搬走也腾不出这部分空间。**以后再迁移，先查硬链接**：
 
