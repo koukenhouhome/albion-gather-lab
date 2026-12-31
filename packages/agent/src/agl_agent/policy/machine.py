@@ -381,6 +381,8 @@ class Click:
     expect: str
     ground: bool = True
     """Whether it is meant for the ground, to walk there, and not for a node."""
+    bare: bool = False
+    """Nothing to gather may lie there: a walk to look for tin is not one to cotton or wood."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1081,6 +1083,8 @@ class GatherMachine:
             wait_s = self.params.stuck_s  # not there yet: go on
         elif beyond is None and self._searching:
             wait_s = self.params.search_look_s
+            if now - self._moved_ns < wait_s * 1e9:
+                return Step()
         if now - self._rests_ns < wait_s * 1e9:
             return Step()
         node = going or beyond or self._used.next(now)
@@ -1149,6 +1153,7 @@ class GatherMachine:
                     f"towards {lookout.place}, {away:.0f} px away, from {here}; "
                     f"walk {lookout.tries}",
                     "a node comes into view, live or used up",
+                    bare=True,
                 ),
             )
         )
@@ -1165,7 +1170,10 @@ class GatherMachine:
                 clickable(point.x, point.y)
                 and not _on_character(point)
                 and all(_distance(point, other) > self.params.rematch_px for other in there)
-                and (not within or self._lookouts.allowed(self._odometer.to_world(point)))
+                and (
+                    not within
+                    or self._lookouts.allowed(self._odometer.to_world(point), self.position)
+                )
             ):
                 return point
             length -= 50

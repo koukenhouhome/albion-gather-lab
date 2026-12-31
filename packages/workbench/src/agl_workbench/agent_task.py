@@ -310,7 +310,8 @@ class WorkbenchIO(DefenceIO):
             return Clicked.REFUSED
         self._port.wait(POINTER_S)
         at = MouseClick(at=click.at)
-        result = self._recorded(look, frame, at, click, last_look=self._why_not_there)
+        why_not = self._why_not_bare if click.bare else self._why_not_there
+        result = self._recorded(look, frame, at, click, last_look=why_not)
         return _clicked(result, self._under)
 
     def point_at(self, look: Look, at: ClientPoint, reason: str) -> Under:
@@ -398,6 +399,11 @@ class WorkbenchIO(DefenceIO):
         if under in (Under.GROUND, Under.RESOURCE):
             return None
         return f"the pointer shows {under.value} there, not ground or a node"
+
+    def _why_not_bare(self) -> str | None:
+        """The same where nothing but ground will do."""
+        self._under = under = what_is_under(self._pointer())
+        return None if under is Under.GROUND else f"the pointer shows {under.value}, not ground"
 
     def target(self, frame: Frame, reading: HudReading) -> TargetVerdict:
         return self._workbench.target_verdict(frame, reading)

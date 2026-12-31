@@ -412,7 +412,8 @@ def test_it_waits_first_and_looks_between_two_walks() -> None:
     at = [t for t, rule in world.log if rule == Rule.SEARCH_NODES]
     waits = next(t for t, rule in world.log if rule == Rule.WAIT_REGROWTH)
     assert at[0] - waits >= GatherParams().revisit_wait_s
-    assert min(b - a for a, b in itertools.pairwise(at)) >= GatherParams().search_look_s
+    # 100 px a look: 4 looks of walking, then the second at rest
+    assert min(b - a for a, b in itertools.pairwise(at)) >= 4 * DT + GatherParams().search_look_s
 
 
 def test_a_used_node_seen_on_the_way_is_remembered() -> None:
@@ -484,3 +485,14 @@ def test_another_map_does_not_matter_without_a_time_limit() -> None:
     world.zone = "Highstone Mound"
     world.run(3)
     assert not world.finished
+
+
+def test_it_finds_the_way_back_from_beyond_the_radius() -> None:
+    """The node at the edge of the picture led it farther away than it may look."""
+    params = GatherParams(search_radius_px=800, empty_s=9999)
+    world = Ground([Ore(800, 0), Ore(1600, 0), Ore(2400, 0)], regrow_s=9999, params=params)
+    while len(world.gathered) < 3:
+        world.look()
+    assert world.x > 2000
+    world.run(60)
+    assert math.hypot(world.x, world.y) <= 800
