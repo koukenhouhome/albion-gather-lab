@@ -26,11 +26,12 @@ from agl_contracts import (
     TargetReading,
     TargetStanding,
     Timestamp,
+    dump_record,
 )
 from agl_io.input import AuditLog
 from agl_workbench.decisions import DecisionLog
 from agl_workbench.fight_demo import KINDS, WINS, Demo, Outcome, check, main, report
-from agl_workbench.fight_shadow import FightLog
+from agl_workbench.fight_shadow import path_for
 
 TODAY = datetime.date.today()
 RUN = "20270102-120000-aaaa"
@@ -128,37 +129,37 @@ class Logs:
         def gauge(current: int, most: int) -> Gauge:
             return Gauge(current=current, maximum=most, confidence=0.9)
 
-        FightLog(self.root / "fights").append(
-            [
-                FightDecision(
-                    run_id=self.run,
-                    fight=1,
-                    captured_at=datetime.datetime.now().astimezone(),
-                    rule="wait_effect",
-                    key=None,
-                    reason="wait_effect: test",
-                    standing=TargetStanding.CONFIRMED,
-                    target_name=name,
-                    q_ready=None,
-                    reading=HudReading(
-                        ts=self.ts(),
-                        frame=self.frames[0],
-                        detector="combat_hud",
-                        version="1",
-                        situation=Situation.FIGHTING,
-                        glow_at=self.ts(),
-                        hp=gauge(own, 2307),
-                        mp=gauge(352, 352),
-                        target=TargetReading(
-                            hp=gauge(left, maximum),
-                            mp=gauge(1, 1),
-                            level=3,
-                            level_confidence=1.0,
-                        ),
-                    ),
-                )
-            ]
+        record = FightDecision(
+            run_id=self.run,
+            fight=1,
+            captured_at=datetime.datetime.now().astimezone(),
+            rule="wait_effect",
+            key=None,
+            reason="wait_effect: test",
+            standing=TargetStanding.CONFIRMED,
+            target_name=name,
+            q_ready=None,
+            reading=HudReading(
+                ts=self.ts(),
+                frame=self.frames[0],
+                detector="combat_hud",
+                version="1",
+                situation=Situation.FIGHTING,
+                glow_at=self.ts(),
+                hp=gauge(own, 2307),
+                mp=gauge(352, 352),
+                target=TargetReading(
+                    hp=gauge(left, maximum),
+                    mp=gauge(1, 1),
+                    level=3,
+                    level_confidence=1.0,
+                ),
+            ),
         )
+        path = path_for(self.root / "fights", TODAY)
+        path.parent.mkdir(exist_ok=True)
+        with path.open("a", encoding="utf-8", newline="\n") as file:
+            file.write(dump_record(record) + "\n")
 
     def begin(
         self, target: tuple[str | None, int] = MOA, *, first: bool = False, after_s: float = 20
