@@ -426,9 +426,36 @@ def test_the_eleventh_creature_ends_the_run(game: Game) -> None:
     assert game.defence.fights == 10
     pressed = len(game.pressed)
     game.attacked((500, 500))
-    assert game.look().finish
+    assert not game.watch(3.0).finish  # to stop now is to stand there and be hit (#238)
+    assert len(game.pressed) == pressed + 1
+    game.quiet()
+    turn = game.watch(3.0)
+    assert (turn.finish, turn.resumes) == (True, False)
     assert game.handed_back == DefenceRule.TOO_MANY_FIGHTS
-    assert len(game.pressed) == pressed
+
+
+def test_a_fall_in_the_fight_beyond_the_limit_is_waited_out(game: Game) -> None:
+    game.defence.fights = 10
+    turn = fall(game)
+    assert (turn.knocked_down, turn.finish) == (True, False)
+    game.watch(5.0)
+    game.down = False
+    game.watch(6.0)
+    assert DefenceRule.UP_AGAIN in game.rules
+    assert DefenceRule.RESUME_GATHERING not in game.rules
+    assert game.handed_back == DefenceRule.TOO_MANY_FIGHTS
+
+
+def test_another_attack_right_after_the_last_fight_is_fought_too(game: Game) -> None:
+    game.defence.fights = 10
+    game.attacked()
+    game.look()
+    pressed = len(game.pressed)
+    game.quiet()
+    game.watch(1.9)
+    game.attacked((343, 343))
+    assert not game.watch(1.0).finish
+    assert len(game.pressed) == pressed + 1
 
 
 def test_parameters_are_checked() -> None:
@@ -763,7 +790,9 @@ def test_fights_nobody_was_struck_in_count_towards_the_limit(game: Game) -> None
         assert not game.watch(3).finish
     assert game.defence.fights == 10
     game.attacked()
-    assert game.look().finish
+    assert not game.watch(1.0).finish
+    game.quiet()
+    assert game.watch(3.0).finish
     assert game.handed_back == DefenceRule.TOO_MANY_FIGHTS
     assert game.pressed == []
 

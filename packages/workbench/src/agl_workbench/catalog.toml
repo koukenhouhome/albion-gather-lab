@@ -654,7 +654,7 @@ params = ["defence.max_refused_keys"]
 group = "defend_stop"
 uses = ["A", "C"]
 when = "这次运行里战斗太多次；同一场里多反击一只怪也多算一次"
-does = "交还"
+does = "正在挨打就先打完这一场，再交还"
 params = ["defence.max_fights"]
 
 [rules.defence.not_settled]

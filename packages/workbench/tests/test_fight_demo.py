@@ -273,6 +273,7 @@ def test_a_node_after_another_start_does_not_count_for_the_fight_before(logs: Lo
         ("lost_input: the lease was taken away (emergency_stop)", Outcome.CUT_OFF),
         ("lost_input: the lease was taken away (human_input)", Outcome.CUT_OFF),
         ("fight_too_long: the fight has lasted 120.1 s", Outcome.HANDED_BACK),
+        ("too_many_fights: 10 fights in this run already", Outcome.HANDED_BACK),
         ("lost_input: the lease was taken away (guard_error)", Outcome.HANDED_BACK),
     ],
 )
@@ -292,6 +293,7 @@ def test_only_the_user_may_cut_a_fight_short(logs: Logs, reason: str, outcome: O
     [
         ("not_settled: the picture did not come to rest", Outcome.HANDED_BACK),
         ("lost_input: the lease was taken away (human_input)", Outcome.NO_ORE),
+        ("too_many_fights: 11 fights in this run, more than 10", Outcome.NO_ORE),
     ],
 )
 def test_it_has_to_go_back_to_gathering(logs: Logs, reason: str, outcome: Outcome) -> None:
