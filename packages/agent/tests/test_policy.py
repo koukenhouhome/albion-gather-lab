@@ -377,7 +377,8 @@ def rules(steps: Sequence[Step]) -> list[str]:
 
 
 def test_it_stands_still_until_a_used_node_comes_back() -> None:
-    d = Driver(run_s=3600)
+    """Without looking for others (`test_revisit` has the runs that do)."""
+    d = Driver(GatherParams(search_radius_px=0), run_s=3600)
     use_up(d)
     steps = d.run(120, [(STUMP, 1040, 450, 0.8)])
     assert rules(steps) == [Rule.CONFIRM_NO_NODES, Rule.STEP_ASIDE, Rule.WAIT_REGROWTH]
@@ -1664,6 +1665,9 @@ class FakeIO:
     @property
     def clock(self) -> SessionClock:
         return self._clock
+
+    def zone(self) -> str | None:
+        return None
 
     def take_input(self) -> None:
         self.calls.append("take_input")

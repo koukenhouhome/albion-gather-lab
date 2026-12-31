@@ -66,6 +66,9 @@ from here, out of the picture or behind the character, the one not seen for the 
 once to a live one that is in the picture where it may not click (Issue #222). It clicks no node
 while it walks: the picture moves then, and the input layer refuses the click. The three ends are
 checked only where a new node would be begun: the one under way is brought to its end first.
+With no used node to go to either, it walks from place to place around where the run began, never
+farther than `search_radius_px`, and stops after each stretch to look (Issue #227). Used nodes it
+sees on the way are remembered too. A run with a time limit ends when the map has changed.
 
 The machine is plain logic over the snapshots, node observations, picture shifts and ground
 likenesses the caller passes in, with the snapshots' monotonic clock; it sends nothing
@@ -94,6 +97,7 @@ from agl_agent.node_done import (
 from agl_agent.policy.blacklist import Blacklist
 from agl_agent.policy.fight import Errand
 from agl_agent.policy.ground import GroundQuery, around
+from agl_agent.policy.search import Lookout, Lookouts
 from agl_agent.policy.used_nodes import UsedNode, UsedNodes
 from agl_agent.state import (
     CHANNELING,
@@ -132,6 +136,8 @@ class Rule(StrEnum):
     NO_NODES_IN_VIEW = "no_nodes_in_view"
     WAIT_REGROWTH = "wait_regrowth"
     REVISIT_NODE = "revisit_node"
+    SEARCH_NODES = "search_nodes"
+    LEFT_MAP = "left_map"
     TIME_UP = "time_up"
     BAG_FULL = "bag_full"
     NOTHING_GATHERED = "nothing_gathered"
@@ -202,6 +208,19 @@ class GatherParams:
     went on for up to 75 px more than the click was away, and with 200 it once stood on the node."""
     revisit_rest_s: float = 120.0
     """A place not reached after every one of `TURNS` is left alone for this long."""
+    search_radius_px: float = 1500.0
+    """With no used node to go to either, look for others at most this far from where the run began
+    (user, 2026-12-31); 0: do not (Issue #227)."""
+    search_step_px: float = 400.0
+    """Walk about this far at a time, then stand still and look."""
+    search_look_s: float = 1.0
+    """For at least this long."""
+    search_near_px: float = 250.0
+    """This close to a place to look from, it has been looked from."""
+    search_again_s: float = 180.0
+    """Go to the same place again after this long: nodes come back within minutes."""
+    map_left_s: float = 1.0
+    """Another map's name read for this long: the character has left the one it began on."""
     used_radius_px: float = 100.0
     """Two used nodes this close are the same one, remembered a little differently."""
     full_weight: int = 100
@@ -303,6 +322,11 @@ class GatherParams:
             self.revisit_age_s,
             self.revisit_short_px,
             self.revisit_rest_s,
+            self.search_step_px,
+            self.search_look_s,
+            self.search_near_px,
+            self.search_again_s,
+            self.map_left_s,
             self.used_radius_px,
             self.stuck_s,
             self.reach_px,
@@ -328,6 +352,8 @@ class GatherParams:
         )
         if any(value <= 0 for value in positive):
             raise ValueError("times and distances must be positive")
+        if self.search_radius_px < 0:
+            raise ValueError("the search radius must not be negative")
         if self.side_margin < 0:
             raise ValueError("the side margin must not be negative")
         counts = (
@@ -355,6 +381,8 @@ class Click:
     expect: str
     ground: bool = True
     """Whether it is meant for the ground, to walk there, and not for a node."""
+    bare: bool = False
+    """Nothing to gather may lie there: a walk to look for tin is not one to cotton or wood."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,6 +430,8 @@ class Sight:
     """Whether the run uses the obstacle map at all."""
     weight: int | None = None
     """The per cent of what the character can carry, as read on this frame."""
+    zone: str | None = None
+    """The name of the map the character is on; None when it is not known."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -510,6 +540,22 @@ class GatherMachine:
         """The used node it walks to, to look at it."""
         self._going_away = 0.0
         """How far that was when the last walk to it began."""
+        self._lookouts = Lookouts(
+            WorldPoint(0.0, 0.0),
+            self.params.search_radius_px,
+            self.params.search_near_px,
+            self.params.search_again_s,
+        )
+        self._searching = False
+        """Whether it goes from place to place to find nodes."""
+        self._lookout: Lookout | None = None
+        """The place it walks to, to look from there."""
+        self._lookout_away = 0.0
+        """How far that was when the last walk to it began."""
+        self._zone: str | None = None
+        """The map the run began on."""
+        self._elsewhere_ns: int | None = None
+        """Since when another map's name is read."""
         self._moved_ns = self._rests_ns = started.monotonic_ns
         """When the picture last moved, and since when it waits without having walked."""
         self._stood_ns = started.monotonic_ns
@@ -565,7 +611,8 @@ class GatherMachine:
 
     @property
     def waits_for_regrowth(self) -> bool:
-        return self._regrowth and self._mode is Mode.SEEK
+        """It stands still until a node comes back: not while it looks for others."""
+        return self._regrowth and not self._searching and self._mode is Mode.SEEK
 
     @property
     def weight(self) -> int | None:
@@ -608,6 +655,10 @@ class GatherMachine:
             self._going.rest_until_ns = self._now_ns + round(self.params.revisit_rest_s * 1e9)
             self._going.tries = 0
             self._going, self._rests_ns = None, self._now_ns
+            self._refused += not taken
+            return
+        if target is None and self._lookout is not None:  # the next try goes another way
+            self._rests_ns = self._now_ns
             self._refused += not taken
             return
         if (
@@ -787,6 +838,12 @@ class GatherMachine:
                 now,
                 snapshot,
             )
+        if self._run_s is not None and self._left_map(sight.zone, now):
+            return self._hand_back(
+                Rule.LEFT_MAP,
+                f"the character is on {sight.zone}, the run began on {self._zone}",
+                snapshot,
+            )
         game, _ = _layer(snapshot, GAME_LAYER)
         if game == ENGAGED:
             return self._hand_back(
@@ -885,14 +942,17 @@ class GatherMachine:
         if self._run_s is not None and self._stands(now):
             found = (self._odometer.to_world(node.box.center) for node in sight.nodes.nodes)
             self._used.look(self._in_clear_view, found, now)
+            self._lookouts.at(self.position, now)
+            if self._searching:
+                self._remember(sight.nodes, now)
         if self._run_s is not None and self._walks(now):
             return Step()
         candidates = self.clickable_nodes(sight.nodes, now)
         if not candidates:
             return self._no_nodes(sight, now)
         self._empty = None
-        self._stepped_aside = self._regrowth = False
-        self._going = None
+        self._stepped_aside = self._regrowth = self._searching = False
+        self._going = self._lookout = None
         player = self.params.player
         node = candidates[0]
         centre = node.box.center
@@ -905,6 +965,18 @@ class GatherMachine:
             f"({centre.x}, {centre.y}), {_distance(centre, player):.0f} px from the character, "
             f"of {len(candidates)} clickable live nodes",
         )
+
+    def _remember(self, nodes: NodeObservations, now: int) -> None:
+        """The nodes a search sees, to go back to: others' used ones come back as well. Not one it
+        has given up, nor one farther from the start than it may look."""
+        for node in nodes.nodes:
+            place = self._odometer.to_world(node.box.center)
+            if (
+                node.confidence >= self.params.min_node_confidence
+                and self._lookouts.within(place)
+                and not self._blacklist.blocks(place, now)
+            ):
+                self._used.at(place, now)
 
     def _join_gathering(self, sight: Sight, now: int) -> Step:
         """Gathering is already under way: follow it instead of clicking into it."""
@@ -1001,6 +1073,8 @@ class GatherMachine:
             self._odometer.to_world(at) for at in sorted(live, key=lambda c: _distance(c, player))
         ]
         for place in due:
+            if self._blacklist.blocks(place, self._now_ns):
+                continue  # given up
             node = self._used.at(place, self._now_ns)
             if self._now_ns >= node.rest_until_ns:
                 return node
@@ -1019,11 +1093,16 @@ class GatherMachine:
                 self._going, self._rests_ns = None, now
                 return Step()
             wait_s = self.params.stuck_s  # not there yet: go on
+        elif beyond is None and self._searching:
+            wait_s = self.params.search_look_s
+            if now - self._moved_ns < wait_s * 1e9:
+                return Step()
         if now - self._rests_ns < wait_s * 1e9:
             return Step()
         node = going or beyond or self._used.next(now)
         if node is None:
-            return Step()
+            return self._search(nodes, now)
+        self._searching, self._lookout = False, None
         away = self.position.distance(node.place)
         if going is not None and away < self._going_away - self.params.used_radius_px:
             node.tries = 0  # it came nearer, so nothing is in the way: a long walk takes several
@@ -1048,6 +1127,83 @@ class GatherMachine:
             )
         )
 
+    def _search(self, nodes: NodeObservations, now: int) -> Step:
+        """No node to go to: walk on to where it has not looked yet."""
+        here, player = self.position, self.params.player
+        lookout = self._lookout
+        if lookout is None or self._lookouts.is_at(lookout, here):
+            lookout = self._lookouts.next(here, now)
+        self._searching = lookout is not None
+        if lookout is None:
+            self._lookout = None
+            return Step()
+        away = here.distance(lookout.place)
+        if lookout is self._lookout and away < self._lookout_away - self.params.used_radius_px:
+            lookout.tries = 0  # it came nearer, so nothing is in the way
+        at = self._client(lookout.place)
+        there = [seen.box.center for seen in nodes.nodes]
+        point = None
+        while point is None and lookout.tries < len(TURNS):
+            angle = math.atan2(at.y - player.y, at.x - player.x)
+            angle += math.radians(TURNS[lookout.tries])
+            length = min(away, self.params.search_step_px)
+            point = self._open_ground(angle, length, there, within=True)
+            lookout.tries += 1
+        self._rests_ns = now
+        if point is None:
+            lookout.rest_until_ns = now + round(self.params.revisit_rest_s * 1e9)
+            lookout.tries = 0
+            self._lookout = None
+            return Step()
+        self._lookout, self._lookout_away = lookout, away
+        return Step(
+            (
+                Click(
+                    point,
+                    "walk on to look for nodes",
+                    f"{Rule.SEARCH_NODES}: no clickable live node and no used one to go to; "
+                    f"towards {lookout.place}, {away:.0f} px away, from {here}; "
+                    f"walk {lookout.tries}",
+                    "a node comes into view, live or used up",
+                    bare=True,
+                ),
+            )
+        )
+
+    def _open_ground(
+        self, angle: float, length: float, there: list[ClientPoint], *, within: bool = False
+    ) -> ClientPoint | None:
+        """The farthest place that way, up to `length`, where a click walks and hits no node;
+        `within`: and that is not too far from where the run began."""
+        player = self.params.player
+        while length >= self.params.step_aside_px:
+            point = around((player.x, player.y), angle, length)
+            if (
+                clickable(point.x, point.y)
+                and not _on_character(point)
+                and all(_distance(point, other) > self.params.rematch_px for other in there)
+                and (
+                    not within
+                    or self._lookouts.allowed(self._odometer.to_world(point), self.position)
+                )
+            ):
+                return point
+            length -= 50
+        return None
+
+    def _left_map(self, zone: str | None, now: int) -> bool:
+        if zone is None:
+            self._elsewhere_ns = None  # two wrong readings far apart are not one long one
+            return False
+        if self._zone is None:
+            self._zone = zone
+        if zone == self._zone:
+            self._elsewhere_ns = None
+            return False
+        if self._elsewhere_ns is None:
+            self._elsewhere_ns = now
+        return now - self._elsewhere_ns >= self.params.map_left_s * 1e9
+
     def _towards(self, node: UsedNode, nodes: NodeObservations) -> ClientPoint | None:
         """Where to click to see `node`'s place clearly; None after every way was tried."""
         player, at = self.params.player, self._client(node.place)
@@ -1061,15 +1217,9 @@ class GatherMachine:
             else:
                 angle = math.atan2(at.y - player.y, at.x - player.x) + math.radians(turn)
                 length = max(away - self.params.revisit_short_px, self.params.step_aside_px)
-            while length >= self.params.step_aside_px:
-                point = around((player.x, player.y), angle, length)
-                if (
-                    clickable(point.x, point.y)
-                    and not _on_character(point)
-                    and all(_distance(point, other) > self.params.rematch_px for other in there)
-                ):
-                    return point
-                length -= 50
+            point = self._open_ground(angle, length, there)
+            if point is not None:
+                return point
             node.tries += 1  # nothing to click that way
         return None
 

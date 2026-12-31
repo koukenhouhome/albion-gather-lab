@@ -632,6 +632,10 @@ class Workbench:
         """Which zone the player is in (Issue #92)."""
         return self._zones
 
+    def zone_name(self) -> str | None:
+        """The map the character is on; None when it is not known."""
+        return self._zone_name()
+
     def _zone_name(self) -> str | None:
         zone = self._zones.current()
         return None if zone is None else zone.name

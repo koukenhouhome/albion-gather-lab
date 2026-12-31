@@ -1023,6 +1023,26 @@ def test_without_a_sword_under_the_pointer_nothing_is_clicked(
 
 
 @pytest.mark.usefixtures("released")
+@pytest.mark.parametrize(
+    ("under", "bare", "clicked"),
+    [
+        (Under.GROUND, True, Clicked.SENT),
+        (Under.RESOURCE, True, Clicked.TAKEN),
+        (Under.RESOURCE, False, Clicked.SENT),
+        (Under.ENEMY, True, Clicked.ENEMY),
+    ],
+)
+def test_a_walk_to_look_for_nodes_only_clicks_bare_ground(
+    ready: WorkbenchRig, under: Under, bare: bool, clicked: Clicked
+) -> None:
+    """Cotton or wood under the pointer: the character would go and gather it (Issue #227)."""
+    io = attacker(ready, under)
+    click = Click(AT, "walk on", "search_nodes: test", "nodes", bare=bare)
+    assert io.click(io.look(), click) is clicked
+    assert bool(buttons(ready)) == (clicked is Clicked.SENT)
+
+
+@pytest.mark.usefixtures("released")
 @pytest.mark.parametrize("what", ["pointer", "situation", "guard"])
 def test_the_last_look_can_still_stop_an_attack(ready: WorkbenchRig, what: str) -> None:
     io = attacker(ready, Under.ENEMY)
