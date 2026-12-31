@@ -214,14 +214,17 @@ class Authorisations:
             return given
 
     def withdraw(self, detail: str = "") -> bool:
-        """End the one in force; whether there was one."""
+        """End the one in force; whether there was one. When its time was up it ends the fight that
+        was still going on too (`may_finish`)."""
         with self._change:
             return self._finish(End.WITHDRAWN, detail)
 
     def fell(self) -> int:
         """The character was knocked down once more; how often now. The last one ends it."""
         with self._change:
-            if self._in_force() is None:
+            with self._lock:
+                over = self._given is None or self._end not in (None, End.TIME_UP)
+            if over:
                 return self._falls
             self._falls += 1
             if self._falls >= MAX_FALLS:
@@ -299,10 +302,12 @@ class Authorisations:
             return self._given if self._end is None else None
 
     def _finish(self, end: End, detail: str = "") -> bool:
-        given = self._in_force()
-        if given is None:
-            return False
+        """Whether that ended anything. After `TIME_UP` a fight may still go on, so another end can
+        follow it."""
         with self._lock:
+            given = self._given
+            if given is None or self._end not in (None, End.TIME_UP) or self._end is end:
+                return False
             self._end = end
         self._write_end(given, end, detail)
         return True

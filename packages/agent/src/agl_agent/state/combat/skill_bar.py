@@ -69,6 +69,8 @@ AIMING: Final = 10.0
 and at most 4.8 otherwise, in seven recordings and runs from 2026-12-20 to 12-29."""
 REST_COLOUR: Final = 100.0
 """The least mean saturation of an icon at rest; the grey ones of a cast are below 70."""
+CAST_BAR: Final = "a cast bar is up"
+"""What `SkillBarLook.busy` says during a cast, also that of getting up after a fall."""
 REST_ENERGY: Final = 0.5
 """The least share of energy at which the icon is taken as the one at rest."""
 MOUNTED_LIKENESS: Final = 0.8
@@ -225,7 +227,7 @@ def _in_the_way(frame: Frame) -> str | None:
     if GATHER_RAIL.holds(GATHER_RAIL.measure(frame)) and not GATHER_ICON.holds(
         GATHER_ICON.measure(frame)
     ):
-        return "a cast bar is up"
+        return CAST_BAR
     if mounted(frame):
         return "the character is mounted"
     return None

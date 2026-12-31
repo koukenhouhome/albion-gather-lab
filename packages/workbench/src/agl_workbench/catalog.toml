@@ -578,6 +578,13 @@ when = "在战斗中，但一直没有目标框"
 does = "停手"
 params = ["fight.no_target_s"]
 
+[rules.fight.fight_no_glow]
+group = "stop"
+uses = ["A"]
+when = "目标框还在，但光圈消失了一段时间：已经没有人在打"
+does = "停手"
+params = ["fight.no_glow_s"]
+
 [rules.fight.fight_unknown_target]
 group = "stop"
 uses = ["A", "C"]
@@ -696,8 +703,8 @@ params = ["defence.hunt_px", "defence.start_health", "defence.start_s"]
 group = "defend_first"
 uses = ["A"]
 when = "点了怪，但这么久没有打起来"
-does = "那个地方一段时间内不再主动打，回去采矿；目标框还在时交还"
-params = ["defence.start_s", "defence.leave_s", "defence.leave_px"]
+does = "那个地方一段时间内不再主动打，回去采矿；目标框还在时交还。连续几次都这样，就不再主动打，直到真的打起来一场"
+params = ["defence.start_s", "defence.leave_s", "defence.leave_px", "defence.vain_attacks"]
 
 [rules.defence.stayed_down]
 group = "defend_stop"
@@ -738,7 +745,7 @@ params = ["defence.own_click_s"]
 group = "defend_effect"
 uses = ["A"]
 when = "放技能时目标刚好死了，游戏在等你选下一个目标（右上角的按钮变成半透明）"
-does = "按 Esc 退出，再继续"
+does = "按 Esc 退出，再继续；倒下、血量是零或聊天框打开时不按"
 params = ["defence.aim_s", "defence.aim_after_s", "defence.aim_tries"]
 
 [rules.defence.attack_landed]
@@ -883,6 +890,7 @@ no_effect_s = ["而且目标这么久没掉血", "秒"]
 cast_s = ["放技能后多久以内的读条算自己的", "秒"]
 unknown_target_s = ["认不出目标最多等", "秒"]
 no_target_s = ["没有目标框最多等", "秒"]
+no_glow_s = ["只剩目标框、没有光圈，最多等", "秒"]
 unreadable_s = ["血量读不出最多等", "秒"]
 over_s = ["光圈和目标框消失", "秒"]
 healed_share = ["目标血量跳高超过上限的这么多，算同种的另一只", "%"]
@@ -905,6 +913,7 @@ w_again_s = ["两次 W 至少间隔，被拒绝也算", "秒"]
 aim_s = ["停在选目标的状态多久就按 Esc", "秒"]
 aim_after_s = ["放技能后多久以内的选目标状态算自己造成的", "秒"]
 aim_tries = ["最多按几次 Esc", "次"]
+vain_attacks = ["点了怪却没打起来，最多连续", "次"]
 hold_s = ["有目标框但没打起来，最多等", "秒"]
 blocked_s = ["按不了键累计最多", "秒"]
 own_click_s = ["开始前多久以内的点击算可能误点", "秒"]

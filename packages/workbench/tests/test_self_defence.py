@@ -18,6 +18,7 @@ from agl_agent.state.chat import ChatLine
 from agl_agent.state.combat import CombatWatcher
 from agl_agent.state.combat.testing import Skills, draw_hud
 from agl_contracts import (
+    Actor,
     AuditKind,
     AuditOutcome,
     ClientPoint,
@@ -34,6 +35,7 @@ from agl_contracts import (
 from agl_io.capture import Frame, Pixels
 from agl_io.input import (
     AuditLog,
+    InputSendError,
     Lease,
     LeaseDeniedError,
     RawButton,
@@ -46,12 +48,13 @@ from agl_io.testing import GEOMETRY, make_frame
 from agl_workbench import agent_task, self_defence
 from agl_workbench.agent_host import AgentLostInput, AgentOutcome, AgentPort
 from agl_workbench.agent_task import KEY_MS, RuleAgentTask, WorkbenchIO
-from agl_workbench.authorisation import Standing
+from agl_workbench.authorisation import MAX_FALLS, Standing
 from agl_workbench.decisions import DecisionLog
 from agl_workbench.keys import key_named
 from agl_workbench.reconcile import reconcile
 from agl_workbench.self_defence import (
     GUARD_FRESH_S,
+    KEY_FRAME_AGE_S,
     MAX_FIGHT_S,
     NOT_AUTHORISED,
     NOT_RELEASED,
@@ -1074,6 +1077,124 @@ def test_the_last_look_can_still_stop_an_attack(ready: WorkbenchRig, what: str) 
     assert buttons(ready) == []
 
 
+@pytest.mark.usefixtures("released")
+def test_an_attack_rests_on_a_young_picture(ready: WorkbenchRig) -> None:
+    io = attacker(ready, Under.ENEMY)
+    append = ready.decisions.append
+
+    def slowly(record: DecisionRecord) -> None:
+        append(record)
+        if record.decision == "attack":
+            ready.clock.advance(KEY_FRAME_AGE_S + 0.05)
+            ready.push(pixels=draw_hud(skills=Skills.READY))
+
+    ready.decisions.append = slowly
+    assert not strike(io)
+    assert actions(ready)[-1].reason == Reason.FRAME_STALE
+    assert buttons(ready) == []
+
+
+@pytest.mark.usefixtures("released")
+@pytest.mark.parametrize("when", ["before", "while it is written down"])
+def test_after_the_time_no_new_fight_is_begun(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """The fight that may go on after it is the one going on by then (Issue #233)."""
+    io = attacker(ready, Under.ENEMY)
+    allowed = [when != "before"]
+    monkeypatch.setattr(ready.workbench, "map_allowed", lambda: allowed[0])
+    monkeypatch.setattr(ready.workbench, "may_fight_on", lambda: True)
+    append = ready.decisions.append
+
+    def meanwhile(record: DecisionRecord) -> None:
+        append(record)
+        allowed[0] = allowed[0] and record.decision != "attack"
+
+    ready.decisions.append = meanwhile
+    assert not strike(io)
+    assert buttons(ready) == []
+
+
+@pytest.mark.usefixtures("released")
+@pytest.mark.parametrize("stuck", [False, True])
+def test_an_attack_that_breaks_off_half_way_ends_the_run(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch, stuck: bool
+) -> None:
+    """The button goes down and its release cannot be sent; at the next try it may (#233)."""
+    io = attacker(ready, Under.ENEMY)
+    send, append = ready.input.send, ready.audit.append
+    failing = [False]
+
+    def half(events: tuple[RawInput, ...]) -> None:
+        if failing[0]:
+            raise InputSendError(0, len(events))
+        if len(events) == 2 and isinstance(events[0], RawButton):
+            send(events[:1])
+            failing[0] = True
+            raise InputSendError(1, 2)
+        send(events)
+
+    def slow(record: InputAudit) -> None:
+        append(record)
+        if failing[0] and not stuck and record.kind is AuditKind.ACTION:
+            failing[0] = False
+            ready.clock.advance(0.3)
+            ready.controller.poll()
+
+    monkeypatch.setattr(ready.input, "send", half)
+    monkeypatch.setattr(ready.audit, "append", slow)
+    with pytest.raises(AgentLostInput):
+        strike(io)
+    assert ready.controller.status().lease_holder is None
+
+
+@pytest.mark.usefixtures("released")
+def test_a_pointer_that_does_not_get_to_the_creature_is_no_break(ready: WorkbenchRig) -> None:
+    io = attacker(ready, Under.ENEMY)
+    ready.input.cursor_drift = (40, 0)
+    assert not strike(io)
+    assert buttons(ready) == []
+    assert ready.controller.status().lease_holder is Issuer.AGENT
+
+
+def test_the_agent_hears_what_the_user_authorised(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.undo()  # the real answers
+    monkeypatch.setattr(ready.workbench, "_zone_name", lambda: "Prospector's Hope")
+    port, _ = agent_lease(ready, defended=False)
+    io = WorkbenchIO(ready.workbench, port, self_defence=True)
+    assert (io.map_allowed(), io.no_players()) == (False, False)
+    ready.workbench.authorise_fighting("Prospector's Hope", 60, "web")
+    assert (io.map_allowed(), io.no_players()) == (True, False)
+    ready.workbench.authorise_fighting("Prospector's Hope", 60, "web", no_players=True)
+    assert (io.map_allowed(), io.no_players()) == (True, True)
+    for _ in range(MAX_FALLS):
+        assert io.map_allowed()
+        io.fell()
+    assert not io.map_allowed()
+    assert ready.workbench.authorisation_status().end == "knocked_down"
+
+
+@pytest.mark.parametrize("who", ["agent", "stop", "human"])
+def test_once_stopped_no_input_is_decided_any_more(ready: WorkbenchRig, who: str) -> None:
+    """The stop came while nodes were looked for: a decision without an input (#233)."""
+    port, lease = agent_lease(ready, defended=False)
+    io = WorkbenchIO(ready.workbench, port, pointer=lambda: pointer_over(Under.GROUND))
+    look = io.look()
+    if who == "agent":
+        ready.controller.revoke_lease(Actor.USER, "stop_agent", lease=lease)
+    elif who == "stop":
+        ready.monitor.press_hotkey()
+    else:
+        ready.monitor.human()
+    ready.controller.poll()
+    with pytest.raises(AgentLostInput):
+        io.click(look, Click(AT, "click", "click_nearest_node: test", "it gathers"))
+    assert ready.decisions.records == []
+    assert ready.input.events == []
+
+
 def test_while_locked_nothing_is_attacked(ready: WorkbenchRig) -> None:
     port, _ = agent_lease(ready, defended=False)
     ready.pointer = pointer_over(Under.ENEMY)
@@ -1139,6 +1260,22 @@ def test_the_last_look_can_still_stop_w(ready: WorkbenchRig) -> None:
     io = attacker(ready, Under.GROUND)
     assert not aimed(ready, io, lambda _: "the target stands another way now")
     assert ready.input.events == []
+
+
+@pytest.mark.usefixtures("released")
+def test_w_that_breaks_off_before_its_click_ends_the_run(ready: WorkbenchRig) -> None:
+    """The game goes behind another window between the key and the click."""
+    io = attacker(ready, Under.GROUND)
+
+    def covered() -> None:
+        ready.windows.foreground = None
+
+    ready.clock.call_at(0.08, covered)
+    with pytest.raises(AgentLostInput):
+        aimed(ready, io)
+    assert buttons(ready) == []
+    assert ready.controller.status().held_keys == 0
+    assert ready.controller.status().lease_holder is None
 
 
 @pytest.mark.usefixtures("released")

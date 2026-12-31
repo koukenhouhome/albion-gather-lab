@@ -93,7 +93,14 @@ from agl_agent.policy.pointer import Under
 from agl_agent.policy.rotation import SKILL_KEYS
 from agl_agent.state import ENGAGED, GATHERING, OPERABLE
 from agl_agent.state.chat import ChatCheck, ChatLine, chat_line
-from agl_agent.state.combat import CombatWatcher, Skill, SkillBar, SkillBarLook, SkillState
+from agl_agent.state.combat import (
+    CAST_BAR,
+    CombatWatcher,
+    Skill,
+    SkillBar,
+    SkillBarLook,
+    SkillState,
+)
 from agl_agent.state.knocked import knocked_down
 from agl_agent.terrain import MapKeeper
 from agl_agent.terrain.relief import CHARACTER_AREA
@@ -187,6 +194,9 @@ class DefenceParams:
     watch_s: float = 1.5
     """How long to stand before a node is clicked when it is not known yet what moves, which takes
     three frames after a walk, or how healthy the player is, which takes two."""
+    vain_attacks: int = 3
+    """After so many clicks on creatures in a row that began no fight, none is attacked any more
+    until a fight begins: what moves on each time would keep the agent from gathering."""
     tries: int = 3
     """Attacks refused in a row, e.g. because the creature walked on, before gathering goes on."""
     leave_s: float = 120.0
@@ -223,6 +233,7 @@ class DefenceParams:
             self.max_refused_keys,
             self.aim_tries,
             self.settle_looks,
+            self.vain_attacks,
             self.tries,
         )
         if min(counts) < 1:
@@ -346,6 +357,8 @@ class Defence:
         self._attacked_ns: int | None = None
         """When the agent clicked on a creature, until the fight begins."""
         self._attacked_at: WorldPoint | None = None
+        self._vain = 0
+        """Clicks on creatures in a row that began no fight."""
         self._left_alone: list[_LeftAlone] = []
         self._skill_ns: int | None = None
         """When the last skill key went out."""
@@ -410,6 +423,8 @@ class Defence:
             return f"not gathering ({self._mode})"
         if self.fights >= self.params.max_fights:
             return f"{self.fights} fights in this run already"
+        if self._vain >= self.params.vain_attacks:
+            return f"the last {self._vain} attacks began no fight"
         if not sight.map_allowed:
             return "the user has not authorised fighting on this map now, or it is not known"
         if not sight.no_players:
@@ -450,7 +465,7 @@ class Defence:
     def _cancel_aim(self, sight: DefenceSight) -> Press | None:
         """A skill was pressed just as its target died, and the game waits for another one."""
         now = sight.reading.ts.monotonic_ns
-        if not _aims(sight):
+        if not _aims(sight) or _no_esc(sight) is not None:
             self._aim_ns = None
             return None
         self._aim_ns = now if self._aim_ns is None else self._aim_ns
@@ -476,6 +491,8 @@ class Defence:
         fallen = self._fallen(sight, now)
         if fallen is not None:
             return fallen
+        if self._mode is DefenceMode.DOWN and sight.busy == CAST_BAR:
+            return self._get_up(sight, now)  # struck again meanwhile: no key works before it stands
         # The bars may show the fight on a picture the tree does not know.
         engaged = ENGAGED in sight.snapshot.states or sight.reading.situation is Situation.FIGHTING
         if self._mode in (DefenceMode.GATHER, DefenceMode.DOWN, DefenceMode.SETTLE) and engaged:
@@ -501,6 +518,7 @@ class Defence:
             self._held_ns = self._attacked_ns = None
             self._clear_blocked()
             self._struck = False
+            self._vain = 0
             self.fights += 1
             turn = self._fight(sight, said, blocked, now)
             return replace(turn, decisions=(began, *turn.decisions))
@@ -626,7 +644,7 @@ class Defence:
         newest look, or None. It changes nothing, so the rules see that look in their own turn."""
         reading = now.reading
         if press.key is FightKey.CANCEL:
-            return None if _aims(now) else "the game waits for no target any more"
+            return _no_esc(now) if _aims(now) else "the game waits for no target any more"
         blocked = self._what_blocks(now)
         if blocked is not None:
             return blocked
@@ -673,6 +691,7 @@ class Defence:
                 return Turn(holds=True)
             self._attacked_ns = None
             self.fight.struck_first(False)
+            self._vain += 1
             assert self._attacked_at is not None
             self.leave_alone(self._attacked_at, now, self.params.leave_s)
             why = f"{DefenceRule.ATTACK_NOT_BEGUN}: no fight {waited_s:.1f} s after the click"
@@ -865,6 +884,17 @@ def _aims(sight: DefenceSight) -> bool:
     the tree does not know that picture."""
     skills = sight.skills
     return skills is not None and skills.aiming and transition_cause(sight.snapshot) is None
+
+
+def _no_esc(sight: DefenceSight) -> str | None:
+    """Why Esc must not go out although the buttons look faded, or None. Where the game waits for no
+    target it opens the menu, or closes the chat line the user writes in."""
+    hp = sight.reading.hp
+    if sight.down:
+        return "the character lies on the ground"
+    if hp is not None and hp.current == 0:
+        return "the character has no health"
+    return "the chat line is open" if sight.chat is ChatLine.OPEN else None
 
 
 def _lost(before: Gauge | None, now: Gauge | None) -> int:
