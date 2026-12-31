@@ -943,10 +943,8 @@ class GatherMachine:
             found = (self._odometer.to_world(node.box.center) for node in sight.nodes.nodes)
             self._used.look(self._in_clear_view, found, now)
             self._lookouts.at(self.position, now)
-            if self._searching:  # nodes others used up come back as well
-                for node in sight.nodes.nodes:
-                    if node.confidence >= self.params.min_node_confidence:
-                        self._used.at(self._odometer.to_world(node.box.center), now)
+            if self._searching:
+                self._remember(sight.nodes, now)
         if self._run_s is not None and self._walks(now):
             return Step()
         candidates = self.clickable_nodes(sight.nodes, now)
@@ -967,6 +965,18 @@ class GatherMachine:
             f"({centre.x}, {centre.y}), {_distance(centre, player):.0f} px from the character, "
             f"of {len(candidates)} clickable live nodes",
         )
+
+    def _remember(self, nodes: NodeObservations, now: int) -> None:
+        """The nodes a search sees, to go back to: others' used ones come back as well. Not one it
+        has given up, nor one farther from the start than it may look."""
+        for node in nodes.nodes:
+            place = self._odometer.to_world(node.box.center)
+            if (
+                node.confidence >= self.params.min_node_confidence
+                and self._lookouts.within(place)
+                and not self._blacklist.blocks(place, now)
+            ):
+                self._used.at(place, now)
 
     def _join_gathering(self, sight: Sight, now: int) -> Step:
         """Gathering is already under way: follow it instead of clicking into it."""
@@ -1063,6 +1073,8 @@ class GatherMachine:
             self._odometer.to_world(at) for at in sorted(live, key=lambda c: _distance(c, player))
         ]
         for place in due:
+            if self._blacklist.blocks(place, self._now_ns):
+                continue  # given up
             node = self._used.at(place, self._now_ns)
             if self._now_ns >= node.rest_until_ns:
                 return node
@@ -1181,6 +1193,7 @@ class GatherMachine:
 
     def _left_map(self, zone: str | None, now: int) -> bool:
         if zone is None:
+            self._elsewhere_ns = None  # two wrong readings far apart are not one long one
             return False
         if self._zone is None:
             self._zone = zone

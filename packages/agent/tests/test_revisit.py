@@ -479,6 +479,15 @@ def test_another_map_ends_the_run() -> None:
     assert world.machine.ended.startswith(Rule.LEFT_MAP)
 
 
+def test_two_wrong_readings_of_the_map_far_apart_do_not_end_the_run() -> None:
+    world = Ground([], zone="Prospector's Hope")
+    for zone in ("Highstone Mound", None, "Highstone Mound", None):
+        world.look()
+        world.zone = zone
+        world.run(DT if zone else 5)
+    assert world.machine.ended is None
+
+
 def test_another_map_does_not_matter_without_a_time_limit() -> None:
     world = Ground([Ore(-200, 0)], run_s=None, zone="Prospector's Hope")
     world.look()
@@ -496,3 +505,25 @@ def test_it_finds_the_way_back_from_beyond_the_radius() -> None:
     assert world.x > 2000
     world.run(60)
     assert math.hypot(world.x, world.y) <= 800
+
+
+def test_a_node_beyond_the_radius_is_not_gone_back_to() -> None:
+    """Seen from the last place to look from, at the edge of the picture."""
+    params = GatherParams(empty_s=9999)
+    world = Ground([Ore(1950, 700, live_at=9999)], params=params)
+    farthest = 0.0
+    while world.t < 300:
+        world.look()
+        farthest = max(farthest, math.hypot(world.x, world.y))
+    assert Rule.SEARCH_NODES in world.rules
+    assert Rule.REVISIT_NODE not in world.rules
+    assert farthest <= 1500
+
+
+def test_a_node_given_up_is_not_remembered_by_the_search() -> None:
+    world = Ground([Ore(0, 1100)], params=GatherParams(empty_s=9999))
+    world.machine.blacklist.add(WorldPoint(0, 1100), 0)
+    world.run(170)
+    assert Rule.SEARCH_NODES in world.rules
+    assert Rule.REVISIT_NODE not in world.rules
+    assert not world.gathered

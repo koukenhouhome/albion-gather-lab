@@ -51,11 +51,13 @@ class Lookouts:
     def __len__(self) -> int:
         return len(self._places)
 
+    def within(self, place: WorldPoint) -> bool:
+        return self._start.distance(place) <= self._radius
+
     def allowed(self, place: WorldPoint, here: WorldPoint) -> bool:
         """Whether the character may walk there from `here`. A node may have led it farther away
         than the radius: then every way back is allowed."""
-        away = self._start.distance(place)
-        return away <= self._radius or away < self._start.distance(here)
+        return self.within(place) or self._start.distance(place) < self._start.distance(here)
 
     def at(self, here: WorldPoint, now: int) -> None:
         """The character stands `here` and has looked around."""
