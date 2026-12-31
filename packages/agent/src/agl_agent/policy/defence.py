@@ -58,6 +58,7 @@ from agl_agent.click_area import clickable
 from agl_agent.motion import Shift, WorldPoint
 from agl_agent.movers import Movers, MoverWatch, Unknown
 from agl_agent.nodes import NodeDetector
+from agl_agent.policy.aim import aim_at, target_stands, turned
 from agl_agent.policy.fight import (
     UNKNOWN_TARGET,
     Errand,
@@ -240,6 +241,8 @@ class Press:
     decision: str
     reason: str
     expect: str
+    at: ClientPoint | None = None
+    """Click here right after it: the skill goes that way."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,6 +274,8 @@ class DefenceSight:
     busy: str | None = None
     """What the skill bar says is in the way of a key press."""
     skills: SkillBarLook | None = None
+    creature: ClientPoint | None = None
+    """Where the target stands in the picture, looked for only while W could be used."""
     chat: ChatLine = ChatLine.UNKNOWN
     shift: Shift | None = None
     errand: Errand | None = None
@@ -373,7 +378,8 @@ class Defence:
         """The input layer refused the last key press."""
         if press is not None and press.key is FightKey.CANCEL:
             return  # tried again, or the picture does not come to rest and that hands back
-        self._refused += 1
+        # Something moved where W was to be clicked: there are other keys, and W waits (#231).
+        self._refused += press is None or press.key is not FightKey.SKILL_W
         self.fight.not_sent()
 
     # --- striking first ------------------------------------------------------------------------
@@ -486,6 +492,7 @@ class Defence:
                 blocked,
                 sight.errand,
                 sight.skills,
+                None if sight.creature is None else aim_at(sight.creature),
             )
         )
         if self._mode is DefenceMode.HOLD and self.fight.mode is not FightMode.IDLE:
@@ -650,6 +657,13 @@ class Defence:
             state = SkillState.UNKNOWN if now.skills is None else now.skills.of(skill).state
             if state is not SkillState.READY:
                 return f"{skill.upper()} is not ready any more ({state})"
+        if press.at is not None:
+            if not now.no_players:
+                return "W may hurt a player here"
+            if before.creature is None or now.creature is None:
+                return "where the target stands is not seen any more"
+            if turned(before.creature, now.creature):
+                return "the target stands another way now"
         return None
 
     def _hold(self, sight: DefenceSight, engaged: bool, now: int) -> Turn:
@@ -819,6 +833,7 @@ class Defence:
                 f"strike back with {note.key}",
                 note.reason,
                 "the target loses health, and the character strikes until it is dead",
+                note.at,
             )
         return self._note(sight, "in a fight, no key pressed", note.reason)
 
@@ -978,8 +993,11 @@ class DefenceIO(AgentIO, Protocol):
         reason: str,
         expect: str,
         still: Callable[[Look], str | None],
+        at: ClientPoint | None = None,
     ) -> bool:
-        """Record the decision, then press `key` briefly, based on the look's frame. Between the
+        """With `at`, a click there follows as part of the same input.
+
+        Record the decision, then press `key` briefly, based on the look's frame. Between the
         two `still` is asked about the newest look: it says why the key must not go out any more,
         or None. True when it was sent; False when it was refused."""
         ...
@@ -1241,6 +1259,7 @@ class DefendingAgent:
             down=knocked_down(frame),
             busy=skills.busy,
             skills=skills,
+            creature=target_stands(frame.pixels, reading, skills),
             chat=self._chat(frame),
             shift=shift,
             errand=None if machine is None else machine.errand,
@@ -1265,6 +1284,7 @@ class DefendingAgent:
                         decision.reason,
                         decision.expect,
                         still,
+                        decision.at,
                     ):
                         self.defence.key_sent(decision, sight)
                     else:

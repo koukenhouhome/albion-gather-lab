@@ -212,7 +212,7 @@ HEADER: Final = (
     "fight",
     "began",
     "target",
-    "rules: E + Q + space",
+    "rules: W + E + Q + space",
     "player: skills, target hurt",
     "first strike: rules / player",
     "player idle",
@@ -238,7 +238,8 @@ def _row(fight: Fight, params: FightParams) -> tuple[str, ...]:
         f"{fight.run_id} #{fight.number}",
         f"{first.captured_at:%m-%d %H:%M:%S} (frame {first.reading.frame.frame_id})",
         ", ".join(fight.targets) or "-",
-        f"{keys[FightKey.SKILL_E]} + {keys[FightKey.SKILL_Q]} + {keys[FightKey.SPACE]}",
+        f"{keys[FightKey.SKILL_W]} + {keys[FightKey.SKILL_E]} + {keys[FightKey.SKILL_Q]} + "
+        f"{keys[FightKey.SPACE]}",
         f"{kinds[FightActKind.SKILL]}, {kinds[FightActKind.TARGET_HURT]}",
         f"{_seconds(fight, first_attack)} / {_seconds(fight, first_act)}",
         "-" if idle is None else f"{idle:.1f} s",

@@ -4,7 +4,7 @@ import pytest
 
 from agl_agent.policy.rotation import Rotation, RotationParams
 from agl_agent.state.combat import Skill, SkillBarLook, SkillLook, SkillState
-from agl_contracts import FightKey
+from agl_contracts import ClientPoint, FightKey
 
 READY, COOLING, CASTING = SkillState.READY, SkillState.COOLING, SkillState.CASTING
 S = 10**9
@@ -83,3 +83,54 @@ def test_a_refused_key_was_never_used() -> None:
 def test_settings_that_make_no_sense_are_refused() -> None:
     with pytest.raises(ValueError, match="positive"):
         RotationParams(q_damage=0)
+
+
+# --- W, which needs a direction (Issue #231) ------------------------------------------------------
+
+AIM = ClientPoint(x=1200, y=500)
+
+
+def with_w(w: SkillState = READY, e: SkillState = READY) -> SkillBarLook:
+    looks = {Skill.Q: SkillLook(READY), Skill.W: SkillLook(w), Skill.E: SkillLook(e)}
+    return SkillBarLook(looks)
+
+
+@pytest.mark.parametrize(
+    ("look", "energy", "health", "aim", "expected"),
+    [
+        (with_w(e=COOLING), 352, 685, AIM, FightKey.SKILL_W),
+        (with_w(), 352, 685, AIM, FightKey.SKILL_E),  # E does more
+        (with_w(), 352, 1302, AIM, FightKey.SKILL_W),  # a strong one gets both, W at once
+        (with_w(e=COOLING), 352, 685, None, FightKey.SKILL_Q),  # nobody knows which way
+        (with_w(), 352, 1302, None, FightKey.SKILL_E),
+        (with_w(w=COOLING, e=COOLING), 352, 685, AIM, FightKey.SKILL_Q),
+        (with_w(e=COOLING), 43, 685, AIM, FightKey.SKILL_Q),
+        (with_w(e=COOLING), 352, 339, AIM, FightKey.SKILL_Q),  # two Firebolts are as good
+    ],
+)
+def test_when_w_comes(
+    look: SkillBarLook, energy: int, health: int, aim: ClientPoint | None, expected: FightKey
+) -> None:
+    choice = Rotation().choose(look, energy, health, 0, aim)
+    assert choice is not None
+    assert choice.key is expected
+    assert choice.at == (aim if expected is FightKey.SKILL_W else None)
+
+
+def test_a_refused_w_is_not_tried_again_at_once() -> None:
+    rotation = Rotation()
+    rotation.used(FightKey.SKILL_W, 0)
+    rotation.not_sent()
+    soon = rotation.choose(with_w(e=COOLING), 352, 685, S, AIM)
+    later = rotation.choose(with_w(e=COOLING), 352, 685, 3 * S, AIM)
+    assert soon is not None
+    assert later is not None
+    assert (soon.key, later.key) == (FightKey.SKILL_Q, FightKey.SKILL_W)
+
+
+def test_what_w_will_do_counts_as_on_its_way() -> None:
+    rotation = Rotation()
+    rotation.used(FightKey.SKILL_W, 0)
+    choice = rotation.choose(with_w(w=COOLING, e=COOLING), 308, 343, S, AIM)
+    assert choice is not None
+    assert choice.key is None

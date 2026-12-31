@@ -32,7 +32,16 @@ from agl_contracts import (
     TargetStanding,
 )
 from agl_io.capture import Frame, Pixels
-from agl_io.input import AuditLog, Lease, LeaseDeniedError, RawButton, RawInput, RawKey, Reason
+from agl_io.input import (
+    AuditLog,
+    Lease,
+    LeaseDeniedError,
+    RawButton,
+    RawInput,
+    RawKey,
+    RawMove,
+    Reason,
+)
 from agl_io.testing import GEOMETRY, make_frame
 from agl_workbench import agent_task, self_defence
 from agl_workbench.agent_host import AgentLostInput, AgentOutcome, AgentPort
@@ -1086,3 +1095,47 @@ def test_a_click_says_whether_it_would_have_attacked(
     click = Click(AT, "click", "click_nearest_node: test", "it gathers")
     assert io.click(io.look(), click) is said
     assert buttons(ready) == []
+
+
+# --- W, a key and a click as one input (Issue #231) -----------------------------------------------
+
+
+def aimed(rig: WorkbenchRig, io: WorkbenchIO, still: Callable[[Look], str | None] = yes) -> bool:
+    return io.press(
+        io.look(), FightKey.SKILL_W, "strike with w", "attack_skill: test", "it hurts", still, AT
+    )
+
+
+@pytest.mark.usefixtures("released")
+def test_w_is_the_key_and_then_one_click_with_one_record(ready: WorkbenchRig) -> None:
+    io = attacker(ready, Under.GROUND)
+    assert aimed(ready, io)
+    sent = [event for event in ready.input.events if not isinstance(event, RawMove)]
+    w = key_named("w").scan_code
+    assert sent == [
+        RawKey(w, False, True),
+        RawKey(w, False, False),
+        RawButton(MouseButton.LEFT, True),
+        RawButton(MouseButton.LEFT, False),
+    ]
+    assert [r.decision for r in decided(ready) if r.kind is DecisionKind.INPUT] == ["strike with w"]
+
+
+@pytest.mark.usefixtures("released")
+def test_nothing_of_w_goes_out_when_the_ground_there_changed(ready: WorkbenchRig) -> None:
+    io = attacker(ready, Under.GROUND)
+    look = io.look()
+    moved = draw_hud(skills=Skills.READY)
+    moved[AT.y - 40 : AT.y + 40, AT.x - 40 : AT.x + 40, :3] = 0
+    ready.push(pixels=moved)
+    ready.workbench.guard_round()
+    w = FightKey.SKILL_W
+    assert not io.press(look, w, "strike with w", "attack_skill: test", "it hurts", yes, AT)
+    assert ready.input.events == []
+
+
+@pytest.mark.usefixtures("released")
+def test_the_last_look_can_still_stop_w(ready: WorkbenchRig) -> None:
+    io = attacker(ready, Under.GROUND)
+    assert not aimed(ready, io, lambda _: "the target stands another way now")
+    assert ready.input.events == []

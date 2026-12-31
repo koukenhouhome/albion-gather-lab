@@ -49,6 +49,7 @@ from agl_agent.terrain import MapKeeper
 from agl_contracts import (
     Action,
     ActionIntent,
+    ActionSequence,
     ClientPoint,
     DecisionKind,
     FightKey,
@@ -60,6 +61,7 @@ from agl_contracts import (
     MouseClick,
     MouseMove,
     SessionClock,
+    TimedStep,
 )
 from agl_io.capture import Frame
 from agl_io.input import ExecutionResult, Reason
@@ -87,9 +89,12 @@ WAITS_FOR_REGROWTH: Final = "regrowth"
 MAX_RUN_MINUTES: Final = 480
 KEY_MS: Final = 50
 """How long an attack key stays down: always the same (ADR 0001, decision 6)."""
+AIM_CLICK_MS: Final = 120
+"""The click that aims W comes this long after the key goes down; 100 ms was enough."""
 FIGHT_KEYS: Final[Mapping[FightKey, Key]] = {
     FightKey.SPACE: key_named("space"),
     FightKey.SKILL_Q: key_named("q"),
+    FightKey.SKILL_W: key_named("w"),
     FightKey.SKILL_E: key_named("e"),
     FightKey.CANCEL: key_named("esc"),
 }
@@ -425,6 +430,7 @@ class WorkbenchIO(DefenceIO):
         reason: str,
         expect: str,
         still: Callable[[Look], str | None],
+        at: ClientPoint | None = None,
     ) -> bool:
         """Writing the record may take seconds on a busy disk, so the newest frame is judged once
         more after it, right before the key, and the frame it rests on must be young. The guard
@@ -432,7 +438,11 @@ class WorkbenchIO(DefenceIO):
         cannot be released, before the press or by it: no second one goes out on top of it.
 
         The game is not brought to the front for this: behind another window the input layer
-        refuses the key, and after a few of those the agent hands back."""
+        refuses the key, and after a few of those the agent hands back.
+
+        With `at` the click follows `AIM_CLICK_MS` after the key as one sequence, so nothing else
+        comes between them (Issue #231). The input layer compares the picture around `at` as for
+        every click. When it breaks off after the key, the game may be left waiting for it."""
         if (why := locked()) is not None or not self._self_defence:
             raise SelfDefenceRefusedError(why or "this run was started without self-defence")
         frame = look.frame
@@ -451,10 +461,14 @@ class WorkbenchIO(DefenceIO):
         )
         scan = FIGHT_KEYS[key]
         hold = KeyHold(scan_code=scan.scan_code, extended=scan.extended, duration_ms=KEY_MS)
+        action: Action = hold
+        if at is not None:
+            click = TimedStep(at_ms=AIM_CLICK_MS, action=MouseClick(at=at))
+            action = ActionSequence(steps=(TimedStep(at_ms=0, action=hold), click))
         result = self._execute(
             intent_id,
             frame,
-            hold,
+            action,
             max_frame_age_s=KEY_FRAME_AGE_S,
             last_look=lambda: self._guard_at_work() or still(self.look()),
         )

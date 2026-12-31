@@ -11,6 +11,7 @@ decision 9, revised for #89).
 """
 
 from agl_agent.motion import Odometer, PanEstimator, Shift, WorldPoint
+from agl_agent.policy.aim import aim_at, target_stands
 from agl_agent.policy.blacklist import Blacklist
 from agl_agent.policy.defence import (
     Defence,
@@ -89,8 +90,10 @@ __all__ = [
     "TargetVerdict",
     "Under",
     "WorldPoint",
+    "aim_at",
     "likeness",
     "nothing_confirmed",
     "nowhere_allowed",
+    "target_stands",
     "what_is_under",
 ]

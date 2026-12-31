@@ -38,8 +38,10 @@ from agl_agent.policy import (
     MapCheck,
     TargetCheck,
     TargetVerdict,
+    aim_at,
     nothing_confirmed,
     nowhere_allowed,
+    target_stands,
 )
 from agl_agent.state.combat import Skill, SkillBar, SkillBarLook
 from agl_contracts import (
@@ -207,6 +209,7 @@ class FightShadow:
         *,
         target: TargetCheck = nothing_confirmed,
         map_allowed: MapCheck = nowhere_allowed,
+        no_players: MapCheck = nowhere_allowed,
         params: FightParams | None = None,
         save_frame: Callable[[Frame], None] | None = None,
     ) -> None:
@@ -217,6 +220,7 @@ class FightShadow:
         self._log = log
         self._target = target
         self._map_allowed = map_allowed
+        self._no_players = no_players
         self._save_frame = save_frame
         self._machine = FightMachine(params)
         self._bar = SkillBar()
@@ -289,7 +293,19 @@ class FightShadow:
             allowed = self._map_allowed()
             if reading.target is not None:
                 verdict = self._target(frame, reading)
-        notes = machine.step(FightSight(reading, verdict, allowed, busy=bar.busy, skills=bar))
+        creature = None if frame is None else target_stands(frame.pixels, reading, bar)
+        aim = None if creature is None else aim_at(creature)
+        notes = machine.step(
+            FightSight(
+                reading,
+                verdict,
+                allowed,
+                no_players=allowed and self._no_players(),
+                busy=bar.busy,
+                skills=bar,
+                aim=aim,
+            )
+        )
         if not fighting and machine.mode is FightMode.IDLE:
             return ()
         records: list[FightRecord] = [

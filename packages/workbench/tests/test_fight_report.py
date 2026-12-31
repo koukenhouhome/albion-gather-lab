@@ -195,7 +195,7 @@ def test_one_row_a_fight() -> None:
     assert header.count("|") == row.count("|")
     assert [cell.strip() for cell in row.strip("|").split("|")][2:] == [
         "171 hp (level 3)",
-        "0 + 5 + 0",
+        "0 + 0 + 5 + 0",
         "2, 4",
         "+0.0 s / +0.3 s",
         "8.3 s",

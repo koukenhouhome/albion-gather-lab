@@ -20,6 +20,8 @@ class FightKey(StrEnum):
     """The keys the counterattack rules know."""
 
     SKILL_Q = "q"
+    SKILL_W = "w"
+    """Goes where the player clicks next."""
     SKILL_E = "e"
     SPACE = "space"
     """The basic attack."""

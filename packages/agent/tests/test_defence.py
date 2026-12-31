@@ -8,8 +8,10 @@ import contextlib
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 import pytest
 
@@ -26,6 +28,7 @@ from agl_agent.policy import (
     DefenceRule,
     DefendingAgent,
     Errand,
+    FightParams,
     FightRule,
     FightSight,
     Look,
@@ -38,6 +41,7 @@ from agl_agent.policy import (
 from agl_agent.policy.defence import DefenceSight, InterruptedGathering, Press, Turn
 from agl_agent.policy.loop import TERRAIN_VAR
 from agl_agent.policy.pointer import Under
+from agl_agent.policy.rotation import RotationParams
 from agl_agent.state import GAME_TREE, Scene
 from agl_agent.state.chat import ChatLine, chat_line
 from agl_agent.state.combat import Skill, SkillBarLook, SkillLook, SkillState
@@ -96,6 +100,7 @@ class Game:
     down: bool = False
     busy: str | None = None
     skills: SkillBarLook | None = None
+    creature: ClientPoint | None = None
     chat: ChatLine = ChatLine.CLOSED
     shift: Shift | None = field(default_factory=lambda: Shift(0, 0))
     errand: Errand | None = field(default_factory=lambda: Errand(WorldPoint(0, 0), NODE))
@@ -153,6 +158,7 @@ class Game:
             down=self.down,
             busy=self.busy,
             skills=self.skills,
+            creature=self.creature,
             chat=self.chat,
             shift=self.shift,
             errand=self.errand,
@@ -447,6 +453,7 @@ class FakeWorld:
         self.now_ns = 10**12
         self.frame_id = 0
         self.log: list[str] = []
+        self.aimed: list[ClientPoint] = []
         self.clicks: list[tuple[ClientPoint, str]] = []
         self.asked: list[str | None] = []
         self.enemy: ClientPoint | None = None
@@ -513,12 +520,15 @@ class FakeWorld:
         reason: str,
         expect: str,
         still: Callable[[Look], str | None],
+        at: ClientPoint | None = None,
     ) -> bool:
         self.writing()
         self.asked.append(still(self.look()))
         if self.asked[-1] is not None:
             return False
         self.log.append(f"press {key}")
+        if at is not None:
+            self.aimed.append(at)
         return True
 
     def record(
@@ -1452,3 +1462,82 @@ def test_esc_goes_out_only_while_the_game_waits_for_a_target(game: Game) -> None
     sight = game.sight()
     assert game.defence.still(press, sight, replace(sight, skills=AIMING)) is None
     assert game.defence.still(press, sight, sight) == "the game waits for no target any more"
+
+
+# --- W, sent towards the target (Issue #231) ------------------------------------------------------
+
+ONLY_W = SkillBarLook(
+    {
+        Skill.Q: SkillLook(SkillState.READY),
+        Skill.W: SkillLook(SkillState.READY),
+        Skill.E: SkillLook(SkillState.COOLING, 9),
+    }
+)
+TO_THE_RIGHT = ClientPoint(x=1300, y=500)
+
+
+def test_w_goes_out_with_the_place_to_click(game: Game) -> None:
+    game.skills, game.creature, game.no_players = ONLY_W, TO_THE_RIGHT, True
+    game.attacked((685, 685))
+    turn = game.look()
+    press = turn.decisions[-1]
+    assert isinstance(press, Press)
+    assert (press.key, press.at) == (FightKey.SKILL_W, ClientPoint(x=1164, y=500))
+
+
+def test_w_is_held_back_when_the_target_moved_round_or_is_not_seen(game: Game) -> None:
+    game.skills, game.creature, game.no_players = ONLY_W, TO_THE_RIGHT, True
+    game.attacked((685, 685))
+    before = game.sight()
+    press = Press(FightKey.SKILL_W, "w", "attack_skill: W", "it hurts", ClientPoint(x=1164, y=500))
+    assert game.defence.still(press, before, before) is None
+    behind = replace(before, creature=ClientPoint(x=700, y=500))
+    assert game.defence.still(press, before, behind) == "the target stands another way now"
+    why = game.defence.still(press, before, replace(before, creature=None))
+    assert why == "where the target stands is not seen any more"
+    why = game.defence.still(press, before, replace(before, no_players=False))
+    assert why == "W may hurt a player here"
+
+
+def test_w_is_not_used_where_a_player_may_stand_by(game: Game) -> None:
+    """It bursts over five metres; Q and E only hit the target."""
+    game.skills, game.creature = ONLY_W, TO_THE_RIGHT
+    game.attacked((1302, 1302))
+    game.watch(1.0)
+    keys = [key for _, key in game.pressed]
+    assert FightKey.SKILL_Q in keys
+    assert FightKey.SKILL_W not in keys
+
+
+def test_a_refused_w_ends_no_fight_and_q_follows(game: Game) -> None:
+    game.skills, game.creature, game.no_players = ONLY_W, TO_THE_RIGHT, True
+    game.attacked((856, 856))
+    game.accepts = False
+    game.look()
+    game.accepts = True
+    game.watch(1.5)
+    assert game.handed_back is None
+    assert FightKey.SKILL_Q in [key for _, key in game.pressed]
+    assert FightKey.SKILL_W not in [key for _, key in game.pressed]
+
+
+def test_the_whole_loop_finds_the_target_and_sends_w_at_it() -> None:
+    """Its bar floats to the right of the character; W comes first here for any target."""
+    sheet = cv2.imread(str(Path(__file__).with_name("data") / "health_bars.png"))
+    assert sheet is not None
+    quiet = textured(draw_hud(skills=Skills.READY))
+    fight = textured(draw_hud(glow=True, target_hp="171/171", skills=Skills.READY))
+    fight[400:440, 1300:1430, :3] = sheet[:40]
+    world = FakeWorld((3.0, quiet), (0.6, fight), (4.0, quiet))
+    world.says_no_players = True
+    rotation = RotationParams(w_first_health=100, w_least_health=100)
+    defence = DefenceParams(fight=FightParams(rotation=rotation))
+    agent = DefendingAgent(
+        FakeNodeDetector(), None, defence, chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0
+    )
+    with pytest.raises(Stopped):
+        agent.run(world)
+    assert f"press {FightKey.SKILL_W}" in world.log
+    at = world.aimed[0]
+    assert at.x > 1200
+    assert abs(at.y - 500) < 25
