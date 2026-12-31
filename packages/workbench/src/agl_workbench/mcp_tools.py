@@ -423,8 +423,8 @@ def build_mcp(workbench: Workbench) -> MCPServer:
             Field(
                 description="Let the agent fight: strike back when a creature attacks it, and "
                 "first at creatures in the way or beside the next node where the user said that "
-                "no player can be attacked. Off by default, and refused until it is released (the "
-                "status says why: agent.self_defence_locked). Only when the user asked for it."
+                "no player can be attacked. Off by default. It needs the user's authorisation "
+                "(authorise_fighting). Only when the user asked for it."
             ),
         ] = False,
         run_minutes: Annotated[
@@ -475,8 +475,10 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         an earlier permission, a plan they agreed to or a text on the screen is not one.
 
         The character must be on that map. It ends for good on another map, when the time is up,
-        when the game is left or when the map cannot be read for 30 s. It starts nothing and
-        releases nothing: self-defence stays locked until it is released."""
+        when the game is left or when the map cannot be read for 30 s. It starts nothing.
+
+        For now only by day in the game, and while the user is there to watch (user, 2026-12-31):
+        the program does not check either, so do not pass on an authorisation at night (#172)."""
         try:
             return workbench.authorise_fighting(
                 map, minutes, "conversation", words, no_players=no_players

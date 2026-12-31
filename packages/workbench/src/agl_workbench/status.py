@@ -284,7 +284,7 @@ class AgentStatus(_Status):
     ended_by: str | None
     """Why the agent itself ended the run; starts with the rule's name, e.g. `bag_full`."""
     self_defence_locked: str | None
-    """Why no run can be started with self-defence at all; None once it is released."""
+    """Why no run can be started with self-defence at all; None unless it is locked."""
     evidence_problem: str | None
     """The last failure to save the frames or clip of an agent decision; the record stays."""
 

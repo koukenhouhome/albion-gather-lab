@@ -1,10 +1,10 @@
 """Whether the agent may strike back, and the guard's own watch over a fight (Issue #140).
 
-**Not released.** Self-defence is off unless a start asks for it, and while `RELEASED` is False
-asking is refused with the reason: #142 has to show in the game what Q and the space bar do and how
-an open chat line looks. `Workbench.start_agent`, the guard and the key press itself each ask
-`locked`, so nothing a caller, a setting or an environment variable says can open it.
-Setting `RELEASED` is a commit of its own, with the user's consent.
+Released by the user on 2026-12-31, after fights in the game and a safety review (#140, #233). It is
+off unless a start asks for it, and then it needs the user's authorisation for the map and the time.
+`RELEASED` stays as the lock to shut it again: while that is False, `Workbench.start_agent`, the
+guard and the key press itself each refuse, whatever a caller, a setting or an environment variable
+says. Changing it is a commit of its own, with the user's consent.
 
 `FightGuard` is the second layer under the agent's own stop rules (ADR 0012, decision 3): it reads
 the bars itself on the guard's frames, keeps its own time, and takes no number from the agent.
@@ -18,11 +18,11 @@ from agl_agent.state.combat import CombatWatcher
 from agl_contracts import Situation
 from agl_io.capture import Frame
 
-RELEASED: Final[bool] = False
+RELEASED: Final[bool] = True
 
 NOT_RELEASED: Final = (
-    "self-defence is not released yet: what Q, the space bar and an open chat line do in the game "
-    "has to be recorded and checked first (#142), and the user has to agree (#140)"
+    "self-defence is locked in the source (agl_workbench.self_defence.RELEASED); only the user "
+    "decides to open it again (#140)"
 )
 NOT_AUTHORISED: Final = (
     "the user has not authorised fighting on this map at this time, or the map is not known "
@@ -35,7 +35,7 @@ class SelfDefenceRefusedError(RuntimeError):
 
 
 def locked() -> str | None:
-    """Why self-defence cannot run at all; None once it is released."""
+    """Why self-defence cannot run at all; None unless it is locked."""
     return None if RELEASED else NOT_RELEASED
 
 

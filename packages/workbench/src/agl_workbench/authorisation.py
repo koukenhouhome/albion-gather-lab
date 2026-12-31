@@ -23,8 +23,8 @@ When its time is up in the middle of a fight, that fight may still be fought to 
 The user may add that no player can be attacked on the map (`no_players`). Only then may the agent
 strike back at a creature the archive does not know: elsewhere it may be a player (Issue #212).
 
-It is one condition of several. The lock (`agl_workbench.self_defence.RELEASED`) and every limit of
-the input layer stay as they are (ADR 0004, decision 5).
+It is one condition of several. A run has to be started with self-defence, and every limit of the
+input layer stays as it is (ADR 0004, decision 5).
 """
 
 import datetime

@@ -11,6 +11,7 @@
       "mcp__workbench__act",
       "mcp__workbench__act_sequence"
     ],
+    "ask": ["mcp__workbench__authorise_fighting"],
     "deny": [
       "Bash(gh pr merge:*)",
       "PowerShell(gh pr merge:*)",

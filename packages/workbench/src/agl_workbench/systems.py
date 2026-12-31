@@ -424,7 +424,7 @@ class SystemsMonitor:
         why = [
             "每次启动 agent 时单独打开"
             if locked() is None
-            else "锁着，要求打开也会被拒绝，等 #142 实测、你同意后才能放行"
+            else "在代码里锁着，要求打开也会被拒绝，要你同意才能再放行"
         ]
         if status.archive is None:
             why.append("没有启用数据库，认不出目标")

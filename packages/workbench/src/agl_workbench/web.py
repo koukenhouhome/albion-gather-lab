@@ -616,7 +616,7 @@ AGENT_ENDS: Final = {
     "too_many_give_ups": "连续放弃了几个矿",
 }
 """The rules that end a run, in words; the others keep their name."""
-SELF_DEFENCE_LOCKED: Final = "自卫反击还不能打开，要先在游戏里录像核对（#142），再由你同意"
+SELF_DEFENCE_LOCKED: Final = "自卫反击在代码里锁着，现在打不开，要你同意才能再放行"
 SELF_DEFENCE_NOT_HERE: Final = "这里不能打开自卫反击：这张地图没有你的打怪授权，或者认不出地图"
 GIVEN_BY: Final = {"web": "网页", "conversation": "对话"}
 AUTHORISATION_ENDS: Final = {
