@@ -79,7 +79,7 @@ def health_bars(pixels: NDArray[np.uint8]) -> tuple[HealthBar, ...]:
             if any(abs(bar.x - left) < 20 and abs(bar.y - TOP - top) < 8 for bar in found):
                 continue
             bar = _bar(area, left, top, height)
-            if bar.filled >= LEAST_FILLED:
+            if bar.filled >= LEAST_FILLED and not any(_same(bar, other) for other in found):
                 found.append(bar)
     return tuple(found)
 
@@ -88,6 +88,15 @@ def selected_bar(pixels: NDArray[np.uint8]) -> HealthBar | None:
     """The selected target's bar; None when it is not seen or cannot be told from others."""
     bars = [bar for bar in health_bars(pixels) if bar.selected]
     return bars[0] if len(bars) == 1 else None
+
+
+def _same(bar: HealthBar, other: HealthBar) -> bool:
+    """Whether both are one bar: a dark body beside it can pass for more of its frame."""
+    return (
+        abs(bar.y - other.y) <= 1
+        and abs(bar.x - other.x) < FRAME_PX
+        and bar.selected == other.selected
+    )
 
 
 def _bar(area: NDArray[np.uint8], left: int, top: int, height: int) -> HealthBar:

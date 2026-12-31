@@ -1,8 +1,10 @@
 """Where to click to send a skill towards a creature (Issue #231).
 
 Raging Flare (W) flies from the character towards the place clicked and bursts at the first enemy:
-only the direction counts. The click goes onto the ground part of the way there, nearer than the
-creature when it is far, which keeps it off the creature that moves.
+only the direction counts. The click goes onto the ground behind the creature. On the way to it the
+character's own basic attacks fly, and the input layer refuses a click where the picture changes: 3
+of the first 6 (docs/trials/2026-12-29-skills.md). Where no click may go behind it, part of the way
+there has to do.
 """
 
 import math
@@ -23,6 +25,10 @@ NEAREST_PX: Final = 150
 FARTHEST_PX: Final = 400
 SHARE: Final = 0.6
 """Of the way to the creature."""
+BEHIND_PX: Final = 110
+"""So far behind its feet,"""
+TALL_PX: Final = 100
+"""and so much farther when it stands above the character in the picture: its body is in between."""
 TURNED_DEG: Final = 20.0
 """A creature that has moved this far round since the decision is not where the click goes."""
 
@@ -46,13 +52,21 @@ def aim_at(creature: ClientPoint) -> ClientPoint | None:
     away = math.hypot(dx, dy)
     if away < 1:
         return None
+    behind = away + BEHIND_PX + TALL_PX * max(0.0, -dy / away)
+    at = _towards(dx / away, dy / away, max(behind, NEAREST_PX))
+    if clickable(at.x, at.y):
+        return at
     length = min(max(away * SHARE, NEAREST_PX), FARTHEST_PX)
     while length >= NEAREST_PX:
-        at = ClientPoint(x=round(FEET.x + dx / away * length), y=round(FEET.y + dy / away * length))
+        at = _towards(dx / away, dy / away, length)
         if clickable(at.x, at.y):
             return at
         length -= 25
     return None
+
+
+def _towards(x: float, y: float, length: float) -> ClientPoint:
+    return ClientPoint(x=round(FEET.x + x * length), y=round(FEET.y + y * length))
 
 
 def turned(before: ClientPoint, now: ClientPoint) -> bool:

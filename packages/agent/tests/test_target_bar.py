@@ -1,6 +1,7 @@
-"""The health bar above the target (Issue #231). `data/health_bars.png` holds six pieces of 130x40
+"""The health bar above the target (Issue #231). `data/health_bars.png` holds seven pieces of 130x40
 px from the game: the selected target, another creature in the same fight, a target in red evening
-light, one with a quarter of its health left, the player's own name plate and a panel."""
+light, one with a quarter of its health left, the player's own name plate, a panel and
+a target whose dark body touches its bar."""
 
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from numpy.typing import NDArray
 from agl_agent.state.combat.target_bar import health_bars, selected_bar
 from agl_contracts import ClientPoint
 
-SELECTED, OTHER, EVENING, HURT, OWN_PLATE, PANEL = range(6)
+SELECTED, OTHER, EVENING, HURT, OWN_PLATE, PANEL, DARK_BODY = range(7)
 
 
 def picture(*pieces: tuple[int, int, int]) -> NDArray[np.uint8]:
@@ -32,6 +33,14 @@ def test_the_selected_targets_bar_is_found(which: int) -> None:
     assert bar is not None
     assert abs(bar.x - 718) <= 4
     assert abs(bar.y - 317) <= 1
+
+
+def test_a_dark_body_behind_the_bar_does_not_make_two_of_it() -> None:
+    image = picture((DARK_BODY, 700, 300))
+    assert len(health_bars(image)) == 1
+    bar = selected_bar(image)
+    assert bar is not None
+    assert abs(bar.x - 718) <= 4
 
 
 def test_how_much_is_left_shows_in_the_filling() -> None:

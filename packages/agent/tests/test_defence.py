@@ -1482,7 +1482,7 @@ def test_w_goes_out_with_the_place_to_click(game: Game) -> None:
     turn = game.look()
     press = turn.decisions[-1]
     assert isinstance(press, Press)
-    assert (press.key, press.at) == (FightKey.SKILL_W, ClientPoint(x=1164, y=500))
+    assert (press.key, press.at) == (FightKey.SKILL_W, ClientPoint(x=1410, y=500))
 
 
 def test_w_is_held_back_when_the_target_moved_round_or_is_not_seen(game: Game) -> None:

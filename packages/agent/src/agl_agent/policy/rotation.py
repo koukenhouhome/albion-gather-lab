@@ -37,7 +37,7 @@ class RotationParams:
     e_least_health: int = 340
     """Two Firebolts take as long as E and bring a target below this down."""
     w_damage: int = 390
-    """558 are promised; E takes 642 of its 925 from what lives here."""
+    """558 are promised; 387 came off at once, and about 70 more in the next 1.5 s."""
     w_energy: int = 44
     w_least_health: int = 340
     w_first_health: int = 1000
