@@ -89,6 +89,9 @@ KEY_MS: Final = 50
 """How long an attack key stays down: always the same (ADR 0001, decision 6)."""
 FIGHT_KEYS: Final[Mapping[FightKey, Key]] = {
     FightKey.SPACE: key_named("space"),
+    FightKey.SKILL_Q: key_named("q"),
+    FightKey.SKILL_E: key_named("e"),
+    FightKey.CANCEL: key_named("esc"),
 }
 
 POINTER_S: Final = 0.05
@@ -182,7 +185,12 @@ class RuleAgentTask:
         run_s = None if self.run_minutes is None else self.run_minutes * 60.0
         if self.self_defence:
             agent = DefendingAgent(
-                detector, self._params, tick_s=tick_s, run_s=run_s, chat=self._chat
+                detector,
+                self._params,
+                tick_s=tick_s,
+                run_s=run_s,
+                chat=self._chat,
+                icons=self._workbench.fight_shadow.icons,
             )
         else:
             agent = GatherAgent(detector, self._params, tick_s=tick_s, run_s=run_s)
@@ -266,6 +274,10 @@ class WorkbenchIO(DefenceIO):
                 waited_s += 0.05
             self._workbench.require_guard(lease)
             self._port.wait(0)
+            # Whoever started the run clicked on a page or in Claude, so the game is behind. Attack
+            # keys never bring it to the front, and the run may begin in a fight (Issue #224).
+            if not self._workbench.game_in_front():
+                self._port.focus_game()
 
     def look(self) -> Look:
         view = self._workbench.get_state()

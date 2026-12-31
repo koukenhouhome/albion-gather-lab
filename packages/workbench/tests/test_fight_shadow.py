@@ -100,7 +100,7 @@ def test_rules_that_want_to_attack_send_nothing(answered: WorkbenchRig) -> None:
     audited, sent = len(rig.audit.records), len(rig.input.batches)
     fight(rig)
     keys = [r.key for r in written(rig) if isinstance(r, FightDecision) and r.key is not None]
-    assert set(keys) == {FightKey.SPACE}
+    assert FightKey.SKILL_Q in keys  # the icons are drawn, and learned before the fight
     assert len(rig.input.batches) == sent
     assert len(rig.audit.records) == audited  # no lease asked for, no request made, none refused
     assert rig.controller.status().lease_holder is None

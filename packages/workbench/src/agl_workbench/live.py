@@ -42,6 +42,7 @@ from pydantic import JsonValue
 
 from agl_agent.policy import FightMode
 from agl_agent.state import CALIBRATED_SIZE, GAME_TREE, ClientRect, Element, Feature, Layer, Scene
+from agl_agent.state.combat import Skill, SkillBarLook, SkillLook, SkillState
 from agl_agent.zone import ZONE_LINE_RECT
 from agl_contracts import ElementResult, FrameMeta, Gauge, HitEvent, LayerResult, Situation
 from agl_io.capture import Frame, Pixels
@@ -631,13 +632,34 @@ def combat_lines(
 def shadow_lines(view: ShadowView) -> tuple[CombatLine, ...]:
     """What the counterattack rules would do. They only write it down (Issue #139)."""
     lines = [
-        CombatLine("反击影子", f"只记录，不按键。{SHADOW_MODES[view.mode]}，已记 {view.fights} 场")
+        CombatLine("技能", skill_text(view.bar)),
+        CombatLine("反击影子", f"只记录，不按键。{SHADOW_MODES[view.mode]}，已记 {view.fights} 场"),
     ]
     if view.last is not None:
         lines.append(CombatLine("最近的打算", f"第 {view.last.fight} 场，{view.last.reason}"))
     if view.problem is not None:
         lines.append(CombatLine("反击影子出错", view.problem, alert=True))
     return tuple(lines)
+
+
+SKILL_STATES: Final = {
+    SkillState.READY: "能用",
+    SkillState.COOLING: "冷却中",
+    SkillState.CASTING: "施法中",
+    SkillState.UNKNOWN: "不知道",
+}
+
+
+def skill_text(bar: SkillBarLook) -> str:
+    """The three skills in words, e.g. "Q 能用，W 冷却中（还剩 12 秒），E 能用"."""
+    if bar.aiming:
+        return "正在瞄准或选目标"
+    return "，".join(f"{skill.upper()} {_skill(bar.of(skill))}" for skill in Skill)
+
+
+def _skill(look: SkillLook) -> str:
+    left = "" if look.left_s is None else f"（还剩 {look.left_s} 秒）"
+    return SKILL_STATES[look.state] + left
 
 
 def gauge_text(gauge: Gauge) -> str:

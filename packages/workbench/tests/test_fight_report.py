@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from agl_agent.policy import FightParams, FightRule, TargetVerdict
-from agl_agent.state.combat import SkillBarLook
+from agl_agent.state.combat import Skill, SkillBarLook, SkillLook, SkillState
 from agl_contracts import (
     FrameRef,
     Gauge,
@@ -85,9 +85,9 @@ def run(
                 mp=gauge(row["mp"]) if row["mp"] else None,
                 target=target,
             )
-            bar = SkillBarLook(
-                None if row["q_ready"] == "" else row["q_ready"] == "1", row["busy"] or None
-            )
+            state = SkillState.READY if row["q_ready"] == "1" else SkillState.COOLING
+            skills = {} if row["q_ready"] == "" else {Skill.Q: SkillLook(state)}
+            bar = SkillBarLook(skills, row["busy"] or None)
             records += shadow.judge(reading, bar, START + datetime.timedelta(milliseconds=ms))
     return records
 
@@ -101,6 +101,7 @@ def turns(fight: Fight) -> list[tuple[int, FightRule]]:
     """(frame, rule) of everything but attacks and waits."""
     quiet = {
         FightRule.ATTACK_BASIC,
+        FightRule.ATTACK_SKILL,
         FightRule.WAIT_EFFECT,
         FightRule.WAIT_BUSY,
         FightRule.WAIT_TARGET,
@@ -194,10 +195,10 @@ def test_one_row_a_fight() -> None:
     assert header.count("|") == row.count("|")
     assert [cell.strip() for cell in row.strip("|").split("|")][2:] == [
         "171 hp (level 3)",
-        "0 + 3",
+        "0 + 5 + 0",
         "2, 4",
         "+0.0 s / +0.3 s",
-        "4.0 s",
+        "8.3 s",
         "-",
         "0",
     ]
