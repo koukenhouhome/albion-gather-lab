@@ -338,7 +338,7 @@ def test_the_chat_line_is_shown_as_the_rules_see_it(rig: WorkbenchRig, client: T
 
 def test_the_fight_rules_are_marked_as_shadow_mode(rig: WorkbenchRig, client: TestClient) -> None:
     html = client.get("/systems/state").text
-    assert "反击：13 条，影子模式，只记录，不按键" in html
+    assert "反击：14 条，影子模式，只记录，不按键" in html
     limits = {limit.key: limit for limit in view(rig).limits}
     assert limits["self_defence"].now.text == "关闭，影子模式"
     assert "锁着，要求打开也会被拒绝" in limits["self_defence"].now.detail
