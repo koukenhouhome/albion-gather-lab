@@ -69,6 +69,7 @@ class FightRule(StrEnum):
     FIGHT_MAP_NOT_ALLOWED = "fight_map_not_allowed"
     FIGHT_TOO_LONG = "fight_too_long"
     FIGHT_NO_TARGET = "fight_no_target"
+    FIGHT_NO_GLOW = "fight_no_glow"
     FIGHT_UNKNOWN_TARGET = "fight_unknown_target"
     FIGHT_NO_EFFECT = "fight_no_effect"
     FIGHT_OVER = "fight_over"
@@ -141,6 +142,9 @@ class FightParams:
     unknown_target_s: float = 2.0
     no_target_s: float = 5.0
     """The next one's frame comes about 1 s after the death of the one before."""
+    no_glow_s: float = 5.0
+    """A target frame without the glow: nobody fights any more, but the target is still chosen. The
+    frame of a dead one stays for 2.1 to 2.3 s (22 fights, Issue #233)."""
     unreadable_s: float = 2.0
     """How long the player's own health may be unreadable: without it no stop rule works."""
     over_s: float = 2.0
@@ -156,6 +160,7 @@ class FightParams:
             self.max_fight_s,
             self.unknown_target_s,
             self.no_target_s,
+            self.no_glow_s,
             self.unreadable_s,
             self.over_s,
             self.no_effect_s,
@@ -251,6 +256,8 @@ class _Fight:
     """The last look with the player's health."""
     target_at: int
     """The last look with a target frame."""
+    looked_at: int
+    """The last look, whatever it showed."""
     target: _Target
     targets: dict[int, _Target] = field(default_factory=dict[int, _Target])
     """The creatures of this fight by their maximum health, which is all the picture tells them
@@ -261,6 +268,9 @@ class _Fight:
     quiet_ns: int = 0
     """How long the looks in a row have shown it as over. A pause between two of them shows nothing
     and counts for `LONGEST_GAP_S` at most."""
+    dark_ns: int = 0
+    """How long the looks have shown a target frame since the last glow; a pause between two of them
+    counts as for `quiet_ns`."""
     stopped: bool = False
     attack_at: int | None = None
     attacked: _Target | None = None
@@ -330,7 +340,7 @@ class FightMachine:
         if fight is None:
             if reading.situation is not Situation.FIGHTING:
                 return ()
-            fight = self._fight = _Fight(now, now, now, _Target(now))
+            fight = self._fight = _Fight(now, now, now, now, _Target(now))
             self.fights += 1
             self.errand = sight.errand
             if self._struck_first:
@@ -360,6 +370,11 @@ class FightMachine:
             if fight.quiet_at is not None:
                 fight.quiet_ns += min(now - fight.quiet_at, round(LONGEST_GAP_S * 1e9))
             fight.quiet_at = now
+        if reading.situation in (None, Situation.FIGHTING) or _glows(reading):
+            fight.dark_ns = 0
+        elif reading.target is not None:  # a frame that blinks starts nothing again
+            fight.dark_ns += min(now - fight.looked_at, round(LONGEST_GAP_S * 1e9))
+        fight.looked_at = now
         if reading.hp is not None and reading.hp.known:
             fight.health_at = now
         if reading.target is not None:
@@ -439,6 +454,12 @@ class FightMachine:
                     f"in a fight without a target frame for {gone_s:.1f} s",
                 )
             return None
+        dark_s = _s(fight.dark_ns)
+        if dark_s > params.no_glow_s:
+            return _stop(
+                FightRule.FIGHT_NO_GLOW,
+                f"{_target(sight)} is still chosen, but nobody has fought for {dark_s:.1f} s",
+            )
         return self._stop_for_target(fight, sight, now)
 
     def _stop_for_target(self, fight: _Fight, sight: FightSight, now: int) -> FightNote | None:

@@ -2,10 +2,12 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from agl_agent.state import CHARACTER_SELECT, LOADING, LOGIN
 from agl_agent.zone.testing import draw_zone
 from agl_contracts import Actor
 from agl_workbench.authorisation import (
@@ -277,6 +279,46 @@ def test_no_other_end_lets_a_fight_go_on(held: Authorisations, clock: Clock) -> 
     held.withdraw()
     clock.advance(61)
     assert not held.may_finish(HOPE, began)
+
+
+def test_withdrawn_after_the_time_it_lets_no_fight_go_on(
+    held: Authorisations, sink: Sink, clock: Clock
+) -> None:
+    """The button said that nothing was authorised, and the agent fought on (Issue #233)."""
+    give(held, 1)
+    began = clock.now + 10**9
+    watch(held, clock, HOPE, 61)
+    assert held.may_finish(HOPE, began)
+    assert held.withdraw()
+    assert not held.may_finish(HOPE, began)
+    assert ends(sink) == [End.TIME_UP, End.WITHDRAWN]
+    assert not held.withdraw()  # once is enough
+
+
+def test_falls_in_the_last_fight_count_too(held: Authorisations, sink: Sink, clock: Clock) -> None:
+    give(held, 1)
+    began = clock.now + 10**9
+    watch(held, clock, HOPE, 61)
+    for _ in range(MAX_FALLS):
+        assert held.may_finish(HOPE, began)
+        held.fell()
+    assert not held.may_finish(HOPE, began)
+    assert ends(sink) == [End.TIME_UP, End.KNOCKED_DOWN]
+
+
+@pytest.mark.parametrize("state", [LOGIN, CHARACTER_SELECT, LOADING])
+def test_a_picture_from_outside_the_game_ends_it(
+    rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    rig.see_game()
+    look(rig, HOPE)
+    rig.workbench.authorise_fighting(HOPE, 60, "web")
+    look(rig, HOPE)
+    assert standing(rig) == "allowed"
+    seen = SimpleNamespace(result=SimpleNamespace(states=("visible", state)))
+    monkeypatch.setattr(rig.workbench, "peek_state", lambda: seen)
+    rig.workbench.mind_authorisation()
+    assert rig.workbench.authorisation_status().end == "left_game"
 
 
 def test_that_no_player_can_be_attacked_is_said_and_recorded(

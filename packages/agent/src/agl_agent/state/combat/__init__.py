@@ -20,6 +20,7 @@ from agl_agent.state.combat.sight import (
     portrait_only,
 )
 from agl_agent.state.combat.skill_bar import (
+    CAST_BAR,
     Skill,
     SkillBar,
     SkillBarLook,
@@ -31,6 +32,7 @@ from agl_agent.state.combat.tracker import CombatLook, CombatTracker, TrackerPar
 from agl_agent.state.combat.watcher import CombatWatcher, Watched
 
 __all__ = [
+    "CAST_BAR",
     "PORTRAIT_RECT",
     "TARGET_PORTRAIT_RECT",
     "AvatarKeeper",

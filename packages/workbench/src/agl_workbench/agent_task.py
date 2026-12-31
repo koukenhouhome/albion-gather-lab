@@ -50,6 +50,7 @@ from agl_contracts import (
     Action,
     ActionIntent,
     ActionSequence,
+    AuditOutcome,
     ClientPoint,
     DecisionKind,
     FightKey,
@@ -341,11 +342,16 @@ class WorkbenchIO(DefenceIO):
     ) -> bool:
         """The same locks as for `press`, and the last look sees the sword under the pointer once
         more. A creature moves, so the click rests on a picture taken after the pointer got there;
-        the input layer compares it with the newest one as for every click."""
+        the input layer compares it with the newest one as for every click.
+
+        Fighting must be authorised now: the fight that may go on after the time is up is one that
+        was going on by then, not a new one."""
         if (why := locked()) is not None or not self._self_defence:
             raise SelfDefenceRefusedError(why or "this run was started without self-defence")
         self._guard_at_work()
         self._nothing_stuck()
+        if not self._workbench.map_allowed():
+            return False
         if self.point_at(look, at, reason) is not Under.ENEMY:
             return False
         newest = self.look()
@@ -359,6 +365,8 @@ class WorkbenchIO(DefenceIO):
             under = what_is_under(self._pointer())
             if under is not Under.ENEMY:
                 return f"the pointer shows {under.value} there, not an enemy"
+            if not self._workbench.map_allowed():
+                return "the user has not authorised fighting on this map now"
             return still(self.look())
 
         result = self._recorded(
@@ -369,7 +377,9 @@ class WorkbenchIO(DefenceIO):
             last_look=last_look,
             max_frame_age_s=KEY_FRAME_AGE_S,
         )
-        self._nothing_stuck(result if result.steps_done > 0 and not result.ok else None)
+        # A click that breaks off half-way counts no step, though the button may have gone down.
+        broke = result.outcome is AuditOutcome.ABORTED and result.reason is not _NO_POINTER
+        self._nothing_stuck(result if broke else None)
         return result.ok
 
     def _recorded(
@@ -382,7 +392,8 @@ class WorkbenchIO(DefenceIO):
         last_look: Callable[[], str | None] | None = None,
         max_frame_age_s: float | None = None,
     ) -> ExecutionResult:
-        """Record the decision, then act."""
+        """Record the decision, then act. Nothing is decided any more once the run is to end."""
+        self._port.wait(0)
         intent_id = f"agent-{uuid.uuid4().hex[:12]}"
         self._workbench.agent_decision(
             DecisionKind.INPUT,

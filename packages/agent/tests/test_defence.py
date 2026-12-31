@@ -44,7 +44,7 @@ from agl_agent.policy.pointer import Under
 from agl_agent.policy.rotation import RotationParams
 from agl_agent.state import GAME_TREE, Scene
 from agl_agent.state.chat import ChatLine, chat_line
-from agl_agent.state.combat import Skill, SkillBarLook, SkillLook, SkillState
+from agl_agent.state.combat import CAST_BAR, Skill, SkillBarLook, SkillLook, SkillState
 from agl_agent.state.combat.testing import Skills, draw_hud
 from agl_contracts import (
     ClientBox,
@@ -845,11 +845,52 @@ def test_an_attack_right_after_getting_up_is_a_new_fight(game: Game) -> None:
     fall(game)
     game.watch(5.0)
     game.down = False
-    game.look()
+    game.watch(0.5)
     game.attacked()
     game.look()
     assert game.defence.mode is DefenceMode.FIGHT
     assert game.defence.fights == 2
+
+
+@pytest.mark.parametrize("left_s", [0.5, 2.5, 3.0])
+def test_struck_while_getting_up_it_stands_up_first(game: Game, left_s: float) -> None:
+    """No key works during that cast, and to hand back is to stand there and be hit (#233)."""
+    fall(game)
+    game.watch(5.0)
+    pressed = len(game.pressed)
+    game.down, game.layer, game.busy = False, "channeling", CAST_BAR
+    game.look()
+    game.attacked()
+    assert game.watch(left_s).holds
+    assert len(game.pressed) == pressed
+    game.busy = None
+    assert not game.watch(0.8).finish
+    assert game.defence.mode is DefenceMode.FIGHT
+    assert len(game.pressed) == pressed + 1
+
+
+def test_a_look_between_the_words_and_the_cast_bar_begins_no_fight(game: Game) -> None:
+    fall(game)
+    game.watch(5.0)
+    pressed = len(game.pressed)
+    game.down = False
+    game.attacked()
+    game.look()  # neither of the two is seen
+    game.busy = CAST_BAR
+    assert not game.watch(3.0).finish
+    assert len(game.pressed) == pressed
+    game.busy = None
+    assert not game.watch(0.8).finish
+    assert len(game.pressed) == pressed + 1
+
+
+def test_a_cast_that_never_ends_after_a_fall_hands_back(game: Game) -> None:
+    fall(game)
+    game.down, game.busy = False, CAST_BAR
+    game.attacked()
+    assert not game.watch(118.0).finish
+    assert game.watch(3.0).finish
+    assert game.handed_back == DefenceRule.STAYED_DOWN
 
 
 def test_a_character_that_stays_down_hands_back(game: Game) -> None:
@@ -987,6 +1028,19 @@ def test_the_last_look_before_a_key(
     assert why is None if said is None else said in (why or "")
 
 
+def test_another_level_is_another_target(game: Game) -> None:
+    game.attacked()
+    before = game.sight()
+    target = before.reading.target
+    assert target is not None
+    other = before.reading.model_copy(update={"target": target.model_copy(update={"level": 4})})
+    press = Press(FightKey.SPACE, "", "", "")
+    assert game.defence.still(press, before, before) is None
+    assert "another target" in (
+        game.defence.still(press, before, replace(before, reading=other)) or ""
+    )
+
+
 def test_the_agent_asks_again_before_the_key_and_notes_its_own_click() -> None:
     """The script goes on while the decision is written down: the fight is over by then."""
     quiet = draw_hud(skills=Skills.READY)
@@ -1091,6 +1145,34 @@ def test_an_attack_that_does_not_begin_leaves_the_place_alone(game: Game) -> Non
     assert len(game.pressed) == 1
 
 
+def test_after_three_attacks_that_began_nothing_it_only_gathers(game: Game) -> None:
+    """A creature that can be pointed at but not fought, and walks on each time (#233)."""
+    for number in range(3):
+        game.no_players = True
+        game.look()
+        assert game.defence.may_start(game.sight()) is None
+        game.defence.attack_begun(game.sight(), WorldPoint(1000 * number, 0), NODE)
+        assert not game.watch(9.0).holds
+    assert "began no fight" in (game.defence.may_start(game.sight()) or "")
+    assert not game.watch(1.0).holds  # gathering goes on
+    game.attacked()  # one that can be fought
+    game.watch(1.0)
+    game.quiet()
+    game.watch(3.0)
+    assert game.defence.may_start(game.sight()) is None
+
+
+def test_after_ten_fights_none_is_begun(game: Game) -> None:
+    game.no_players = True
+    for number in range(10):
+        assert game.defence.may_start(game.sight()) is None
+        game.attacked((400 + number, 400 + number))
+        game.look()
+        game.quiet()
+        game.watch(3.0)
+    assert "10 fights in this run" in (game.defence.may_start(game.sight()) or "")
+
+
 def test_no_attack_is_begun_near_a_fall_for_the_rest_of_the_run(game: Game) -> None:
     fall(game)
     now = round(game.now * 1e9)
@@ -1143,6 +1225,70 @@ def test_what_stands_in_the_way_is_gone_round_when_it_may_not_be_attacked(why: s
         ).run(world)
     assert world.attacks == []
     assert world.clicks[0][0] == ClientPoint(x=700, y=700)  # the other node
+
+
+def test_what_stands_in_the_way_near_a_lost_fight_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def everywhere(*_: object) -> bool:
+        return True
+
+    monkeypatch.setattr(Defence, "is_left_alone", everywhere)
+    world = FakeWorld((3.0, quiet_picture()))
+    world.enemy = ClientPoint(x=1060, y=470)
+    with pytest.raises(Stopped):
+        DefendingAgent(
+            FakeNodeDetector(detections=[NEAR, FAR]),
+            chat=lambda _: ChatLine.CLOSED,
+            perf_ns=lambda: 0,
+        ).run(world)
+    assert world.attacks == []
+
+
+@pytest.mark.parametrize("what", ["authorisation", "fight"])
+def test_the_last_look_before_an_attack_asks_all_conditions_again(
+    monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """The authorisation ends, or a creature strikes, while the click is written down (#233)."""
+    world = FakeWorld((3.0, quiet_picture()))
+    world.enemy = ClientPoint(x=1060, y=470)
+    allowed, answers = [True], list[str | None]()
+
+    def attack(*args: Any) -> bool:
+        still: Callable[[Look], str | None] = args[-1]
+        answers.append(still(world.look()))
+        if what == "authorisation":
+            allowed[0] = False
+        else:
+            world.script[0] = (3.0, draw_hud(glow=True, target_hp="171/171", skills=Skills.READY))
+        still(world.look())  # the glow counts from its second look on
+        answers.append(still(world.look()))
+        raise Stopped
+
+    monkeypatch.setattr(world, "attack", attack)
+    monkeypatch.setattr(world, "map_allowed", lambda: allowed[0])
+    with pytest.raises(Stopped):
+        DefendingAgent(
+            FakeNodeDetector(detections=[NEAR]), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0
+        ).run(world)
+    said = "not authorised" if what == "authorisation" else "a target or a fight"
+    assert answers[0] is None
+    assert said in (answers[1] or "")
+
+
+def test_a_fall_is_counted_for_the_authorisation(monkeypatch: pytest.MonkeyPatch) -> None:
+    fight = textured(draw_hud(glow=True, target_hp="171/171", skills=Skills.READY))
+    world = FakeWorld((2.0, quiet_picture()), (1.0, fight), (3.0, quiet_picture()))
+
+    def lies(_frame: Frame) -> bool:
+        return len(world.script) == 1
+
+    monkeypatch.setattr(defence_module, "knocked_down", lies)
+    with pytest.raises(Stopped):
+        DefendingAgent(FakeNodeDetector(), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0).run(
+            world
+        )
+    assert world.log.count("fell") == 1
 
 
 class Moving:
@@ -1352,6 +1498,30 @@ def test_a_repeated_frame_after_an_attack_clicks_nothing(monkeypatch: pytest.Mon
     assert world.log[struck + 1] == DefenceRule.FIGHT_BEGAN
 
 
+def test_the_very_picture_an_attack_was_decided_on_clicks_no_node(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(defence_module, "MoverWatch", Moving)
+    world = FakeWorld((3.0, quiet_picture()))
+    world.enemy = MOA
+    look, attack, stuck = world.look, world.attack, list[Look]()
+
+    def strike(first: Look, *args: Any) -> bool:
+        done = attack(first, *args)
+        stuck.extend([first] * 3)
+        return done
+
+    monkeypatch.setattr(world, "look", lambda: stuck.pop() if stuck else look())
+    monkeypatch.setattr(world, "attack", strike)
+    world.attacked = fight_and_win(world)
+    with pytest.raises(Stopped):
+        DefendingAgent(node_later(world), chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0).run(
+            world
+        )
+    struck = world.log.index(f"attack {DefenceRule.STRIKE_NEAR_NODE}")
+    assert world.log[struck + 1] == DefenceRule.FIGHT_BEGAN
+
+
 def test_it_looks_what_moves_again_after_a_fight(monkeypatch: pytest.MonkeyPatch) -> None:
     class Later(Moving):
         """Unknown for the first half second after every break, as after a walk."""
@@ -1425,6 +1595,73 @@ def test_the_users_own_aiming_is_left_alone(game: Game) -> None:
     game.skills = AIMING
     game.watch(5.0)
     assert game.pressed == []
+
+
+def cancels(game: Game) -> list[float]:
+    return [at for at, key in game.pressed if key is FightKey.CANCEL]
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"down": True}, "on the ground"),
+        ({"hp": 0}, "no health"),
+        ({"chat": ChatLine.OPEN}, "chat line is open"),
+    ],
+)
+def test_no_esc_when_down_dead_or_in_the_chat(
+    game: Game, change: dict[str, object], said: str
+) -> None:
+    """The game may wait for no target at all, and then Esc opens the menu (#233)."""
+    after_a_skill(game)
+    press = Press(FightKey.CANCEL, "stop choosing a target", "cancel_aim: it waits", "no more")
+    before = game.sight()
+    for name, value in change.items():
+        setattr(game, name, value)
+    game.watch(1.5)
+    assert cancels(game) == []
+    assert said in (game.defence.still(press, before, game.sight()) or "")
+
+
+def test_only_soon_after_a_skill_of_its_own_it_presses_esc(game: Game) -> None:
+    after_a_skill(game)
+    game.skills = READY_BAR
+    game.watch(10.0)
+    game.skills = AIMING
+    game.watch(3.0)
+    assert cancels(game) == []
+
+
+def test_the_second_esc_waits_as_long_as_the_first(game: Game) -> None:
+    after_a_skill(game)
+    game.watch(2.0)
+    first, second = cancels(game)
+    assert second - first >= game.defence.params.aim_s
+
+
+def test_no_esc_on_a_picture_the_tree_does_not_know(game: Game) -> None:
+    """A lost connection fades the buttons too."""
+    after_a_skill(game)
+    game.known = False
+    game.watch(2.0)
+    assert cancels(game) == []
+
+
+def test_no_esc_goes_with_a_hand_back() -> None:
+    """Whenever the game begins to wait for a target, also when Esc is due on the very last look."""
+    for looks in range(30):
+        game = Game(skills=READY_BAR)
+        game.attacked()
+        game.look()
+        game.hp = None  # hands back after two seconds
+        turn = Turn()
+        for number in range(60):
+            game.skills = AIMING if number >= looks else READY_BAR
+            turn = game.look()
+            if turn.finish:
+                break
+        assert game.handed_back == FightRule.FIGHT_UNREADABLE
+        assert not any(isinstance(decision, Press) for decision in turn.decisions)
 
 
 def test_a_refused_esc_is_no_refused_attack(game: Game) -> None:

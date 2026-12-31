@@ -18,6 +18,7 @@ from agl_agent.policy import (
     WorldPoint,
     nowhere_allowed,
 )
+from agl_agent.state.combat import Skill, SkillBarLook, SkillLook, SkillState
 from agl_contracts import (
     FightKey,
     FrameRef,
@@ -58,6 +59,7 @@ class Game:
     no_players: bool = False
     busy: str | None = None
     errand: Errand | None = None
+    skills: SkillBarLook | None = None
     notes: list[tuple[float, FightNote]] = field(default_factory=list[tuple[float, FightNote]])
     """(seconds since the first look, note)."""
 
@@ -82,7 +84,13 @@ class Game:
             else TargetReading(hp=gauge(*target), mp=UNREAD, level=3, level_confidence=1.0),
         )
         sight = FightSight(
-            reading, self.archive, self.map_allowed, self.no_players, self.busy, self.errand
+            reading,
+            self.archive,
+            self.map_allowed,
+            self.no_players,
+            self.busy,
+            self.errand,
+            self.skills,
         )
         new = self.machine.step(sight)
         self.notes += [(round((self.frame - 1) * LOOK_S, 2), note) for note in new]
@@ -302,6 +310,67 @@ def test_a_fight_without_a_target_frame_stops_after_five_seconds(game: Game) -> 
     game.watch(0.1)
     assert game.stop == (5.05, FightRule.FIGHT_NO_TARGET)
     assert game.rules() == [FightRule.WAIT_TARGET, FightRule.FIGHT_NO_TARGET]
+
+
+def test_a_target_nobody_fights_any_more_stops_after_five_seconds(game: Game) -> None:
+    """It stays chosen, so this is not the end of the fight; it took 120 s before (#233)."""
+    game.watch(1.0)
+    game.glow = False
+    game.watch(4.9)
+    assert game.stop is None
+    game.watch(0.3)
+    assert game.stop == (pytest.approx(6.0, abs=0.1), FightRule.FIGHT_NO_GLOW)
+
+
+def test_a_blinking_target_frame_without_the_glow_does_not_go_on_for_ever(game: Game) -> None:
+    game.watch(1.0)
+    game.glow = False
+    for number in range(140):
+        game.target = None if number % 20 == 19 else (480, 480)
+        game.look()
+    assert game.stop is not None
+    assert game.stop[1] is FightRule.FIGHT_NO_GLOW
+
+
+def test_a_pause_before_a_look_without_the_glow_is_no_reason_to_stop(game: Game) -> None:
+    """The first look after it shows the target dead: the fight was won meanwhile."""
+    game.watch(1.0)
+    game.now += 6.0
+    game.glow, game.target = False, (0, 480)
+    game.watch(2.0)
+    assert game.stop is None
+
+
+def test_a_glow_now_and_then_is_a_fight_that_goes_on(game: Game) -> None:
+    for number in range(12):
+        game.target = (480 - 10 * number, 480)
+        game.glow = number % 4 == 0  # away for three seconds
+        game.watch(1.0)
+    assert game.stop is None
+
+
+Q_ONLY = SkillBarLook({Skill.Q: SkillLook(SkillState.READY)})
+
+
+def test_skills_without_effect_stop_the_fight_and_keep_the_pace(game: Game) -> None:
+    game.skills = Q_ONLY
+    for _ in range(round(16 / LOOK_S)):
+        if any(note.key is not None for note in game.look()):
+            game.machine.attacked()
+    pressed = [at for at, note in game.notes if note.key is FightKey.SKILL_Q]
+    assert len(pressed) > 4
+    assert min(b - a for a, b in pairwise(pressed)) >= 0.7 - 1e-6
+    assert game.stop is not None
+    at, rule = game.stop
+    assert rule is FightRule.FIGHT_NO_EFFECT
+    assert 12.0 <= at <= 13.5
+
+
+def test_no_key_is_decided_on_a_look_without_the_own_health(game: Game) -> None:
+    game.hp = None
+    assert not any(note.key for note in game.watch(1.0))
+    game.hp = FULL
+    assert any(note.key for note in game.look())
 
 
 def test_a_map_that_is_not_allowed_stops_before_the_first_attack(game: Game) -> None:
