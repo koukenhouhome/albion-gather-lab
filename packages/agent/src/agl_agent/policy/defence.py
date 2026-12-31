@@ -178,6 +178,9 @@ class DefenceParams:
     """The one seen took 20 s, the user says about 60 (docs/game/combat.md)."""
     up_s: float = 2.0
     """Without the words and without the cast bar of getting up for this long: it stands."""
+    upright_s: float = 0.5
+    """Without the words and the cast bar for this long, an attacker is struck back at: the one may
+    be gone a moment before the other is seen."""
     no_health_s: float = 2.0
     start_health: float = 0.7
     """No attack is begun below this share of the player's health (user, 2026-12-27)."""
@@ -217,6 +220,7 @@ class DefenceParams:
             self.settle_timeout_s,
             self.down_max_s,
             self.up_s,
+            self.upright_s,
             self.no_health_s,
             self.start_s,
             self.near_px,
@@ -350,6 +354,8 @@ class Defence:
         """Key presses refused in a row, also over several fights: only one sent clears it."""
         self._still = 0
         """New frames at rest in a row; any movement, known or not, starts it again."""
+        self._lying_ns = 0
+        """The last look that showed the character on the ground or getting up."""
         self._up_ns: int | None = None
         """The first of the looks in a row that show the character standing after a fall."""
         self._no_health_ns: int | None = None
@@ -491,8 +497,11 @@ class Defence:
         fallen = self._fallen(sight, now)
         if fallen is not None:
             return fallen
-        if self._mode is DefenceMode.DOWN and sight.busy == CAST_BAR:
-            return self._get_up(sight, now)  # struck again meanwhile: no key works before it stands
+        if self._mode is DefenceMode.DOWN:
+            if sight.busy == CAST_BAR:
+                self._lying_ns = now
+            if (now - self._lying_ns) / 1e9 < self.params.upright_s:
+                return self._get_up(sight, now)  # no key works yet, though it may be struck again
         # The bars may show the fight on a picture the tree does not know.
         engaged = ENGAGED in sight.snapshot.states or sight.reading.situation is Situation.FIGHTING
         if self._mode in (DefenceMode.GATHER, DefenceMode.DOWN, DefenceMode.SETTLE) and engaged:
@@ -541,6 +550,7 @@ class Defence:
         """What a character on the ground, or without any health, leads to; None when it stands."""
         hp = sight.reading.hp
         if sight.down:
+            self._lying_ns = now
             self._up_ns = self._no_health_ns = None
             if self._mode is DefenceMode.DOWN:
                 down_s = (now - self._since_ns) / 1e9

@@ -731,8 +731,8 @@ params = ["defence.fall_px"]
 group = "defend_resume"
 uses = []
 when = "提示和“正在站起来”的读条都消失了一段时间"
-does = "画面稳定后继续采矿"
-params = ["defence.up_s"]
+does = "画面稳定后继续采矿；站起来以前又被打，也先等站起来再还手"
+params = ["defence.up_s", "defence.upright_s"]
 
 [rules.defence.fight_began]
 group = "defend_effect"
@@ -925,6 +925,7 @@ settle_px = ["平移不超过这么多算稳定", "像素"]
 settle_timeout_s = ["最多等画面稳定", "秒"]
 down_max_s = ["倒下后最多等", "秒"]
 up_s = ["提示和读条消失多久算站起来", "秒"]
+upright_s = ["提示和读条消失多久以后可以还手", "秒"]
 no_health_s = ["血量是零，也没有会站起来的提示，最多等", "秒"]
 start_health = ["主动开打要血量至少", "%"]
 start_s = ["点了怪以后，最多等多久打起来", "秒"]

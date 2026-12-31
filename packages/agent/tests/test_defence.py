@@ -845,7 +845,7 @@ def test_an_attack_right_after_getting_up_is_a_new_fight(game: Game) -> None:
     fall(game)
     game.watch(5.0)
     game.down = False
-    game.look()
+    game.watch(0.5)
     game.attacked()
     game.look()
     assert game.defence.mode is DefenceMode.FIGHT
@@ -864,8 +864,23 @@ def test_struck_while_getting_up_it_stands_up_first(game: Game, left_s: float) -
     assert game.watch(left_s).holds
     assert len(game.pressed) == pressed
     game.busy = None
-    assert not game.watch(0.2).finish
+    assert not game.watch(0.8).finish
     assert game.defence.mode is DefenceMode.FIGHT
+    assert len(game.pressed) == pressed + 1
+
+
+def test_a_look_between_the_words_and_the_cast_bar_begins_no_fight(game: Game) -> None:
+    fall(game)
+    game.watch(5.0)
+    pressed = len(game.pressed)
+    game.down = False
+    game.attacked()
+    game.look()  # neither of the two is seen
+    game.busy = CAST_BAR
+    assert not game.watch(3.0).finish
+    assert len(game.pressed) == pressed
+    game.busy = None
+    assert not game.watch(0.8).finish
     assert len(game.pressed) == pressed + 1
 
 

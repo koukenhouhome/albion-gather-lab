@@ -256,8 +256,8 @@ class _Fight:
     """The last look with the player's health."""
     target_at: int
     """The last look with a target frame."""
-    glow_at: int
-    """The last look with the glow, or on which nobody can say."""
+    looked_at: int
+    """The last look, whatever it showed."""
     target: _Target
     targets: dict[int, _Target] = field(default_factory=dict[int, _Target])
     """The creatures of this fight by their maximum health, which is all the picture tells them
@@ -268,6 +268,9 @@ class _Fight:
     quiet_ns: int = 0
     """How long the looks in a row have shown it as over. A pause between two of them shows nothing
     and counts for `LONGEST_GAP_S` at most."""
+    dark_ns: int = 0
+    """How long the looks in a row have shown a target frame without the glow; a pause between two
+    of them counts as for `quiet_ns`."""
     stopped: bool = False
     attack_at: int | None = None
     attacked: _Target | None = None
@@ -367,8 +370,11 @@ class FightMachine:
             if fight.quiet_at is not None:
                 fight.quiet_ns += min(now - fight.quiet_at, round(LONGEST_GAP_S * 1e9))
             fight.quiet_at = now
-        if reading.situation in (None, Situation.FIGHTING) or _glows(reading):
-            fight.glow_at = now
+        if reading.situation is Situation.SELECTED and not _glows(reading):
+            fight.dark_ns += min(now - fight.looked_at, round(LONGEST_GAP_S * 1e9))
+        else:
+            fight.dark_ns = 0
+        fight.looked_at = now
         if reading.hp is not None and reading.hp.known:
             fight.health_at = now
         if reading.target is not None:
@@ -448,7 +454,7 @@ class FightMachine:
                     f"in a fight without a target frame for {gone_s:.1f} s",
                 )
             return None
-        dark_s = _s(now - fight.glow_at)
+        dark_s = _s(fight.dark_ns)
         if dark_s > params.no_glow_s:
             return _stop(
                 FightRule.FIGHT_NO_GLOW,
