@@ -269,8 +269,8 @@ class _Fight:
     """How long the looks in a row have shown it as over. A pause between two of them shows nothing
     and counts for `LONGEST_GAP_S` at most."""
     dark_ns: int = 0
-    """How long the looks in a row have shown a target frame without the glow; a pause between two
-    of them counts as for `quiet_ns`."""
+    """How long the looks have shown a target frame since the last glow; a pause between two of them
+    counts as for `quiet_ns`."""
     stopped: bool = False
     attack_at: int | None = None
     attacked: _Target | None = None
@@ -370,10 +370,10 @@ class FightMachine:
             if fight.quiet_at is not None:
                 fight.quiet_ns += min(now - fight.quiet_at, round(LONGEST_GAP_S * 1e9))
             fight.quiet_at = now
-        if reading.situation is Situation.SELECTED and not _glows(reading):
-            fight.dark_ns += min(now - fight.looked_at, round(LONGEST_GAP_S * 1e9))
-        else:
+        if reading.situation in (None, Situation.FIGHTING) or _glows(reading):
             fight.dark_ns = 0
+        elif reading.target is not None:  # a frame that blinks starts nothing again
+            fight.dark_ns += min(now - fight.looked_at, round(LONGEST_GAP_S * 1e9))
         fight.looked_at = now
         if reading.hp is not None and reading.hp.known:
             fight.health_at = now

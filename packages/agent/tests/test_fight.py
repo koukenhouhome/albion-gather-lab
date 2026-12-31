@@ -322,6 +322,16 @@ def test_a_target_nobody_fights_any_more_stops_after_five_seconds(game: Game) ->
     assert game.stop == (pytest.approx(6.0, abs=0.1), FightRule.FIGHT_NO_GLOW)
 
 
+def test_a_blinking_target_frame_without_the_glow_does_not_go_on_for_ever(game: Game) -> None:
+    game.watch(1.0)
+    game.glow = False
+    for number in range(140):
+        game.target = None if number % 20 == 19 else (480, 480)
+        game.look()
+    assert game.stop is not None
+    assert game.stop[1] is FightRule.FIGHT_NO_GLOW
+
+
 def test_a_pause_before_a_look_without_the_glow_is_no_reason_to_stop(game: Game) -> None:
     """The first look after it shows the target dead: the fight was won meanwhile."""
     game.watch(1.0)
