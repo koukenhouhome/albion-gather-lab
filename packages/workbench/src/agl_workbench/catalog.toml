@@ -264,6 +264,13 @@ when = "连续采矿时，挪过一步仍然看不到能点的矿"
 does = "原地等矿重新长出来，长出来就继续采"
 params = ["gather.empty_s"]
 
+[rules.gather.revisit_node]
+group = "find"
+uses = ["A", "B"]
+when = "连续采矿时，等了一会儿还没有能点的矿，而有一处采过的矿现在看不清（画面外，或被角色挡住）"
+does = "走向最久没看过的那一处，让它进入画面；被挡住就换个方向，都不行就先不去"
+params = ["gather.revisit_wait_s", "gather.revisit_age_s", "gather.revisit_short_px", "gather.revisit_rest_s", "gather.used_radius_px"]
+
 [rules.gather.detour_left]
 group = "detour"
 uses = ["A", "B"]
@@ -790,6 +797,11 @@ min_node_confidence = ["可采锡矿的可信度至少", ""]
 no_nodes_s = ["看不到矿，连续看", "秒"]
 no_nodes_frames = ["并且至少看", "帧"]
 empty_s = ["连续采矿时，最多多久没采完一个矿", "秒"]
+revisit_wait_s = ["连续采矿时，站着等多久就去看采过的地方", "秒"]
+revisit_age_s = ["采完、也没看过多久以后才回去看", "秒"]
+revisit_short_px = ["离采过的地方还有多远就停下看", "像素"]
+revisit_rest_s = ["走不到时，多久内不再去", "秒"]
+used_radius_px = ["采过的两处多近算同一个矿", "像素"]
 full_weight = ["负重到多少算满（%）", ""]
 weight_stale_s = ["负重多久没读到就算不知道", "秒"]
 move_px = ["两帧之间平移超过这么多算在走", "像素"]
