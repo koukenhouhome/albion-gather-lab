@@ -37,14 +37,22 @@ the frames, so a recording replays exactly as the live picture does.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Final
 
 from agl_agent.motion import WorldPoint
 from agl_agent.policy.rotation import Rotation, RotationParams
 from agl_agent.state.combat import SkillBarLook
-from agl_contracts import FightKey, Gauge, HudReading, Situation, TargetReading, TargetStanding
+from agl_contracts import (
+    ClientPoint,
+    FightKey,
+    Gauge,
+    HudReading,
+    Situation,
+    TargetReading,
+    TargetStanding,
+)
 from agl_io.capture import Frame
 
 
@@ -175,6 +183,9 @@ class FightSight:
     errand: Errand | None = None
     skills: SkillBarLook | None = None
     """What the skill icons show; without them only the space bar is used."""
+    aim: ClientPoint | None = None
+    """Where to click to send a skill towards the target; None when that is not known, and wherever
+    a player can be attacked: such a skill hurts whoever stands near the target."""
 
     @property
     def known(self) -> bool:
@@ -190,6 +201,8 @@ class FightNote:
     why: str
     key: FightKey | None = None
     """The key they would press."""
+    at: ClientPoint | None = None
+    """Where they would click right after it."""
     stops: bool = False
     """They stop here and hand back."""
 
@@ -483,7 +496,7 @@ class FightMachine:
             fight.said = None
             notes.append(FightNote(FightRule.FIGHT_START, self._start(sight)))
         choice = self._rotation.choose(
-            sight.skills, _energy(reading), reading.target.hp.current, now
+            sight.skills, _energy(reading), reading.target.hp.current, now, sight.aim
         )
         skill = None if choice is None or not self._paced(fight, now) else choice.key
         if skill is None and (choice is not None or not self._due(fight, now)):
@@ -499,7 +512,8 @@ class FightMachine:
         if skill is not None and choice is not None:
             self._rotation.used(skill, now)
             fight.skill_at = now
-            return (*notes, self._attack(fight, sight, now, skill, choice.why))
+            attack = self._attack(fight, sight, now, skill, choice.why)
+            return (*notes, replace(attack, at=choice.at))
         return (*notes, self._attack(fight, sight, now))
 
     def _start(self, sight: FightSight) -> str:

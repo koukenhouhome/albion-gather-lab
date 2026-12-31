@@ -134,6 +134,7 @@ class Recorded:
         reason: str,
         expect: str,
         still: Callable[[Look], str | None],
+        at: ClientPoint | None = None,
     ) -> bool:
         if still(look) is not None:
             return False

@@ -506,8 +506,8 @@ params = ["fight.healed_share"]
 [rules.fight.attack_skill]
 group = "strike"
 uses = ["A", "C"]
-when = "技能图标显示能用、能量够，而且已经放出去的技能还打不死目标；E 只在目标剩的血量值得时用"
-does = "按 E 或 Q，E 优先；W 要用鼠标瞄准，现在不用"
+when = "技能图标显示能用、能量够，而且已经放出去的技能还打不死目标；E、W 只在目标剩的血量值得时用，W 还要认得出目标在哪个方向、而且授权注明不能打玩家"
+does = "平时依次选 E、W、Q；目标血多时先放 W。W 按键后马上朝目标的方向点一下地面"
 params = [
   "fight.attack_every_s",
   "rotation.q_damage",
@@ -516,6 +516,11 @@ params = [
   "rotation.e_energy",
   "rotation.e_least_health",
   "rotation.e_again_s",
+  "rotation.w_damage",
+  "rotation.w_energy",
+  "rotation.w_least_health",
+  "rotation.w_first_health",
+  "rotation.w_again_s",
   "rotation.lands_s",
 ]
 
@@ -890,6 +895,11 @@ e_energy = ["E 要的能量", ""]
 e_least_health = ["目标至少剩多少血才用 E", ""]
 lands_s = ["技能放出后最多等多久算打中", "秒"]
 e_again_s = ["两次 E 至少间隔", "秒"]
+w_damage = ["W 打中时的伤害（实测约 387）", ""]
+w_energy = ["W 要的能量", ""]
+w_least_health = ["目标至少剩多少血才用 W", ""]
+w_first_health = ["目标剩这么多血时，W 排在 E 前面", ""]
+w_again_s = ["两次 W 至少间隔，被拒绝也算", "秒"]
 
 [params.defence]
 aim_s = ["停在选目标的状态多久就按 Esc", "秒"]

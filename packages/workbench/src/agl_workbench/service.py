@@ -409,6 +409,7 @@ class Workbench:
             save_frame=self._save_fight_frame,
             target=self.target_verdict,
             map_allowed=self.map_known,
+            no_players=self.no_players,
         )
         self._archive = (
             None
