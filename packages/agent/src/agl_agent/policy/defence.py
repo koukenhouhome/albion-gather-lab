@@ -160,7 +160,8 @@ class DefenceParams:
     creature. It is struck back at all the same (user, 2026-12-25)."""
     blocked_s: float = 2.0
     max_fights: int = 10
-    """Fights in one run, one more for every further creature in one of them; the next ends it."""
+    """Fights in one run, one more for every further creature in one of them. The next one is still
+    fought, and the run ends after it."""
     max_refused_keys: int = 3
     effect_s: float = 3.5
     """An attack shows on the target 0.6 to 1.4 s after the key (docs/game/combat.md), later when
@@ -735,13 +736,6 @@ class Defence:
             if note.rule is FightRule.FIGHT_START:
                 self.fights += self._struck
                 self._struck = True
-        if self.fights > self.params.max_fights:
-            stop = self._hand_back(
-                DefenceRule.TOO_MANY_FIGHTS,
-                f"{self.params.max_fights} fights in this run already",
-                sight,
-            )
-            return replace(stop, decisions=(*decisions, *stop.decisions))
         for note in said:
             if note.stops:
                 stop = self._hand_back(note.rule, note.why, sight)
@@ -826,6 +820,14 @@ class Defence:
         snapshot, shift = sight.snapshot, sight.shift
         states = snapshot.states
         waited_s = (now - self._since_ns) / 1e9
+        if self.fights > self.params.max_fights:
+            # Not while it is being struck: to stop then is to stand there and be hit (Issue #238).
+            return self._hand_back(
+                DefenceRule.TOO_MANY_FIGHTS,
+                f"{self.fights} fights in this run, more than {self.params.max_fights}, and the "
+                "last one is over",
+                sight,
+            )
         if transition_cause(snapshot) is None and (OPERABLE in states or GATHERING in states):
             at_rest = (
                 shift is not None and shift.length <= self.params.settle_px and not _aims(sight)

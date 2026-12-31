@@ -327,7 +327,7 @@ for pixels, at_s in frames:
 | `selected_only`         | 有目标框但没打起来 ≥ 2 秒                                   | 交还，不攻击                       |
 | `fight_blocked`         | 战斗中，该按键却累计 2 秒不能按，或画面认不出               | 交还                               |
 | `keys_refused`          | 输入层连续拒绝 3 次按键                                     | 交还                               |
-| `too_many_fights`       | 这次运行里第 11 次战斗；同一场里多反击一只怪也多算一次      | 交还                               |
+| `too_many_fights`       | 这次运行里第 11 次战斗打完；同一场里多反击一只怪也多算一次  | 交还；挨打时不停手（#238）         |
 | `not_settled`           | 脱战后 10 秒画面还没稳定                                    | 交还                               |
 | `attack_landed`         | 发出去的攻击之后，目标掉血了                                | 记下掉了多少、能量怎么变           |
 | `attack_unseen`         | 3.5 秒内没看到目标掉血                                      | 记下来                             |

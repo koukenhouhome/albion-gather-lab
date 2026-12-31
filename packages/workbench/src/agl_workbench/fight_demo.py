@@ -63,6 +63,8 @@ START_NS: Final = 30 * 10**9
 STRIKE: Final = re.compile(r"strike back with (\w+)$")
 NO_FAULT: Final = ("human_input", "emergency_stop")
 """The user took over: neither a success nor a failure (Issue #141)."""
+AFTER_A_WIN: Final = (DefenceRule.TOO_MANY_FIGHTS,)
+"""After a fight that is over this ends a run as it should: no failure, and no success either."""
 
 
 class Outcome(StrEnum):
@@ -99,7 +101,8 @@ class DemoFight:
             return Outcome.HANDED_BACK if self._gave_up else Outcome.CUT_OFF
         if not self.keys and not self.struck_first:
             return Outcome.NOT_FOUGHT
-        if self.resumed is None and self._gave_up:
+        ended = (self.handed_back or "").split(":")[0]
+        if self.resumed is None and self._gave_up and ended not in AFTER_A_WIN:
             return Outcome.HANDED_BACK  # won, but it did not go back to gathering
         return Outcome.NO_ORE if self.resumed is None or self.ore is None else Outcome.COUNTS
 
