@@ -231,6 +231,19 @@ def test_too_few_fights_or_kinds_do_not_pass(logs: Logs) -> None:
     assert judged(logs).problems() == [f"1 of {KINDS} kinds of creature"]
 
 
+def test_only_the_first_return_to_gathering_belongs_to_the_fight(logs: Logs) -> None:
+    """Later it stops for a creature that is only chosen, or an attack that does not begin."""
+    logs.begin()
+    logs.win()
+    logs.now += 30
+    logs.say("resume_gathering: at rest for 3 frames, 0.3 s after the fight")
+    logs.ore()
+    (fight,) = judged(logs).fights
+    assert fight.over is not None
+    assert fight.resumed is not None
+    assert (fight.resumed.ts.monotonic_ns - fight.over.ts.monotonic_ns) / 1e9 == pytest.approx(0.5)
+
+
 def test_nine_fights_are_not_ten(logs: Logs) -> None:
     for number in range(WINS - 1):
         target = (MOA, POACHER, PUMA)[number % KINDS]
