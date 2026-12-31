@@ -526,6 +526,8 @@ def test_the_stop_and_the_user_end_a_fight_at_once(ready: WorkbenchRig, who: str
 @pytest.mark.usefixtures("released")
 def test_behind_another_window_no_key_is_sent_and_none_is_forced(ready: WorkbenchRig) -> None:
     defend(ready)
+    calm = draw_hud(skills=Skills.READY)  # the run may focus the game only while it starts
+    play_until(ready, calm, lambda: bool(decided(ready)))
     ready.windows.foreground = None
     play_until(ready, fighting(), lambda: not ready.workbench.agent_status().running)
     assert {r.outcome for r in _keys(ready)} == {AuditOutcome.REJECTED}

@@ -40,6 +40,7 @@ from agl_agent.policy.loop import TERRAIN_VAR
 from agl_agent.policy.pointer import Under
 from agl_agent.state import GAME_TREE, Scene
 from agl_agent.state.chat import ChatLine, chat_line
+from agl_agent.state.combat import Skill, SkillBarLook, SkillLook, SkillState
 from agl_agent.state.combat.testing import Skills, draw_hud
 from agl_contracts import (
     ClientBox,
@@ -94,6 +95,7 @@ class Game:
     no_players: bool = False
     down: bool = False
     busy: str | None = None
+    skills: SkillBarLook | None = None
     chat: ChatLine = ChatLine.CLOSED
     shift: Shift | None = field(default_factory=lambda: Shift(0, 0))
     errand: Errand | None = field(default_factory=lambda: Errand(WorldPoint(0, 0), NODE))
@@ -150,6 +152,7 @@ class Game:
             no_players=self.no_players,
             down=self.down,
             busy=self.busy,
+            skills=self.skills,
             chat=self.chat,
             shift=self.shift,
             errand=self.errand,
@@ -167,7 +170,7 @@ class Game:
                 self.pressed.append((round(self.now, 1), decision.key))
                 self.defence.key_sent(decision, sight)
             else:
-                self.defence.key_refused()
+                self.defence.key_refused(decision)
         return turn
 
     def watch(self, seconds: float) -> Turn:
@@ -620,7 +623,7 @@ def test_the_agent_strikes_back_and_returns_to_its_node() -> None:
     assert world.log[0:2] == ["take_input", Rule.CLICK_NEAREST_NODE]
     fight = world.log.index(FightRule.FIGHT_START)
     over = world.log.index(FightRule.FIGHT_OVER)
-    assert f"press {FightKey.SPACE}" in world.log[fight:over]
+    assert f"press {FightKey.SKILL_Q}" in world.log[fight:over]
     assert DefenceRule.ATTACK_LANDED in world.log[fight:over]
     assert not any(entry.startswith(("click", "detour")) for entry in world.log[fight:over])
     assert world.log[over + 1 : over + 3] == [
@@ -1367,3 +1370,82 @@ def test_it_looks_what_moves_again_after_a_fight(monkeypatch: pytest.MonkeyPatch
         )
     assert world.attacks == [MOA, MOA]
     assert Rule.CLICK_NEAREST_NODE not in world.log[: world.log.index(DefenceRule.RESUME_GATHERING)]
+
+
+# --- skills (Issue #224) -----------------------------------------------------------------------
+
+READY_BAR = SkillBarLook({skill: SkillLook(SkillState.READY) for skill in Skill})
+AIMING = SkillBarLook(aiming=True)
+
+
+def after_a_skill(game: Game) -> None:
+    """Q went out just as the target died, and the game waits for another one."""
+    game.skills = READY_BAR
+    game.attacked((100, 480))
+    game.look()
+    assert [key for _, key in game.pressed] == [FightKey.SKILL_Q]
+    game.quiet()
+    game.skills = AIMING
+
+
+def test_choosing_a_target_nobody_wants_is_cancelled(game: Game) -> None:
+    after_a_skill(game)
+    game.watch(0.3)
+    assert len(game.pressed) == 1
+    game.look()
+    assert game.pressed[-1][1] is FightKey.CANCEL
+    game.skills = READY_BAR
+    game.watch(4.0)
+    assert game.defence.mode is DefenceMode.GATHER
+    assert len(game.pressed) == 2
+
+
+def test_gathering_does_not_go_on_while_the_game_waits_for_a_target(game: Game) -> None:
+    """Esc did not help twice: hand back instead of clicking something in that state."""
+    after_a_skill(game)
+    game.watch(20.0)
+    assert [key for _, key in game.pressed].count(FightKey.CANCEL) == 2
+    assert game.handed_back == DefenceRule.NOT_SETTLED
+
+
+def test_the_users_own_aiming_is_left_alone(game: Game) -> None:
+    game.skills = AIMING
+    game.watch(5.0)
+    assert game.pressed == []
+
+
+def test_a_refused_esc_is_no_refused_attack(game: Game) -> None:
+    after_a_skill(game)
+    game.accepts = False
+    game.watch(5.0)
+    assert game.handed_back is None
+
+
+def test_the_cast_of_the_agents_own_skill_does_not_end_the_fight(game: Game) -> None:
+    game.skills = READY_BAR
+    game.attacked((685, 685))
+    game.look()
+    assert game.pressed[-1][1] is FightKey.SKILL_E
+    game.busy = "a cast bar is up"
+    game.watch(2.4)
+    assert game.handed_back is None
+    game.watch(3.0)  # but a cast bar that never goes away is in the way
+    assert game.handed_back == DefenceRule.FIGHT_BLOCKED
+
+
+def test_a_skill_that_is_not_ready_any_more_does_not_go_out(game: Game) -> None:
+    game.skills = READY_BAR
+    game.attacked((685, 685))
+    before = game.sight()
+    press = Press(FightKey.SKILL_E, "strike back with e", "attack_skill: E is ready", "it hurts")
+    assert game.defence.still(press, before, before) is None
+    cooling = SkillBarLook({Skill.E: SkillLook(SkillState.COOLING, 14)})
+    why = game.defence.still(press, before, replace(before, skills=cooling))
+    assert why == "E is not ready any more (cooling)"
+
+
+def test_esc_goes_out_only_while_the_game_waits_for_a_target(game: Game) -> None:
+    press = Press(FightKey.CANCEL, "stop choosing a target", "cancel_aim: it waits", "no more")
+    sight = game.sight()
+    assert game.defence.still(press, sight, replace(sight, skills=AIMING)) is None
+    assert game.defence.still(press, sight, sight) == "the game waits for no target any more"
