@@ -1139,3 +1139,13 @@ def test_the_last_look_can_still_stop_w(ready: WorkbenchRig) -> None:
     io = attacker(ready, Under.GROUND)
     assert not aimed(ready, io, lambda _: "the target stands another way now")
     assert ready.input.events == []
+
+
+@pytest.mark.usefixtures("released")
+def test_when_the_pointer_does_not_get_there_the_fight_goes_on(ready: WorkbenchRig) -> None:
+    """The key went out, so the agent takes it for sent, and cancels what the game waits for."""
+    io = attacker(ready, Under.GROUND)
+    ready.input.cursor_drift = (40, 0)
+    assert aimed(ready, io)
+    assert buttons(ready) == []
+    assert ready.controller.status().lease_holder is Issuer.AGENT

@@ -492,7 +492,7 @@ class Defence:
                 blocked,
                 sight.errand,
                 sight.skills,
-                None if sight.creature is None else aim_at(sight.creature),
+                aim_at(sight.creature) if sight.creature and sight.no_players else None,
             )
         )
         if self._mode is DefenceMode.HOLD and self.fight.mode is not FightMode.IDLE:

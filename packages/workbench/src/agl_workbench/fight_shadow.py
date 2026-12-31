@@ -213,9 +213,10 @@ class FightShadow:
         params: FightParams | None = None,
         save_frame: Callable[[Frame], None] | None = None,
     ) -> None:
-        """`target` and `map_allowed` answer from memory at once (they are asked 20 times a second
-        in a fight). `save_frame` keeps the frames a fight starts and stops on; it must not wait
-        either."""
+        """`no_players`, whether no player can be attacked here, only decides about W: the target
+        has to be a confirmed one all the same. All three answer from memory at once (they are
+        asked 20 times a second in a fight). `save_frame` keeps the frames a fight starts and
+        stops on; it must not wait either."""
         self._run_id = run_id
         self._log = log
         self._target = target
@@ -293,18 +294,12 @@ class FightShadow:
             allowed = self._map_allowed()
             if reading.target is not None:
                 verdict = self._target(frame, reading)
-        creature = None if frame is None else target_stands(frame.pixels, reading, bar)
-        aim = None if creature is None else aim_at(creature)
+        aim = None
+        if frame is not None and allowed and self._no_players():
+            creature = target_stands(frame.pixels, reading, bar)
+            aim = None if creature is None else aim_at(creature)
         notes = machine.step(
-            FightSight(
-                reading,
-                verdict,
-                allowed,
-                no_players=allowed and self._no_players(),
-                busy=bar.busy,
-                skills=bar,
-                aim=aim,
-            )
+            FightSight(reading, verdict, allowed, busy=bar.busy, skills=bar, aim=aim)
         )
         if not fighting and machine.mode is FightMode.IDLE:
             return ()

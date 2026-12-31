@@ -184,7 +184,8 @@ class FightSight:
     skills: SkillBarLook | None = None
     """What the skill icons show; without them only the space bar is used."""
     aim: ClientPoint | None = None
-    """Where to click to send a skill towards the target; None when that is not known."""
+    """Where to click to send a skill towards the target; None when that is not known, and wherever
+    a player can be attacked: such a skill hurts whoever stands near the target."""
 
     @property
     def known(self) -> bool:
@@ -494,10 +495,8 @@ class FightMachine:
             fight.target.confirmed = True
             fight.said = None
             notes.append(FightNote(FightRule.FIGHT_START, self._start(sight)))
-        # W hurts whoever stands near the target: only where that cannot be a player.
-        aim = sight.aim if sight.no_players else None
         choice = self._rotation.choose(
-            sight.skills, _energy(reading), reading.target.hp.current, now, aim
+            sight.skills, _energy(reading), reading.target.hp.current, now, sight.aim
         )
         skill = None if choice is None or not self._paced(fight, now) else choice.key
         if skill is None and (choice is not None or not self._due(fight, now)):

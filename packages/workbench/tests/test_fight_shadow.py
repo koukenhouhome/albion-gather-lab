@@ -283,3 +283,21 @@ def test_dropped_records_stay_on_the_page_after_the_disk_recovers(
 def test_a_new_shadow_is_idle() -> None:
     view = FightShadow("run").view()
     assert (view.mode, view.fights, view.last, view.problem) == (FightMode.IDLE, 0, None, None)
+
+
+def test_where_no_player_can_be_attacked_the_target_must_still_be_confirmed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The report counts attacks on others as wrong; the user's word only allows W (Issue #231)."""
+    answer(monkeypatch, lambda _, __: TargetVerdict(TargetStanding.CANDIDATE, "somebody"))
+
+    def nobody(_: Workbench) -> bool:
+        return True
+
+    monkeypatch.setattr(Workbench, "no_players", nobody)
+    rig = WorkbenchRig(tmp_path)
+    rig.see_game()
+    fight(rig)
+    decisions = [r for r in written(rig) if isinstance(r, FightDecision)]
+    assert decisions
+    assert all(decision.key is None for decision in decisions)

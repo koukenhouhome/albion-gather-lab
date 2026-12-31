@@ -102,6 +102,7 @@ FIGHT_KEYS: Final[Mapping[FightKey, Key]] = {
 POINTER_S: Final = 0.05
 """How long the pointer rests on a place before it is looked at: the game changes it within 11 to
 17 ms (Issue #201)."""
+_NO_POINTER: Final = Reason.CURSOR_MISMATCH
 
 type PointerReader = Callable[[], PointerPicture | None]
 type DetectorFactory = Callable[[], NodeDetector]
@@ -442,7 +443,7 @@ class WorkbenchIO(DefenceIO):
 
         With `at` the click follows `AIM_CLICK_MS` after the key as one sequence, so nothing else
         comes between them (Issue #231). The input layer compares the picture around `at` as for
-        every click. When it breaks off after the key, the game may be left waiting for it."""
+        every click."""
         if (why := locked()) is not None or not self._self_defence:
             raise SelfDefenceRefusedError(why or "this run was started without self-defence")
         frame = look.frame
@@ -475,8 +476,12 @@ class WorkbenchIO(DefenceIO):
         # Pressed, but not brought to its end, for whatever reason: hand back. Looking for a stuck
         # key is not enough. The input layer may have released it since, because writing the audit
         # record can take longer than its next try.
-        self._nothing_stuck(result if result.steps_done > 0 and not result.ok else None)
-        return result.ok
+        # Not so when only the pointer did not get to where W was to be clicked: the key is up by
+        # then, and it was sent, so the game waits for the click and the agent cancels that.
+        aimless = at is not None and result.steps_done > 0 and result.reason is _NO_POINTER
+        broke = result.steps_done > 0 and not result.ok and not aimless
+        self._nothing_stuck(result if broke else None)
+        return result.ok or aimless
 
     def _nothing_stuck(self, broken: ExecutionResult | None = None) -> None:
         """Raises `AgentLostInput` when a key is stuck, when a press broke off (`broken`), or when

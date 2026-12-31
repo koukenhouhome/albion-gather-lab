@@ -14,7 +14,7 @@ is sent at a target that is about to die, and `agl_agent.policy.defence` presses
 
 W flies where the player clicks next, so it goes out as one input with a click on the ground towards
 the target (`agl_agent.policy.aim`). It hurts everybody near where it bursts, so
-`agl_agent.policy.fight` gives a direction only where no player can be attacked (Issue #231).
+whoever asks gives a direction only where no player can be attacked (Issue #231).
 
 The numbers are those of the user's fire staff on 2026-12-29 (docs/game/combat.md). With another
 weapon they are wrong, but what a key does is still told by the icons and the bars.
