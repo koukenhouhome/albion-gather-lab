@@ -514,6 +514,10 @@ class GatherMachine:
         """When the picture last moved, and since when it waits without having walked."""
         self._stood_ns = started.monotonic_ns
         """When the picture was last seen at rest."""
+        self._moving = False
+        """Whether the picture moved at this very look."""
+        self._compared = False
+        """Whether there was a frame before: the first one says nothing about movement."""
         self._weight_read: int | None = None
         self._weight: tuple[int, int] | None = None
         """(per cent, when) of the last weight two looks in a row agreed on."""
@@ -972,7 +976,7 @@ class GatherMachine:
     def _walks(self, now: int) -> bool:
         """Whether the picture moves right now. A shift that stays unknown for longer than a walk
         takes says nothing."""
-        return self._moved_ns == now and now - self._stood_ns < self.params.detour_max_s * 1e9
+        return self._moving and now - self._stood_ns < self.params.detour_max_s * 1e9
 
     def _in_clear_view(self, place: WorldPoint) -> bool:
         """Whether a node there would be seen, even if the place is a little off."""
@@ -1756,10 +1760,13 @@ class GatherMachine:
 
     def _note_motion(self, sight: Sight, now: int) -> None:
         leg = self._leg
-        if sight.new_frame and (sight.shift is None or sight.shift.length > self.params.move_px):
-            self._moved_ns = now
-        elif sight.new_frame:
-            self._stood_ns = now
+        self._moving = False
+        if sight.new_frame:
+            if sight.shift is not None and sight.shift.length <= self.params.move_px:
+                self._stood_ns = now
+            elif sight.shift is not None or self._compared:
+                self._moving, self._moved_ns = True, now
+            self._compared = True
         if leg is None or not sight.new_frame:
             return
         # An unknown shift on a new frame counts as walking: fast walking is what makes the

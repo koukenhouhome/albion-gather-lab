@@ -360,3 +360,11 @@ def test_a_place_without_any_node_is_forgotten_after_two_looks() -> None:
     assert len(used) == 1
     used.look(lambda _: True, [], 140 * S)
     assert len(used) == 0
+
+
+def test_the_first_frame_of_a_run_says_nothing_about_walking() -> None:
+    """There is none before it to compare with, so the node in view is clicked at once."""
+    step = Ground([Ore(300, 0)], unknown_shift=True).look()
+    assert [d.reason.split(":")[0] for d in step.decisions if isinstance(d, Click)] == [
+        Rule.CLICK_NEAREST_NODE
+    ]
