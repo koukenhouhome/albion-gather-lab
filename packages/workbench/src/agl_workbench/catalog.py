@@ -191,12 +191,15 @@ class RunSettings:
         """`namespace.setting` -> its value, every setting there is."""
         gather = _fields("gather", self.gather)
         del gather["gather.node_done"]  # a set of settings of its own
+        fight = _fields("fight", self.fight)
+        del fight["fight.rotation"]  # the same
         defence = _fields("defence", self.defence)
         del defence["defence.fight"]  # the same
         return {
             **gather,
             **_fields("node_done", self.gather.node_done),
-            **_fields("fight", self.fight),
+            **fight,
+            **_fields("rotation", self.fight.rotation),
             **defence,
             "fight_guard.max_fight_s": MAX_FIGHT_S,
             "fight_guard.max_unreadable_s": MAX_UNREADABLE_S,

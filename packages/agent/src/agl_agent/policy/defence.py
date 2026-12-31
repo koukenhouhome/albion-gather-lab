@@ -49,7 +49,7 @@ from __future__ import annotations
 import datetime
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Final, Protocol
@@ -89,11 +89,13 @@ from agl_agent.policy.machine import (
     Step,
 )
 from agl_agent.policy.pointer import Under
+from agl_agent.policy.rotation import SKILL_KEYS
 from agl_agent.state import ENGAGED, GATHERING, OPERABLE
 from agl_agent.state.chat import ChatCheck, ChatLine, chat_line
-from agl_agent.state.combat import CombatWatcher, SkillBar, SkillBarLook
+from agl_agent.state.combat import CombatWatcher, Skill, SkillBar, SkillBarLook, SkillState
 from agl_agent.state.knocked import knocked_down
 from agl_agent.terrain import MapKeeper
+from agl_agent.terrain.relief import CHARACTER_AREA
 from agl_agent.watchdog import transition_cause
 from agl_contracts import (
     ClientPoint,
@@ -108,7 +110,7 @@ from agl_contracts import (
     TargetStanding,
     Timestamp,
 )
-from agl_io.capture import Frame
+from agl_io.capture import Frame, Pixels
 
 FIGHT_TICK_S: Final = 0.1
 """How often the agent looks while gathering stands still."""
@@ -122,6 +124,7 @@ class DefenceRule(StrEnum):
     FIGHT_BLOCKED = "fight_blocked"
     KEYS_REFUSED = "keys_refused"
     TOO_MANY_FIGHTS = "too_many_fights"
+    CANCEL_AIM = "cancel_aim"
     ATTACK_LANDED = "attack_landed"
     ATTACK_UNSEEN = "attack_unseen"
     RESUME_GATHERING = "resume_gathering"
@@ -133,6 +136,8 @@ class DefenceRule(StrEnum):
     LOOK_NEAR_NODE = "look_near_node"
     STRIKE_IN_THE_WAY = "strike_in_the_way"
     STRIKE_NEAR_NODE = "strike_near_node"
+    LOOK_FOR_PREY = "look_for_prey"
+    STRIKE_PREY = "strike_prey"
     ATTACK_NOT_BEGUN = "attack_not_begun"
     CLICK_UNFINISHED_NODE = "click_unfinished_node"
 
@@ -152,6 +157,11 @@ class DefenceParams:
     effect_s: float = 3.5
     """An attack shows on the target 0.6 to 1.4 s after the key (docs/game/combat.md), later when
     the character has to walk up to it."""
+    aim_s: float = 0.3
+    """The game has waited this long for a target for a skill: Esc ends that."""
+    aim_after_s: float = 10.0
+    """Only this soon after a skill of the agent's own: nobody else's aiming is touched."""
+    aim_tries: int = 2
     settle_looks: int = 3
     """This many new frames in a row without movement: the picture is at rest."""
     settle_px: float = 2.0
@@ -168,6 +178,9 @@ class DefenceParams:
     near_px: float = 350.0
     """How far from the next node a creature counts as beside it: archers and arsonists struck from
     310 to 370 px away. In four recordings something moved this near the node at 7 of 25 stands."""
+    hunt_px: float = 0.0
+    """With no node in view, a creature this near the character is attacked as well. 0: never, as
+    in every run so far; only a trial of the skills turns it on (Issue #224)."""
     near_confidence: float = 0.3
     """Low, because a wrong guess costs one move of the mouse: the pointer decides."""
     watch_s: float = 1.5
@@ -187,6 +200,8 @@ class DefenceParams:
             self.own_click_s,
             self.blocked_s,
             self.effect_s,
+            self.aim_s,
+            self.aim_after_s,
             self.settle_px,
             self.settle_timeout_s,
             self.down_max_s,
@@ -202,8 +217,17 @@ class DefenceParams:
         )
         if any(value <= 0 for value in times):
             raise ValueError("times and distances must be positive")
-        if min(self.max_fights, self.max_refused_keys, self.settle_looks, self.tries) < 1:
+        counts = (
+            self.max_fights,
+            self.max_refused_keys,
+            self.aim_tries,
+            self.settle_looks,
+            self.tries,
+        )
+        if min(counts) < 1:
             raise ValueError("counts must be at least 1")
+        if self.hunt_px < 0:
+            raise ValueError("the hunting distance must not be negative")
         if not (0 < self.start_health < 1 and 0 < self.near_confidence <= 1):
             raise ValueError("shares must be between 0 and 1")
 
@@ -246,6 +270,7 @@ class DefenceSight:
     """The picture says that the character lies on the ground and will get up by itself."""
     busy: str | None = None
     """What the skill bar says is in the way of a key press."""
+    skills: SkillBarLook | None = None
     chat: ChatLine = ChatLine.UNKNOWN
     shift: Shift | None = None
     errand: Errand | None = None
@@ -317,6 +342,12 @@ class Defence:
         """When the agent clicked on a creature, until the fight begins."""
         self._attacked_at: WorldPoint | None = None
         self._left_alone: list[_LeftAlone] = []
+        self._skill_ns: int | None = None
+        """When the last skill key went out."""
+        self._aim_ns: int | None = None
+        """The first of the looks in a row that show the game waiting for a target."""
+        self._cancels = 0
+        """How often Esc was pressed since the last skill key."""
         self.unfinished: WorldPoint | None = None
         """The node gathering was after when it was interrupted."""
 
@@ -327,15 +358,21 @@ class Defence:
     def key_sent(self, press: Press, sight: DefenceSight) -> None:
         """The last key press went out."""
         self._refused = 0
+        reading = sight.reading
+        if press.key is FightKey.CANCEL:
+            return
         self._clear_blocked()
         self.fight.attacked()
-        reading = sight.reading
+        if press.key in SKILL_KEYS:
+            self._skill_ns, self._cancels = reading.ts.monotonic_ns, 0
         target = None if reading.target is None else reading.target.hp
         energy = None if reading.mp is None else reading.mp.current
         self._blows.append(_Blow(press.key, reading.ts.monotonic_ns, target, energy))
 
-    def key_refused(self) -> None:
+    def key_refused(self, press: Press | None = None) -> None:
         """The input layer refused the last key press."""
+        if press is not None and press.key is FightKey.CANCEL:
+            return  # tried again, or the picture does not come to rest and that hands back
         self._refused += 1
         self.fight.not_sent()
 
@@ -397,6 +434,36 @@ class Defence:
 
     def step(self, sight: DefenceSight) -> Turn:
         """Take in one new frame. Frames must come in order, and each only once."""
+        turn = self._step(sight)
+        cancel = self._cancel_aim(sight)
+        if cancel is None or turn.finish or any(isinstance(d, Press) for d in turn.decisions):
+            return turn
+        self._cancels += 1
+        return replace(turn, holds=True, decisions=(*turn.decisions, cancel))
+
+    def _cancel_aim(self, sight: DefenceSight) -> Press | None:
+        """A skill was pressed just as its target died, and the game waits for another one."""
+        now = sight.reading.ts.monotonic_ns
+        if not _aims(sight):
+            self._aim_ns = None
+            return None
+        self._aim_ns = now if self._aim_ns is None else self._aim_ns
+        since = self._skill_ns
+        if since is None or (now - since) / 1e9 > self.params.aim_after_s:
+            return None
+        aimed_s = (now - self._aim_ns) / 1e9
+        if self._cancels >= self.params.aim_tries or aimed_s < self.params.aim_s:
+            return None
+        self._aim_ns = None  # the next try only after another `aim_s`
+        return Press(
+            FightKey.CANCEL,
+            "stop choosing a target",
+            f"{DefenceRule.CANCEL_AIM}: the game waits for a target {(now - since) / 1e9:.1f} s "
+            "after a skill",
+            "the buttons are no longer faded",
+        )
+
+    def _step(self, sight: DefenceSight) -> Turn:
         if self._mode is DefenceMode.FINISHED:
             return Turn(holds=True, finish=True)
         now = sight.reading.ts.monotonic_ns
@@ -418,6 +485,7 @@ class Defence:
                 sight.no_players,
                 blocked,
                 sight.errand,
+                sight.skills,
             )
         )
         if self._mode is DefenceMode.HOLD and self.fight.mode is not FightMode.IDLE:
@@ -550,6 +618,8 @@ class Defence:
         """Right before the key goes out: why `press`, decided on `before`, no longer holds on the
         newest look, or None. It changes nothing, so the rules see that look in their own turn."""
         reading = now.reading
+        if press.key is FightKey.CANCEL:
+            return None if _aims(now) else "the game waits for no target any more"
         blocked = self._what_blocks(now)
         if blocked is not None:
             return blocked
@@ -575,6 +645,11 @@ class Defence:
             return "another target, or one that is not recognised"
         if not target.current:
             return "the target is dead"
+        skill = SKILL_KEYS.get(press.key)
+        if skill is not None:
+            state = SkillState.UNKNOWN if now.skills is None else now.skills.of(skill).state
+            if state is not SkillState.READY:
+                return f"{skill.upper()} is not ready any more ({state})"
         return None
 
     def _hold(self, sight: DefenceSight, engaged: bool, now: int) -> Turn:
@@ -709,7 +784,9 @@ class Defence:
         states = snapshot.states
         waited_s = (now - self._since_ns) / 1e9
         if transition_cause(snapshot) is None and (OPERABLE in states or GATHERING in states):
-            at_rest = shift is not None and shift.length <= self.params.settle_px
+            at_rest = (
+                shift is not None and shift.length <= self.params.settle_px and not _aims(sight)
+            )
             self._still = self._still + 1 if at_rest else 0
             if self._still < self.params.settle_looks:
                 if waited_s < self.params.settle_timeout_s:
@@ -741,7 +818,7 @@ class Defence:
                 note.key,
                 f"strike back with {note.key}",
                 note.reason,
-                "the character strikes until the target is dead",
+                "the target loses health, and the character strikes until it is dead",
             )
         return self._note(sight, "in a fight, no key pressed", note.reason)
 
@@ -761,6 +838,18 @@ class Defence:
             "the user takes over",
         )
         return Turn(holds=True, decisions=(note,), finish=True)
+
+
+def _character() -> ClientPoint:
+    x1, y1, x2, y2 = CHARACTER_AREA
+    return ClientPoint(x=round((x1 + x2) / 2), y=round((y1 + y2) / 2))
+
+
+def _aims(sight: DefenceSight) -> bool:
+    """Whether the game waits for a target for a skill. A lost connection fades the buttons too, but
+    the tree does not know that picture."""
+    skills = sight.skills
+    return skills is not None and skills.aiming and transition_cause(sight.snapshot) is None
 
 
 def _lost(before: Gauge | None, now: Gauge | None) -> int:
@@ -910,8 +999,11 @@ class DefendingAgent:
         fight_tick_s: float = FIGHT_TICK_S,
         run_s: float | None = None,
         chat: ChatCheck = chat_line,
+        icons: Mapping[Skill, Pixels] | None = None,
         perf_ns: Callable[[], int] = time.perf_counter_ns,
     ) -> None:
+        """`icons`: the skills at rest, if somebody has learned them; it takes 1.5 quiet seconds,
+        and a run may begin in a fight."""
         self._detector = detector
         self.params = params or GatherParams()
         self.defence = Defence(defence)
@@ -929,7 +1021,7 @@ class DefendingAgent:
         self._watch_ns: int | None = None
         """Since when a node waits to be clicked because it is not known what moves, or the
         player's health."""
-        self._hud, self._bar = CombatWatcher("agent"), SkillBar()
+        self._hud, self._bar = CombatWatcher("agent"), SkillBar(icons)
         self._read: tuple[FrameRef, HudReading, SkillBarLook] | None = None
         """What the last frame showed: they take each frame once, and the look before a key may be
         the next turn's as well."""
@@ -1057,20 +1149,21 @@ class DefendingAgent:
         if machine.enough(now) is not None:
             return False
         wanted = machine.clickable_nodes(nodes, now)
-        if not wanted:
+        if not wanted and params.hunt_px <= 0:
             return False
         if unread or not isinstance(moving, Movers):
             self._watch_ns = now if self._watch_ns is None else self._watch_ns
             return now - self._watch_ns < params.watch_s * 1e9
         self._watch_ns = None
-        node = wanted[0].box.center
+        centre = wanted[0].box.center if wanted else _character()
+        reach = params.near_px if wanted else params.hunt_px
         beside: list[tuple[float, ClientPoint]] = []
         for mover in moving.found:
             at = mover.box.center
-            away = math.hypot(at.x - node.x, at.y - node.y)
+            away = math.hypot(at.x - centre.x, at.y - centre.y)
             if (
                 mover.confidence >= params.near_confidence
-                and away <= params.near_px
+                and away <= reach
                 and clickable(at.x, at.y)
                 and not self.defence.is_left_alone(machine.world(at), now)
             ):
@@ -1079,13 +1172,19 @@ class DefendingAgent:
             return False
         away, at = min(beside, key=lambda found: found[0])
         place = machine.world(at)
-        seen = f"something moves {away:.0f} px from the node to gather next"
-        under = io.point_at(look, at, f"{DefenceRule.LOOK_NEAR_NODE}: {seen}")
+        if wanted:
+            seen = f"something moves {away:.0f} px from the node to gather next"
+            pointing, striking = DefenceRule.LOOK_NEAR_NODE, DefenceRule.STRIKE_NEAR_NODE
+        else:
+            seen = f"no node in view, and something moves {away:.0f} px from the character"
+            pointing, striking = DefenceRule.LOOK_FOR_PREY, DefenceRule.STRIKE_PREY
+        under = io.point_at(look, at, f"{pointing}: {seen}")
         if under is not Under.ENEMY:
             self.defence.leave_alone(place, now, params.look_again_s)
             return True  # the pointer moved: take a new look first
-        reason = f"{DefenceRule.STRIKE_NEAR_NODE}: {seen}, and the pointer shows a sword there"
-        if self._attack(io, look, sight, at, place, machine.world(node), reason):
+        reason = f"{striking}: {seen}, and the pointer shows a sword there"
+        after = machine.world(centre) if wanted else None
+        if self._attack(io, look, sight, at, place, after, reason):
             self._tries = 0
             return True
         self._tries += 1
@@ -1141,6 +1240,7 @@ class DefendingAgent:
             no_players=io.no_players(),
             down=knocked_down(frame),
             busy=skills.busy,
+            skills=skills,
             chat=self._chat(frame),
             shift=shift,
             errand=None if machine is None else machine.errand,
@@ -1168,7 +1268,7 @@ class DefendingAgent:
                     ):
                         self.defence.key_sent(decision, sight)
                     else:
-                        self.defence.key_refused()
+                        self.defence.key_refused(decision)
                 case Note():
                     record(io, look, decision)
                     if decision.kind is DecisionKind.HAND_BACK and self.machine is not None:

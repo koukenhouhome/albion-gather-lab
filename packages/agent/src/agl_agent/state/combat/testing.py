@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from agl_agent.state.combat.figures import LINE_SIZE, reference_lines
-from agl_agent.state.combat.skill_bar import SKILL_RECTS
+from agl_agent.state.combat.skill_bar import GEAR_RECT, SKILL_RECTS
 from agl_agent.state.screen import CALIBRATED_SIZE, PORTRAIT_CENTRE
 from agl_io.capture import Pixels
 
@@ -43,10 +43,12 @@ def draw_hud(
     level: int | None = 3,
     ground: tuple[int, int, int] = GROUND,
     skills: Skills | None = None,
+    aiming: bool = False,
 ) -> Pixels:
     """A BGRA client area with the player's frame, and the target's when `target_hp` is given. `red`
     is a hit on the player; `level=None` draws a numeral nobody knows; `portrait=False` leaves the
-    portrait out, as in the moment after a loading screen; `skills` draws the skill bar as well."""
+    portrait out, as in the moment after a loading screen; `skills` draws the skill bar as well;
+    `aiming` fades the gear at the top right, as while a skill waits for its target."""
     width, height = CALIBRATED_SIZE
     image = np.zeros((height, width, 4), dtype=np.uint8)
     image[..., :3] = ground
@@ -74,6 +76,10 @@ def draw_hud(
         else:
             image[64:77, 326:328, :3] = 230
             image[70:72, 322:336, :3] = 230
+    gear = cv2.imread(str(Path(__file__).with_name("hud_gear.png")))
+    assert gear is not None
+    end_y, end_x = GEAR_RECT.y + GEAR_RECT.height, GEAR_RECT.x + GEAR_RECT.width
+    image[GEAR_RECT.y : end_y, GEAR_RECT.x : end_x, :3] = gear // 2 + 60 if aiming else gear
     if skills is not None:
         _skills(image, skills)
     return image

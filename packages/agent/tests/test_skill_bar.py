@@ -31,7 +31,7 @@ class Watch:
 
     def rest(self, skills: Skills = Skills.READY, seconds: float = REST_S + 0.5) -> SkillBarLook:
         """Stand still with nothing going on."""
-        look = SkillBarLook(None, None)
+        look = SkillBarLook()
         for _ in range(round(seconds / LOOK_S)):
             look = self.look(draw_hud(skills=skills))
         return look
@@ -46,11 +46,15 @@ def fight(skills: Skills) -> Pixels:
     return draw_hud(glow=True, target_hp="171/171", skills=skills)
 
 
+def told(look: SkillBarLook) -> tuple[bool | None, str | None]:
+    return look.q_ready, look.busy
+
+
 def test_the_icon_at_rest_is_the_ready_one(watch: Watch) -> None:
     assert watch.rest(seconds=REST_S - 0.2).q_ready is None
     assert watch.rest(seconds=0.5).q_ready is True
-    assert watch.look(fight(Skills.READY)) == SkillBarLook(True, None)
-    assert watch.look(fight(Skills.COOLING)) == SkillBarLook(False, None)
+    assert told(watch.look(fight(Skills.READY))) == (True, None)
+    assert told(watch.look(fight(Skills.COOLING))) == (False, None)
 
 
 def test_a_fight_teaches_it_nothing(watch: Watch) -> None:
@@ -73,12 +77,12 @@ def test_another_skill_on_q_is_learned_when_all_is_quiet(watch: Watch) -> None:
 
 def test_a_mount_is_in_the_way(watch: Watch) -> None:
     watch.rest()
-    assert watch.look(fight(Skills.MOUNTED)) == SkillBarLook(False, "the character is mounted")
+    assert told(watch.look(fight(Skills.MOUNTED))) == (None, "the character is mounted")
 
 
 def test_a_flash_is_waited_out(watch: Watch) -> None:
     watch.rest()
-    assert watch.look(fight(Skills.FLASH)) == SkillBarLook(False, "the skill icons flash")
+    assert told(watch.look(fight(Skills.FLASH))) == (None, "the skill icons flash")
 
 
 def test_a_cast_bar_is_in_the_way(watch: Watch) -> None:
@@ -101,4 +105,4 @@ def test_without_the_hud_it_has_nothing_to_say(watch: Watch) -> None:
     watch.rest()
     image = draw_hud(skills=Skills.READY)
     image[:120] = 0
-    assert watch.look(image) == SkillBarLook(None, None)
+    assert watch.look(image) == SkillBarLook()

@@ -25,12 +25,10 @@ the lease come before all of this and belong to the caller.
    player, attacks without effect. Low health is none (user, 2026-12-27): with nobody there to take
    over, to stop is to stand there and be hit;
 3. something is in the way of a key press (a cast bar, a panel): wait;
-4. attack: the space bar, once for each target. The character then goes on striking until the target
-   is dead (`recordings/i142/s27-09`), so it is pressed again only for another target, or when the
-   target has lost nothing for `press_again_s`.
-
-Q is not used: pressed just after the target died it waits for the mouse to choose another one, and
-the tree cannot tell (docs/game/combat.md). The space bar did nothing without a target.
+4. attack with the first skill that can be used, E or Q (`agl_agent.policy.rotation`, #224);
+5. without one the space bar, once for each target. After any attack the character goes on striking
+   until the target is dead (`recordings/i142/s27-09`), so it is pressed again only for another
+   target, or when the target has lost nothing for `press_again_s`.
 
 A step yields notes only when something changes, and the attack last. Times are the capture times of
 the frames, so a recording replays exactly as the live picture does.
@@ -44,6 +42,8 @@ from enum import StrEnum
 from typing import Final
 
 from agl_agent.motion import WorldPoint
+from agl_agent.policy.rotation import Rotation, RotationParams
+from agl_agent.state.combat import SkillBarLook
 from agl_contracts import FightKey, Gauge, HudReading, Situation, TargetReading, TargetStanding
 from agl_io.capture import Frame
 
@@ -52,6 +52,7 @@ class FightRule(StrEnum):
     """The rules' names, which the records carry as the start of their reason."""
 
     FIGHT_START = "fight_start"
+    ATTACK_SKILL = "attack_skill"
     ATTACK_BASIC = "attack_basic"
     WAIT_EFFECT = "wait_effect"
     WAIT_TARGET = "wait_target"
@@ -121,7 +122,14 @@ class FightParams:
     max_fight_s: float = 120.0
     """The longest fight, whatever its targets (user, 2026-12-27)."""
     no_effect_attacks: int = 4
-    """Stop when this many presses in a row leave the target's health as it was."""
+    """Stop when this many presses in a row leave the target's health as it was,"""
+    no_effect_s: float = 12.0
+    """and it has lost nothing for this long either: skills are pressed faster than the character
+    walks up to a target out of reach."""
+    cast_s: float = 2.5
+    """For this long after a skill its own cast bar and flash are nothing in the way: E is
+    channelled for 1.2 s."""
+    rotation: RotationParams = field(default_factory=RotationParams)
     unknown_target_s: float = 2.0
     no_target_s: float = 5.0
     """The next one's frame comes about 1 s after the death of the one before."""
@@ -142,6 +150,8 @@ class FightParams:
             self.no_target_s,
             self.unreadable_s,
             self.over_s,
+            self.no_effect_s,
+            self.cast_s,
         )
         if any(value <= 0 for value in times):
             raise ValueError("times must be positive")
@@ -163,6 +173,8 @@ class FightSight:
     busy: str | None = None
     """What is in the way of a key press now, e.g. an open panel; None when nothing is."""
     errand: Errand | None = None
+    skills: SkillBarLook | None = None
+    """What the skill icons show; without them only the space bar is used."""
 
     @property
     def known(self) -> bool:
@@ -240,6 +252,8 @@ class _Fight:
     attack_at: int | None = None
     attacked: _Target | None = None
     """Whom the last attack was for."""
+    skill_at: int | None = None
+    """When the last skill was decided on."""
     said: FightRule | None = None
     """The last wait that was noted, so that it is noted once."""
 
@@ -249,6 +263,7 @@ class FightMachine:
 
     def __init__(self, params: FightParams | None = None) -> None:
         self.params = params or FightParams()
+        self._rotation = Rotation(self.params.rotation)
         self.fights = 0
         """How many fights there were, the present one included."""
         self.errand: Errand | None = None
@@ -285,6 +300,9 @@ class FightMachine:
         in about one of ten (docs/trials/2026-12-27-strike-back.md)."""
         if self._fight is not None:
             self._fight.attacked = None
+            if self._fight.skill_at is not None and self._fight.skill_at == self._fight.attack_at:
+                self._fight.skill_at = None
+                self._rotation.not_sent()
 
     def knocked_down(self) -> None:
         """The character lies on the ground: this fight is over, and lost."""
@@ -305,6 +323,7 @@ class FightMachine:
             if self._struck_first:
                 fight.attack_at, fight.attacked = now, fight.target
             self._struck_first = False
+            self._rotation.new_target()
         self._take_in(fight, reading, now)
         quiet_s = _s(fight.quiet_ns)
         if quiet_s >= self.params.over_s:
@@ -344,12 +363,14 @@ class FightMachine:
             target = _Target(now) if fight.targets else fight.target
             fight.targets[maximum] = target
         if target is not fight.target:
+            self._rotation.new_target()
             fight.target = target
             fight.said = None
         if target.health is not None:
             jump = self.params.healed_share * maximum
             if self._compare(target, target.health, health, jump):
                 target.hurt_at = now
+                self._rotation.landed(target.health - health)
             elif health - target.health > jump and fight.attacked is target:
                 fight.attacked = None  # another one of its kind is shown: it was not struck yet
         target.health = health
@@ -427,13 +448,20 @@ class FightMachine:
                         f"{_target(sight)} was not recognised within {unknown_s:.1f} s, and it may "
                         "be a player",
                     )
-        if target.unanswered >= params.no_effect_attacks and self._due(fight, now):
+        if target.unanswered >= params.no_effect_attacks and self._in_vain(fight, now):
             return _stop(
                 FightRule.FIGHT_NO_EFFECT,
                 f"{target.unanswered} attacks in a row left {_target(sight)} as it was; it may be "
                 "out of reach",
             )
         return None
+
+    def _in_vain(self, fight: _Fight, now: int) -> bool:
+        """Whether the attacks have had the time to show: skills go out faster than they land."""
+        if fight.skill_at is None or fight.skill_at != fight.attack_at:
+            return self._due(fight, now)
+        target = fight.target
+        return _s(now - max(target.since, target.hurt_at)) > self.params.no_effect_s
 
     # --- fighting ------------------------------------------------------------------------------
 
@@ -454,15 +482,24 @@ class FightMachine:
             fight.target.confirmed = True
             fight.said = None
             notes.append(FightNote(FightRule.FIGHT_START, self._start(sight)))
-        if not self._due(fight, now):
+        choice = self._rotation.choose(
+            sight.skills, _energy(reading), reading.target.hp.current, now
+        )
+        skill = None if choice is None or not self._paced(fight, now) else choice.key
+        if skill is None and (choice is not None or not self._due(fight, now)):
             why = f"attacking; {_target(sight)}"
             return (*notes, *self._wait(fight, FightRule.WAIT_EFFECT, why))
         busy = sight.busy
         if busy is None and (reading.hp is None or not reading.hp.known):
             busy = f"own health cannot be read ({_problem(reading)})"
         if busy is not None:
-            self.held_up = True
+            own = fight.skill_at is not None and _s(now - fight.skill_at) < self.params.cast_s
+            self.held_up = not own
             return (*notes, *self._wait(fight, FightRule.WAIT_BUSY, busy))
+        if skill is not None and choice is not None:
+            self._rotation.used(skill, now)
+            fight.skill_at = now
+            return (*notes, self._attack(fight, sight, now, skill, choice.why))
         return (*notes, self._attack(fight, sight, now))
 
     def _start(self, sight: FightSight) -> str:
@@ -473,14 +510,23 @@ class FightMachine:
             before = f"; gathering stood at {errand.position} with {place}"
         return f"in a fight with {_target(sight)}, own health {_shown(sight.reading.hp)}{before}"
 
-    def _attack(self, fight: _Fight, sight: FightSight, now: int) -> FightNote:
+    def _attack(
+        self,
+        fight: _Fight,
+        sight: FightSight,
+        now: int,
+        key: FightKey = FightKey.SPACE,
+        chosen: str | None = None,
+    ) -> FightNote:
         target = fight.target
-        again = "" if fight.attacked is not target else "no effect so far; "
+        again = "" if fight.attacked is not target or chosen else "no effect so far; "
         since = self._since_last(target)
         fight.attack_at, fight.attacked = now, target
         target.health_at_attack = target.health
         fight.said = None
-        return FightNote(FightRule.ATTACK_BASIC, f"{again}{_target(sight)}{since}", FightKey.SPACE)
+        rule = FightRule.ATTACK_BASIC if chosen is None else FightRule.ATTACK_SKILL
+        why = "" if chosen is None else f"{chosen}; "
+        return FightNote(rule, f"{why}{again}{_target(sight)}{since}", key)
 
     @staticmethod
     def _since_last(target: _Target) -> str:
@@ -492,8 +538,12 @@ class FightMachine:
             return ", unchanged since the last attack"
         return f", {abs(lost)} {'lost' if lost > 0 else 'gained'} since the last attack"
 
+    def _paced(self, fight: _Fight, now: int) -> bool:
+        return fight.attack_at is None or _s(now - fight.attack_at) >= self.params.attack_every_s
+
     def _due(self, fight: _Fight, now: int) -> bool:
-        """Whether a press is wanted: the first for this target, or one more that had no effect."""
+        """Whether a press of the space bar is wanted: the first for this target, or one more when
+        the last had no effect."""
         at, target = fight.attack_at, fight.target
         if at is None:
             return True
@@ -520,6 +570,10 @@ def _glows(reading: HudReading) -> bool:
 
 def _s(ns: int) -> float:
     return ns / 1e9
+
+
+def _energy(reading: HudReading) -> int | None:
+    return None if reading.mp is None else reading.mp.current
 
 
 def _shown(gauge: Gauge | None) -> str:

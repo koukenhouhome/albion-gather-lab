@@ -458,7 +458,7 @@ params = ["gather.max_refused_clicks"]
 [groups.strike]
 family = "fight"
 name = "出手"
-about = "被怪攻击，有你的授权，目标不会是玩家 → 按一次空格键，角色会一直打到它死"
+about = "被怪攻击，有你的授权，目标不会是玩家 → 技能 E 好了用 E，否则用 Q；都不能用时按一次空格键，角色会一直打到它死"
 
 [groups.hold]
 family = "fight"
@@ -482,17 +482,33 @@ when = "在战斗中，目标是档案里已确认的怪；你注明了“这张
 does = "开始还手；同一场里换了目标会再记一次"
 params = ["fight.healed_share"]
 
+[rules.fight.attack_skill]
+group = "strike"
+uses = ["A", "C"]
+when = "技能图标显示能用、能量够，而且已经放出去的技能还打不死目标；E 只在目标剩的血量值得时用"
+does = "按 E 或 Q，E 优先；W 要用鼠标瞄准，现在不用"
+params = [
+  "fight.attack_every_s",
+  "rotation.q_damage",
+  "rotation.q_energy",
+  "rotation.e_damage",
+  "rotation.e_energy",
+  "rotation.e_least_health",
+  "rotation.e_again_s",
+  "rotation.lands_s",
+]
+
 [rules.fight.attack_basic]
 group = "strike"
 uses = ["A", "C"]
-when = "目标是新的一只，或者这么久没有掉血"
+when = "没有技能能用，而且目标是新的一只，或者这么久没有掉血"
 does = "按空格键（普通攻击），之后角色自己一直打"
 params = ["fight.attack_every_s", "fight.press_again_s"]
 
 [rules.fight.wait_effect]
 group = "hold"
 uses = ["A", "C"]
-when = "已经按过，角色正在打"
+when = "已经按过，角色正在打；或者已经放出去的技能足够打死目标"
 does = "不再按"
 params = ["fight.press_again_s"]
 
@@ -506,7 +522,8 @@ does = "等待"
 group = "hold"
 uses = ["A", "C"]
 when = "有技能读条、有面板、骑着坐骑、技能图标正在闪，或者自己的血量这一刻读不出"
-does = "等待"
+does = "等待；自己刚放的技能的读条不算挡着"
+params = ["fight.cast_s"]
 
 [rules.fight.fight_unreadable]
 group = "stop"
@@ -547,7 +564,7 @@ group = "stop"
 uses = ["C"]
 when = "连续几次攻击，目标都没掉血；影子模式里数的是你放的技能"
 does = "停手，可能是打不到"
-params = ["fight.no_effect_attacks"]
+params = ["fight.no_effect_attacks", "fight.no_effect_s"]
 
 [rules.fight.fight_over]
 group = "over"
@@ -635,6 +652,20 @@ when = "矿旁边那个会动的东西，指针是剑"
 does = "左键点它；连续几次没点成就先采矿"
 params = ["defence.tries", "defence.start_health", "defence.start_s"]
 
+[rules.defence.look_for_prey]
+group = "defend_first"
+uses = ["A", "C"]
+when = "画面里没有能采的矿，角色附近有东西在动；平时关着，只在试技能时打开"
+does = "把指针移过去看是不是剑，不点击"
+params = ["defence.hunt_px"]
+
+[rules.defence.strike_prey]
+group = "defend_first"
+uses = ["A", "C"]
+when = "没有矿时，附近那个会动的东西，指针是剑"
+does = "左键点它"
+params = ["defence.hunt_px", "defence.start_health", "defence.start_s"]
+
 [rules.defence.attack_not_begun]
 group = "defend_first"
 uses = ["A"]
@@ -676,6 +707,13 @@ uses = ["A", "C"]
 when = "一场战斗开始"
 does = "记下开始前不久自己有没有点击过：采矿的点击可能误点到怪。误点引来的怪也算自卫，照样还手"
 params = ["defence.own_click_s"]
+
+[rules.defence.cancel_aim]
+group = "defend_effect"
+uses = ["A"]
+when = "放技能时目标刚好死了，游戏在等你选下一个目标（右上角的按钮变成半透明）"
+does = "按 Esc 退出，再继续"
+params = ["defence.aim_s", "defence.aim_after_s", "defence.aim_tries"]
 
 [rules.defence.attack_landed]
 group = "defend_effect"
@@ -804,13 +842,27 @@ attack_every_s = ["两次按键至少间隔", "秒"]
 press_again_s = ["目标没掉血，多久再按一次", "秒"]
 max_fight_s = ["一场最多打", "秒"]
 no_effect_attacks = ["连续没效果", "次"]
+no_effect_s = ["而且目标这么久没掉血", "秒"]
+cast_s = ["放技能后多久以内的读条算自己的", "秒"]
 unknown_target_s = ["认不出目标最多等", "秒"]
 no_target_s = ["没有目标框最多等", "秒"]
 unreadable_s = ["血量读不出最多等", "秒"]
 over_s = ["光圈和目标框消失", "秒"]
 healed_share = ["目标血量跳高超过上限的这么多，算同种的另一只", "%"]
 
+[params.rotation]
+q_damage = ["Q 的伤害", ""]
+q_energy = ["Q 要的能量", ""]
+e_damage = ["E 引导满的伤害", ""]
+e_energy = ["E 要的能量", ""]
+e_least_health = ["目标至少剩多少血才用 E", ""]
+lands_s = ["技能放出后最多等多久算打中", "秒"]
+e_again_s = ["两次 E 至少间隔", "秒"]
+
 [params.defence]
+aim_s = ["停在选目标的状态多久就按 Esc", "秒"]
+aim_after_s = ["放技能后多久以内的选目标状态算自己造成的", "秒"]
+aim_tries = ["最多按几次 Esc", "次"]
 hold_s = ["有目标框但没打起来，最多等", "秒"]
 blocked_s = ["按不了键累计最多", "秒"]
 own_click_s = ["开始前多久以内的点击算可能误点", "秒"]
@@ -826,6 +878,7 @@ no_health_s = ["血量是零，也没有会站起来的提示，最多等", "秒
 start_health = ["主动开打要血量至少", "%"]
 start_s = ["点了怪以后，最多等多久打起来", "秒"]
 near_px = ["离矿多近算在矿旁边", "像素"]
+hunt_px = ["没有矿时，多近的怪也打（0 是不打）", "像素"]
 near_confidence = ["会动的可信度至少", ""]
 watch_s = ["还不知道有没有东西在动时，点矿前最多先看", "秒"]
 tries = ["连续没点成", "次"]
