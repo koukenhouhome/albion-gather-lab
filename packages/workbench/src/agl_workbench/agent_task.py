@@ -290,6 +290,9 @@ class WorkbenchIO(DefenceIO):
         self._last = look
         return look
 
+    def zone(self) -> str | None:
+        return self._workbench.zone_name()
+
     def click(self, look: Look, click: Click) -> Clicked:
         frame = look.frame
         if frame is None or look.snapshot.frame is None:

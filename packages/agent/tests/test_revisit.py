@@ -1,4 +1,5 @@
-"""Going back to used nodes while a long run waits (Issue #222).
+"""Going back to used nodes while a long run waits (Issue #222), and looking for others around the
+start when it knows of none to go to (Issue #227).
 
 `Ground` is a small world without obstacles: the character walks where it is clicked, gathers what
 it reaches, and used nodes come back after a while. The rules see it only as the picture shows it.
@@ -51,11 +52,13 @@ class Ground:
     ores: list[Ore]
     regrow_s: float = 90.0
     run_s: float | None = 3600.0
-    params: GatherParams = field(default_factory=GatherParams)
+    params: GatherParams = field(default_factory=lambda: GatherParams(search_radius_px=0))
+    """Without looking for other nodes, which the tests of Issue #227 turn on."""
     stuck: bool = False
     """The character does not walk, whatever is clicked."""
     unknown_shift: bool = False
     """How far the picture moved is never known."""
+    zone: str | None = None
     refuse: str | None = None
     """What becomes of clicks on the ground: "taken" or "refused"."""
     t: float = 0.0
@@ -119,7 +122,9 @@ class Ground:
             inference_ms=1.0,
             nodes=tuple(box for ore in self.ores if (box := self._box(ore)) is not None),
         )
-        step = self.machine.step(Sight(snapshot, nodes, new_frame=True, shift=shift))
+        step = self.machine.step(
+            Sight(snapshot, nodes, new_frame=True, shift=shift, zone=self.zone)
+        )
         for decision in step.decisions:
             self.log.append((self.t, decision.reason.split(":")[0]))
             if isinstance(decision, Click):
@@ -130,7 +135,7 @@ class Ground:
         return step
 
     def _click(self, click: Click) -> None:
-        if click.reason.startswith(Rule.REVISIT_NODE):
+        if click.reason.startswith((Rule.REVISIT_NODE, Rule.SEARCH_NODES)):
             self.clicks.append(click.at)
             if self.refuse is not None:
                 self.machine.click_failed(taken=self.refuse == "taken")
@@ -368,3 +373,114 @@ def test_the_first_frame_of_a_run_says_nothing_about_walking() -> None:
     assert [d.reason.split(":")[0] for d in step.decisions if isinstance(d, Click)] == [
         Rule.CLICK_NEAREST_NODE
     ]
+
+
+# --- looking for others (Issue #227) --------------------------------------------------------------
+
+
+def test_it_finds_a_node_it_has_never_seen() -> None:
+    """One node at hand and another 1300 px below, out of the picture: the run of 2026-12-31."""
+    world = Ground([Ore(-200, 0), Ore(100, 1300)], regrow_s=600, params=GatherParams())
+    world.run(60)
+    assert [(ore.x, ore.y) for ore in world.gathered] == [(-200, 0), (100, 1300)]
+    assert Rule.SEARCH_NODES in world.rules
+
+
+def test_without_searching_it_never_does() -> None:
+    world = Ground([Ore(-200, 0), Ore(100, 1300)], regrow_s=600)
+    world.run(200)
+    assert len(world.gathered) == 1
+    assert Rule.SEARCH_NODES not in world.rules
+
+
+def test_it_stays_within_the_radius_and_comes_back() -> None:
+    world = Ground([Ore(-200, 0)], regrow_s=9999, params=GatherParams(empty_s=9999))
+    farthest = 0.0
+    while world.t < 170:
+        world.look()
+        farthest = max(farthest, math.hypot(world.x, world.y))
+    assert 1100 < farthest <= 1500
+    assert math.hypot(world.x, world.y) <= 250  # everything was looked at
+    clicks = len(world.clicks)
+    world.run(8)
+    assert len(world.clicks) == clicks
+
+
+def test_it_waits_first_and_looks_between_two_walks() -> None:
+    world = Ground([], params=GatherParams(empty_s=9999))
+    world.run(60)
+    at = [t for t, rule in world.log if rule == Rule.SEARCH_NODES]
+    waits = next(t for t, rule in world.log if rule == Rule.WAIT_REGROWTH)
+    assert at[0] - waits >= GatherParams().revisit_wait_s
+    assert min(b - a for a, b in itertools.pairwise(at)) >= GatherParams().search_look_s
+
+
+def test_a_used_node_seen_on_the_way_is_remembered() -> None:
+    """Somebody else used it up: it is live again later, and the run has never gathered it."""
+    params = GatherParams(empty_s=9999, search_again_s=9999)
+    world = Ground([Ore(0, 1300, live_at=110)], params=params)
+    world.run(200)
+    assert len(world.gathered) == 1
+    assert Rule.REVISIT_NODE in world.rules
+
+
+def test_a_used_node_to_go_to_comes_first() -> None:
+    world = Ground([Ore(-300, 0), Ore(500, 0), Ore(1300, 0)], regrow_s=600, params=GatherParams())
+    world.run(100)
+    first = world.rules.index(Rule.REVISIT_NODE)
+    assert Rule.SEARCH_NODES in world.rules[:first]  # none was old enough yet
+    assert world.t < 200
+
+
+def test_five_minutes_without_a_node_end_the_search_too() -> None:
+    world = Ground([], params=GatherParams())
+    world.run(400)
+    assert world.finished
+    assert world.machine.ended is not None
+    assert world.machine.ended.startswith(Rule.NOTHING_GATHERED)
+
+
+def test_a_way_that_is_blocked_is_tried_three_ways_and_then_left() -> None:
+    world = Ground([], stuck=True, params=GatherParams(empty_s=9999))
+    world.run(40)
+    first = world.clicks[:3]
+    assert len({(at.x, at.y) for at in first}) == 3
+    assert len({(at.x, at.y) for at in world.clicks}) > 3  # another place comes next
+
+
+@pytest.mark.parametrize("refuse", ["taken", "refused"])
+def test_a_refused_walk_is_tried_another_way(refuse: str) -> None:
+    world = Ground([], refuse=refuse, params=GatherParams(empty_s=9999))
+    world.run(40)
+    assert len({(at.x, at.y) for at in world.clicks[:3]}) == 3
+    assert world.finished == (refuse == "refused")
+
+
+def test_a_run_without_a_time_limit_does_not_search() -> None:
+    world = Ground([], run_s=None, params=GatherParams())
+    world.run(60)
+    assert world.finished
+    assert not world.clicks
+
+
+def test_another_map_ends_the_run() -> None:
+    world = Ground([], zone="Prospector's Hope")
+    world.run(10)
+    world.zone = None  # it cannot be read for a moment
+    world.run(5)
+    assert not world.finished
+    world.zone = "Highstone Mound"
+    world.look()
+    assert not world.finished  # one look may be wrong
+    world.run(2)
+    assert world.finished
+    assert world.machine.ended is not None
+    assert world.machine.ended.startswith(Rule.LEFT_MAP)
+
+
+def test_another_map_does_not_matter_without_a_time_limit() -> None:
+    world = Ground([Ore(-200, 0)], run_s=None, zone="Prospector's Hope")
+    world.look()
+    world.zone = "Highstone Mound"
+    world.run(3)
+    assert not world.finished

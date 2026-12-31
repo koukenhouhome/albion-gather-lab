@@ -92,6 +92,10 @@ class AgentIO(Protocol):
         """Run the state tree on the newest frame and keep the snapshot."""
         ...
 
+    def zone(self) -> str | None:
+        """The name of the map the character is on; None when it is not known."""
+        ...
+
     def click(self, look: Look, click: Click) -> Clicked:
         """Record the decision, then click based on the look's frame. Look at what is under the
         pointer there first (#201), on a node too: an animal may stand behind it (#203)."""
@@ -265,6 +269,7 @@ def gather_step(
         mounted=on_mount,
         with_map=ways is not None,
         weight=read_weight(frame) if frame is not None and new_frame else None,
+        zone=io.zone(),
     )
     query = None if look.frame is None else machine.ground_query(sight)
     if look.frame is not None and query is not None:

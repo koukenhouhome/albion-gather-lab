@@ -476,6 +476,9 @@ class FakeWorld:
     def clock(self) -> SessionClock:
         return self._clock
 
+    def zone(self) -> str | None:
+        return None
+
     def take_input(self) -> None:
         self.log.append("take_input")
 

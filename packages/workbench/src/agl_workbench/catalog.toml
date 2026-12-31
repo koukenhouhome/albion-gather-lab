@@ -271,6 +271,13 @@ when = "连续采矿时，等了一会儿还没有能点的矿，而有一处采
 does = "走向最久没看过的那一处，让它进入画面；被挡住就换个方向，都不行就先不去"
 params = ["gather.revisit_wait_s", "gather.revisit_age_s", "gather.revisit_short_px", "gather.revisit_rest_s", "gather.used_radius_px"]
 
+[rules.gather.search_nodes]
+group = "find"
+uses = ["A", "B"]
+when = "连续采矿时，等了一会儿还没有能点的矿，也没有采过的矿可以回去看"
+does = "在启动的地方周围一段一段地走，每段停下看一次；途中看到的残桩也记住。不走出设定的距离；都看过了就回到启动的地方等"
+params = ["gather.search_radius_px", "gather.search_step_px", "gather.search_look_s", "gather.search_near_px", "gather.search_again_s", "gather.revisit_rest_s"]
+
 [rules.gather.detour_left]
 group = "detour"
 uses = ["A", "B"]
@@ -393,6 +400,13 @@ uses = []
 when = "连续采矿时，右上角的负重连续两眼都读到满了"
 does = "采完手上的矿就交还；读不出负重时不停"
 params = ["gather.full_weight", "gather.weight_stale_s"]
+
+[rules.gather.left_map]
+group = "hand_back"
+uses = []
+when = "连续采矿时，读到的地图名和开始时不同"
+does = "交还：可能走进了出口，不在别的地图上继续"
+params = ["gather.map_left_s"]
 
 [rules.gather.nothing_gathered]
 group = "hand_back"
@@ -801,6 +815,12 @@ revisit_wait_s = ["连续采矿时，站着等多久就去看采过的地方", "
 revisit_age_s = ["采完、也没看过多久以后才回去看", "秒"]
 revisit_short_px = ["离采过的地方还有多远就停下看", "像素"]
 revisit_rest_s = ["走不到时，多久内不再去", "秒"]
+search_radius_px = ["找矿时离启动的地方最远", "像素"]
+search_step_px = ["找矿时一次大约走多远", "像素"]
+search_look_s = ["每走一段至少停下看多久", "秒"]
+search_near_px = ["离要去看的地方多近就算看过", "像素"]
+search_again_s = ["同一个地方看过多久以后再去", "秒"]
+map_left_s = ["连续读到别的地图名多久，就算离开了原来的地图", "秒"]
 used_radius_px = ["采过的两处多近算同一个矿", "像素"]
 full_weight = ["负重到多少算满（%）", ""]
 weight_stale_s = ["负重多久没读到就算不知道", "秒"]

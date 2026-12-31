@@ -1665,6 +1665,9 @@ class FakeIO:
     def clock(self) -> SessionClock:
         return self._clock
 
+    def zone(self) -> str | None:
+        return None
+
     def take_input(self) -> None:
         self.calls.append("take_input")
 

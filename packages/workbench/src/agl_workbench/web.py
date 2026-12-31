@@ -605,6 +605,7 @@ AGENT_MODES: Final = {
 AGENT_ENDS: Final = {
     "time_up": "时间到了",
     "bag_full": "背包满了",
+    "left_map": "离开了原来的地图",
     "nothing_gathered": "太久没有采到矿",
     "no_nodes_in_view": "看不到能采的矿",
     "engaged": "出现了目标或战斗",
