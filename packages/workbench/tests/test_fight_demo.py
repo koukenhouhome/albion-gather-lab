@@ -44,13 +44,15 @@ class Logs:
     root: Path
     run: str = RUN
     now: float = 1000.0
+    booted: float = 0.0
+    """When this workbench's session began, on the monotonic clock."""
     count: int = 0
     issuer: Issuer = Issuer.AGENT
     frames: list[FrameRef] = field(default_factory=lambda: [FrameRef(frame_id=1)])
 
     def ts(self) -> Timestamp:
         ns = round(self.now * 1e9)
-        return Timestamp(monotonic_ns=ns, session_ns=ns)
+        return Timestamp(monotonic_ns=ns, session_ns=ns - round(self.booted * 1e9))
 
     def snapshot(self) -> StateSnapshot:
         names = zip(("window", "client"), ("visible", "in_game"), strict=True)
@@ -120,7 +122,7 @@ class Logs:
             ),
         )
 
-    def look(self, target: tuple[str, int], left: int, own: int = 2300) -> None:
+    def look(self, target: tuple[str | None, int], left: int, own: int = 2300) -> None:
         name, maximum = target
 
         def gauge(current: int, most: int) -> Gauge:
@@ -158,14 +160,16 @@ class Logs:
             ]
         )
 
-    def begin(self, target: tuple[str, int] = MOA, *, first: bool = False) -> None:
-        self.now += 20
+    def begin(
+        self, target: tuple[str | None, int] = MOA, *, first: bool = False, after_s: float = 20
+    ) -> None:
+        self.now += after_s
         self.look(target, target[1])
         self.now += 0.1
         end = "; the agent struck first" if first else ""
         self.say(f"fight_began: own click within 2 s before: no (no click before){end}")
 
-    def win(self, target: tuple[str, int] = MOA, left: int = 0) -> None:
+    def win(self, target: tuple[str | None, int] = MOA, left: int = 0) -> None:
         self.now += 1
         self.act("strike back with e")
         self.now += 2
@@ -280,6 +284,65 @@ def test_only_the_user_may_cut_a_fight_short(logs: Logs, reason: str, outcome: O
     said = "fight 1: handed back" in demo.problems()
     assert said is (outcome is Outcome.HANDED_BACK)
     assert demo.ends == ((RUN, reason),)
+
+
+@pytest.mark.parametrize(
+    ("reason", "outcome"),
+    [
+        ("not_settled: the picture did not come to rest", Outcome.HANDED_BACK),
+        ("lost_input: the lease was taken away (human_input)", Outcome.NO_ORE),
+    ],
+)
+def test_it_has_to_go_back_to_gathering(logs: Logs, reason: str, outcome: Outcome) -> None:
+    logs.begin()
+    logs.act("strike back with q")
+    logs.say("fight_over: no glow and no target frame for 2.0 s")
+    logs.hand_back(reason)
+    assert outcomes(logs) == [outcome]
+
+
+def test_a_creature_without_a_name_is_no_kind(logs: Logs) -> None:
+    for target in (MOA, POACHER, (None, 856)):
+        logs.begin(target)
+        logs.win(target)
+        logs.ore()
+    demo = judged(logs)
+    assert demo.kinds == ["偷猎者", "摩亚鸟"]
+    assert list(demo.fights[2].targets) == ["856 hp"]
+
+
+def test_a_fight_right_after_another_shows_its_own_creature(logs: Logs) -> None:
+    logs.begin()
+    logs.now += 1
+    logs.act("strike back with e")
+    logs.look(MOA, 0)
+    logs.now += 0.1
+    logs.say("fight_over: no glow and no target frame for 2.0 s")
+    logs.say("resume_gathering: at rest")
+    logs.begin(PUMA, after_s=0.5)
+    logs.win(PUMA)
+    logs.ore()
+    assert [list(fight.targets) for fight in judged(logs).fights] == [["摩亚鸟"], ["美洲狮"]]
+
+
+def test_times_of_another_boot_are_kept_apart(logs: Logs) -> None:
+    """The next day's workbench: its monotonic times lie within the first one's fight."""
+    logs.begin()
+    logs.win()
+    logs.now += 100
+    logs.ore()
+    logs.hand_back("time_up: over")
+    other = Logs(logs.root, run="20270103-120000-bbbb", now=1040.0, booted=1035.0, count=1000)
+    other.issuer = Issuer.CLAUDE
+    other.act("click the login button")
+    other.issuer = Issuer.AGENT
+    other.lease(AuditOutcome.GRANTED)
+    other.begin(PUMA)
+    other.win(PUMA)
+    other.ore()
+    demo = judged(logs, RUN, other.run)
+    assert [fight.outcome for fight in demo.fights] == [Outcome.COUNTS, Outcome.COUNTS]
+    assert demo.claude_inputs == 0
 
 
 def test_a_fall_is_a_failure(logs: Logs) -> None:

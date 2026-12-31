@@ -96,12 +96,23 @@ class DemoFight:
         if self.knocked_down:
             return Outcome.KNOCKED_DOWN
         if self.over is None:
-            why = self.handed_back
-            taken = why is None or any(reason in why for reason in NO_FAULT)
-            return Outcome.CUT_OFF if taken else Outcome.HANDED_BACK
+            return Outcome.HANDED_BACK if self._gave_up else Outcome.CUT_OFF
         if not self.keys and not self.struck_first:
             return Outcome.NOT_FOUGHT
+        if self.resumed is None and self._gave_up:
+            return Outcome.HANDED_BACK  # won, but it did not go back to gathering
         return Outcome.NO_ORE if self.resumed is None or self.ore is None else Outcome.COUNTS
+
+    @property
+    def _gave_up(self) -> bool:
+        """It handed back of its own accord, not because the user took over."""
+        why = self.handed_back
+        return why is not None and not any(reason in why for reason in NO_FAULT)
+
+    @property
+    def names(self) -> set[str]:
+        """The creatures the archive knew by name."""
+        return {name for look in self.looks if (name := getattr(look, "target_name", None))}
 
     @property
     def targets(self) -> dict[str, int]:
@@ -148,7 +159,8 @@ class Demo:
 
     @property
     def kinds(self) -> list[str]:
-        return sorted({name for fight in self.counted for name in fight.targets})
+        """By name only: one nobody has named yet may be a creature of another fight."""
+        return sorted({name for fight in self.counted for name in fight.names})
 
     def problems(self) -> list[str]:
         """What speaks against the demo, in words."""
@@ -207,7 +219,10 @@ def find_fights(
     every = sorted(looks, key=lambda look: look.reading.ts.monotonic_ns)
     for number, fight in enumerate(found, start=1):
         after = found[number] if number < len(found) else None
+        before = found[number - 2].over if number > 1 else None
         first = _at(fight.began) - BEFORE_NS
+        if before is not None:
+            first = max(first, _at(before) + 1)
         last = _at(fight.over) if fight.over is not None else None
         if after is not None:
             limit = _at(after.began) - BEFORE_NS
@@ -254,15 +269,31 @@ def check(data_root: Path, first: datetime.date, last: datetime.date, runs: Sequ
         if not mine:
             raise ValueError(f"no decision of the agent's in run {run} from {first} to {last}")
         looks = read_log(data_root / "fights", first, last, run)
-        spells = _spells(audits, _at(mine[0]), _at(mine[-1]))
+        there = _of_run(audits, mine)
+        spells = _spells(there, _at(mine[0]), _at(mine[-1]))
         for began, ended in spells:
             # The hand-back is written once the lease is gone, so a start owns what comes before
             # the next one.
             part = [r for r in mine if began <= _at(r) < ended]
             fights.extend(find_fights(part, sent, looks))
         ends.extend((run, r.reason) for r in mine if r.kind is DecisionKind.HAND_BACK)
-        claude_inputs += _claude_inputs(audits, _leases(audits), _at(mine[0]), _at(mine[-1]))
+        claude_inputs += _claude_inputs(there, _leases(there), _at(mine[0]), _at(mine[-1]))
     return Demo(tuple(fights), tuple(ends), claude_inputs, match(audits, records, decider=None))
+
+
+def _of_run(audits: Iterable[Record], mine: Iterable[DecisionRecord]) -> list[InputAudit]:
+    """The audit lines written by the workbench that ran the agent. They do not name the run, and
+    monotonic times start again with the computer, so go by when that process's session began."""
+    lines = [audit for audit in audits if isinstance(audit, InputAudit)]
+    intents = {record.intent_id for record in mine if record.intent_id is not None}
+    began = {
+        _session_start(a) for a in lines if a.intent is not None and a.intent.intent_id in intents
+    }
+    return [a for a in lines if _session_start(a) in began]
+
+
+def _session_start(audit: InputAudit) -> int:
+    return audit.ts.monotonic_ns - audit.ts.session_ns
 
 
 def _leases(audits: Iterable[Record]) -> list[tuple[int, int | None]]:
