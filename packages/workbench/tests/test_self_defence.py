@@ -1,7 +1,7 @@
-"""Self-defence in the workbench (Issue #140): locked shut, the guard's own watch, keys and logs.
+"""Self-defence in the workbench (Issue #140): the lock, the guard's own watch, keys and logs.
 
-Where a test needs self-defence running, `released` lifts the lock for that test alone; everything
-runs on the rig's fakes, so no key ever reaches Windows.
+`shut` locks it for one test, `released` opens it whatever the source says; everything runs on the
+rig's fakes, so no key ever reaches Windows.
 """
 
 import datetime
@@ -74,9 +74,15 @@ SHORT_S = 30.0
 
 @pytest.fixture
 def released(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Lift the lock, for this test only, and make the longest fight shorter."""
+    """Not locked, for this test only, and make the longest fight shorter."""
     monkeypatch.setattr(self_defence, "RELEASED", True)
     monkeypatch.setattr(self_defence, "MAX_FIGHT_S", SHORT_S)
+
+
+@pytest.fixture
+def shut(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lock it, for this test only."""
+    monkeypatch.setattr(self_defence, "RELEASED", False)
 
 
 def stand(rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch, standing: Standing) -> None:
@@ -151,23 +157,37 @@ def last_end(rig: WorkbenchRig) -> str:
     return end.detail
 
 
-# --- criterion 3: off, and locked shut -----------------------------------------------------------
+# --- criterion 3: off, and what keeps it shut -----------------------------------------------------
 
 
-def test_it_ships_locked() -> None:
-    """Changing this is a commit of its own, with the user's consent, after #142."""
-    assert self_defence.RELEASED is False
-    assert self_defence.locked() == NOT_RELEASED
+def test_it_ships_released_by_the_user() -> None:
+    """Changing this is a commit of its own, with the user's consent (2026-12-31, #140)."""
+    assert self_defence.RELEASED is True
+    assert self_defence.locked() is None
 
 
-def test_asking_for_it_is_refused_with_the_reason(ready: WorkbenchRig) -> None:
-    with pytest.raises(SelfDefenceRefusedError, match="#142"):
+def test_as_it_ships_a_run_does_not_fight_unless_asked_and_authorised(
+    ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.undo()  # nobody has authorised anything
+    with pytest.raises(SelfDefenceRefusedError) as refused:
+        ready.workbench.start_agent(self_defence=True)
+    assert str(refused.value) == NOT_AUTHORISED
+    ready.workbench.start_agent()
+    status = ready.workbench.agent_status()
+    assert (status.self_defence, status.self_defence_locked) == (False, None)
+
+
+@pytest.mark.usefixtures("shut")
+def test_locked_asking_for_it_is_refused_with_the_reason(ready: WorkbenchRig) -> None:
+    with pytest.raises(SelfDefenceRefusedError, match="locked in the source"):
         ready.workbench.start_agent(self_defence=True)
     assert ready.workbench.agent.status() is None
     assert ready.controller.status().lease_holder is None
     assert ready.workbench.agent_status().self_defence_locked == NOT_RELEASED
 
 
+@pytest.mark.usefixtures("shut")
 def test_no_environment_variable_or_setting_opens_it(
     ready: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -177,6 +197,7 @@ def test_no_environment_variable_or_setting_opens_it(
         ready.workbench.start_agent(self_defence=True)
 
 
+@pytest.mark.usefixtures("shut")
 def test_while_locked_a_press_and_a_defended_lease_are_refused_too(ready: WorkbenchRig) -> None:
     """The second lock: a task put together around `start_agent` still cannot press a key."""
     port, lease = agent_lease(ready, defended=False)
@@ -210,14 +231,15 @@ def test_a_run_started_without_it_cannot_press(ready: WorkbenchRig) -> None:
         io.press(io.look(), FightKey.SPACE, "strike", "attack_basic: test", "it hurts", yes)
 
 
+@pytest.mark.usefixtures("shut")
 def test_the_mcp_tool_and_the_page_say_why(client: TestClient, ready: WorkbenchRig) -> None:
     asked = {"name": "start_agent", "arguments": {"self_defence": True}}
     refused = call_mcp(client, "tools/call", asked)
     assert refused["isError"]
-    assert "#142" in refused["content"][0]["text"]
+    assert "locked in the source" in refused["content"][0]["text"]
 
     home = client.get("/").text
-    assert "自卫反击还不能打开" in home
+    assert "自卫反击在代码里锁着" in home
     box = home.split('id="self-defence"')[1].split("/>")[0]
     assert "checked" not in box
     token = home.split('"X-AGL-CSRF": "')[1].split('"')[0]
@@ -227,7 +249,7 @@ def test_the_mcp_tool_and_the_page_say_why(client: TestClient, ready: WorkbenchR
         headers={"origin": BASE_URL, "x-agl-csrf": token, "hx-request": "true"},
     )
     assert answer.status_code == 409
-    assert "自卫反击还不能打开" in answer.text
+    assert "自卫反击在代码里锁着" in answer.text
     assert ready.workbench.agent.status() is None
 
 
@@ -1207,6 +1229,7 @@ def test_once_stopped_no_input_is_decided_any_more(ready: WorkbenchRig, who: str
     assert ready.input.events == []
 
 
+@pytest.mark.usefixtures("shut")
 def test_while_locked_nothing_is_attacked(ready: WorkbenchRig) -> None:
     port, _ = agent_lease(ready, defended=False)
     ready.pointer = pointer_over(Under.ENEMY)

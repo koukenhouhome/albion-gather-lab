@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,6 +18,15 @@ import {
   unfinishedWorktrees,
 } from './claude-hooks.mjs';
 import { issueOfBranch, issuesOfBranch, listWorktrees, primaryRoot } from './workspace.mjs';
+
+describe('project permissions', () => {
+  it('asks the user every time before fighting is authorised (#140)', () => {
+    const file = join(dirname(fileURLToPath(import.meta.url)), '..', '.claude', 'settings.json');
+    const { ask, allow } = JSON.parse(readFileSync(file, 'utf8')).permissions;
+    assert.ok(ask.includes('mcp__workbench__authorise_fighting'));
+    assert.ok(!allow.some((rule) => rule.includes('authorise_fighting') || rule.includes('*')));
+  });
+});
 
 /** node:test has no `it.each`; this adds a table form (rows spread, %s and %j in titles). */
 function each(table) {

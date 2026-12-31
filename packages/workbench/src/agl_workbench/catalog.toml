@@ -809,12 +809,12 @@ params = ["guard.interval_s", "guard.blind_s", "agent.tick_s"]
 
 [limits.fight_guard]
 name = "自卫时的守卫"
-about = "只管打开自卫的 agent 的租约：守卫自己读血量、自己计时，不用 agent 报的数。整场太久（换了怪也不重新计）、血量读不出、授权失效，都收回租约；只是授权到了时间，正在打的这一场可以打完。守卫没有按时检查，或者依据的画面太旧，就不发攻击键；没有进游戏验证过"
+about = "只管打开自卫的 agent 的租约：守卫自己读血量、自己计时，不用 agent 报的数。整场太久（换了怪也不重新计）、血量读不出、授权失效，都收回租约；只是授权到了时间，正在打的这一场可以打完。守卫没有按时检查，或者依据的画面太旧，就不发攻击键。整场太久、血量读不出这两条还没有在游戏里触发过"
 params = ["fight_guard.max_fight_s", "fight_guard.max_unreadable_s", "fight_guard.over_s", "fight_guard.fresh_s", "fight_guard.key_frame_age_s"]
 
 [limits.self_defence]
 name = "自卫反击"
-about = "默认关闭，而且锁着：启动、守卫、发按键三处各查一次，没有设置能绕过。放行以后也要有你的授权（写明地图和时长），每次启动单独打开。影子模式照常运行：写下打算按什么，不申请租约，不按键"
+about = "默认关闭，每次启动单独打开，还要有你的授权（写明地图和时长）；启动、守卫、发按键三处各查一次。现在只在有人看着、游戏里是白天时用，这两条程序不检查。影子模式照常运行：写下打算按什么，不申请租约，不按键"
 
 # --- settings: [what it is, unit]; unit "%" shows a share as a percentage --------------------------
 

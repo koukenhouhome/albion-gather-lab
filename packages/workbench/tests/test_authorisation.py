@@ -414,7 +414,7 @@ def test_claude_passes_on_the_users_words(client: TestClient, rig: WorkbenchRig)
     assert standing(rig) == "none"
 
 
-def test_an_emergency_stop_and_the_lock_stay_as_they_are(
+def test_it_starts_nothing_and_an_emergency_stop_stays(
     client: TestClient, rig: WorkbenchRig
 ) -> None:
     rig.see_game()
@@ -423,7 +423,8 @@ def test_an_emergency_stop_and_the_lock_stay_as_they_are(
     assert give_on_page(client, HOPE, "60")[0] == 200
     status = rig.workbench.status()
     assert status.input.emergency_stopped
-    assert status.agent.self_defence_locked is not None
+    assert not status.agent.running
+    assert status.input.lease_holder is None
 
 
 def test_the_button_withdraws_without_a_page_token(client: TestClient, rig: WorkbenchRig) -> None:
