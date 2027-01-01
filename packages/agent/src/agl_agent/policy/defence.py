@@ -114,6 +114,7 @@ from agl_agent.state.combat import (
     SkillBar,
     SkillBarLook,
     SkillState,
+    mounted,
 )
 from agl_agent.state.combat.cast_bar import cast_bars
 from agl_agent.state.combat.target_bar import HealthBar, health_bars
@@ -192,6 +193,7 @@ class DefenceRule(StrEnum):
     STRIKE_PREY = "strike_prey"
     ATTACK_NOT_BEGUN = "attack_not_begun"
     CLICK_UNFINISHED_NODE = "click_unfinished_node"
+    ON_A_MOUNT = "on_a_mount"
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +231,10 @@ class DefenceParams:
     no_health_s: float = 2.0
     start_health: float = 0.7
     """No attack is begun below this share of the player's health (user, 2026-12-27)."""
+    recover_health: float = 0.0
+    """After a fight it stands still until it has this share again; 0: it goes on at once."""
+    recover_s: float = 60.0
+    """It waits no longer than that."""
     start_s: float = 8.0
     """After a click on a creature: this long for the fight to begin. It may have to walk up."""
     near_px: float = 350.0
@@ -563,6 +569,9 @@ class Defence:
             return "the user has not said that no player can be attacked on this map"
         if reading.situation is not Situation.NO_TARGET or reading.target is not None:
             return "a target or a fight already, or the bars cannot be read"
+        hunts = self.params.hunt_px > 0
+        if hunts and sight.skills is not None and not sight.skills.knows_weapon:
+            return "no icon of a weapon skill is known yet, so only basic attacks could follow"
         return self._what_blocks(sight)
 
     def is_left_alone(self, place: WorldPoint, now: int) -> bool:
@@ -1161,6 +1170,15 @@ class Defence:
                     f"the picture did not come to rest within {waited_s:.1f} s after the fight",
                     sight,
                 )
+            hp = sight.reading.hp
+            if (
+                waited_s < self.params.recover_s
+                and hp is not None
+                and hp.current is not None
+                and hp.maximum
+                and hp.current / hp.maximum < self.params.recover_health
+            ):
+                return Turn(holds=True)  # walking on might bring it to the next creatures
             why = f"at rest for {self._still} frames"
         else:
             why = f"the picture is {states[-1] if states else 'unknown'}, which gathering handles"
@@ -1412,7 +1430,7 @@ def fights_only(
     it walks the round of the search, and that nothing is gathered does not end it."""
     return (
         replace(params or GatherParams(), empty_s=math.inf, search_again_s=20.0),
-        replace(defence or DefenceParams(), hunt_px=HUNT_PX, leave_s=20.0),
+        replace(defence or DefenceParams(), hunt_px=HUNT_PX, leave_s=20.0, recover_health=0.8),
     )
 
 
@@ -1440,6 +1458,7 @@ class DefendingAgent:
             detector = _SeesNoNodes(detector)
             params, defence = fights_only(params, defence)
         self._detector = detector
+        self._gathers = gathers
         self.params = params or GatherParams()
         self.defence = Defence(defence)
         self._tick_s = tick_s
@@ -1481,6 +1500,18 @@ class DefendingAgent:
         """Run until handed back; exceptions from `io` end the run."""
         io.take_input()
         look = io.look()
+        if not self._gathers and look.frame is not None and mounted(look.frame):
+            # Nothing can be attacked from a mount; gathering gets off by itself.
+            why = "the character is on a mount, where it has no skills: get off (A) and start again"
+            io.record(
+                look,
+                DecisionKind.HAND_BACK,
+                "hand back to the user",
+                f"{DefenceRule.ON_A_MOUNT}: {why}",
+                (look.frame.meta.ref,),
+                "the user takes over",
+            )
+            return
         machine = InterruptedGathering(look.snapshot.ts, self.params, run_s=self._run_s)
         self.machine = machine
         ways = Wayfinder() if self._use_terrain else None

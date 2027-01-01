@@ -2156,3 +2156,55 @@ def test_a_run_that_only_fights_sees_no_node() -> None:
     agent = DefendingAgent(found, gathers=False)
     assert agent.params.empty_s == math.inf
     assert agent.defence.params.hunt_px == defence.hunt_px
+
+
+def hunting(game: Game) -> None:
+    game.defence = Defence(fights_only()[1])
+
+
+def test_it_goes_hunting_only_when_it_knows_a_weapon_skill(game: Game) -> None:
+    """In the game it struck with basic attacks alone and was nearly beaten (Issue #269)."""
+    hunting(game)
+    game.no_players = True
+    game.skills = SkillBarLook({Skill.R: SkillLook(SkillState.READY)})
+    why = game.defence.may_start(game.sight())
+    assert why is not None
+    assert "weapon skill" in why
+    game.skills = READY_BAR
+    assert game.defence.may_start(game.sight()) is None
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_a_hunter_rests_after_a_fight_until_it_is_well_again(game: Game, recovers: bool) -> None:
+    hunting(game)
+    game.attacked((100, 480))
+    game.look()
+    assert game.defence.mode is DefenceMode.FIGHT
+    game.quiet()
+    game.hp = 500
+    game.watch(20.0)
+    assert game.defence.mode is DefenceMode.SETTLE
+    if recovers:
+        game.hp = 2000
+        game.watch(1.0)
+    else:
+        game.watch(45.0)
+    assert game.defence.mode is DefenceMode.GATHER
+
+
+def test_a_hunter_that_rests_strikes_back(game: Game) -> None:
+    hunting(game)
+    game.attacked((100, 480))
+    game.look()
+    game.quiet()
+    game.hp = 500
+    game.watch(10.0)
+    game.attacked((300, 480))
+    game.look()
+    assert game.defence.mode is DefenceMode.FIGHT
+
+
+def test_a_run_that_only_fights_does_not_begin_on_a_mount() -> None:
+    world = FakeWorld((3.0, draw_hud(skills=Skills.MOUNTED)))
+    DefendingAgent(FakeNodeDetector([]), gathers=False, perf_ns=lambda: 0).run(world)
+    assert world.log == ["take_input", DefenceRule.ON_A_MOUNT]
