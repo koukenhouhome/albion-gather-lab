@@ -33,7 +33,8 @@ SCROLL_UP: Final = 10
 OPENS_S: Final = 2.0
 """The inventory took under half a second to open."""
 DETAILS_S: Final = 2.5
-"""The details came within 0.6 s; reading their text takes a while the first time."""
+"""The details came within 0.6 s, but go on growing for a moment; reading their text takes a while
+the first time."""
 LOOK_EVERY_S: Final = 0.15
 OBSERVE_MS: Final = 300
 
@@ -175,7 +176,22 @@ class _Round:
         if details is None:
             self._problems.append(f"{slot}: its details did not show, or could not be read")
             return
-        self._readings.append(read_item(details))
+        self._readings.append(self._read_whole(slot, read_item(details)))
+
+    def _read_whole(self, slot: SlotName, reading: ItemReading) -> ItemReading:
+        """`reading`, or a later one without a problem. The panel grows to its size while it opens,
+        and the letters of the keys are only known at that size."""
+
+        def whole(frame: Frame) -> ItemReading | None:
+            nonlocal reading
+            details = self._top_of(slot, frame)
+            if details is not None:
+                reading = read_item(details)
+            return None if reading.problem else reading
+
+        if reading.problem:
+            self._until(whole, DETAILS_S)
+        return reading
 
     def _close(self) -> None:
         look, frame = self._look()

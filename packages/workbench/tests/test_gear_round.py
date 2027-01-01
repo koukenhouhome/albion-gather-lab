@@ -83,6 +83,9 @@ class Game:
     refuse_after: int | None = None
     deaf: bool = False
     """Nothing happens, whatever is sent."""
+    grows_for: int = 0
+    """So many looks at the details after a click do not know the key of the first row."""
+    looked: int = 0
     empty: frozenset[str] = frozenset()
     states: tuple[str, ...] = FREE
     sent: list[Action] = field(default_factory=list[Action])
@@ -109,6 +112,7 @@ class Game:
                 self.shown = None
             case MouseClick(at=at):
                 self.shown = next(s for s, m in MIDDLES.items() if m == (at.x, at.y))
+                self.looked = 0
             case _:
                 raise AssertionError(action)
         return None
@@ -129,7 +133,15 @@ class Game:
         )
 
     def details(self, _: Frame) -> ItemDetails | None:
-        return None if self.shown is None else details(self.shown, not self.scrolled)
+        if self.shown is None:
+            return None
+        found = details(self.shown, not self.scrolled)
+        self.looked += 1
+        if self.looked > self.grows_for:
+            return found
+        return replace(
+            found, rows=(replace(found.rows[0], key=None, passive=None), *found.rows[1:])
+        )
 
     def read(self) -> GearReport:
         return read_worn(self, Sight(self.inventory, self.details))
@@ -168,6 +180,21 @@ def test_a_scrolled_panel_is_scrolled_back_once() -> None:
     wheels = [a for a in game.sent if isinstance(a, MouseWheel)]
     assert len(wheels) == 1
     assert wheels[0].clicks > 0
+
+
+def test_a_panel_that_still_grows_is_read_again() -> None:
+    """In the game the first round read E and F too early (2027-01-01, Issue #267)."""
+    report = Game(grows_for=3).read()
+    assert report.skills == Game().read().skills
+    assert report.problems == ()
+
+
+def test_a_key_that_stays_unknown_is_said() -> None:
+    report = Game(grows_for=1000).read()
+    assert report.skills == {}
+    assert len(report.problems) == len(SLOT_KEYS)
+    assert report.stopped is None
+    assert report.panels_closed
 
 
 def test_an_empty_slot_is_left_out_and_said() -> None:
