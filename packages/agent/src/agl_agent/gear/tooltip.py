@@ -48,6 +48,8 @@ _BELOW: Final = 29
 _TALLEST: Final = 400
 _TOP_EDGE: Final = 30
 """The picture gets this much darker at the upper edge of the box."""
+_EDGE_CHECK: Final = 20
+"""So many rows above the upper edge must be outside the box."""
 _NAME: Final = (10, 25)
 """The name's line: from the upper edge of the box, and its height."""
 _KIND: Final = (44, 22)
@@ -243,7 +245,23 @@ def _top_edge(grey: Grey, left: int, first: int) -> int | None:
     if drop.size == 0 or drop.max() < _TOP_EDGE:
         return None
     # Three rows apart, the drop is complete in the rows just above the edge.
-    return start + int(np.flatnonzero(drop >= drop.max() * 0.9)[-1]) + 1
+    top = start + int(np.flatnonzero(drop >= drop.max() * 0.9)[-1]) + 1
+    # When the upper edge is above the picture, an edge of the panel behind the box may look like
+    # it; the sides of the box then go on above it.
+    if top > 2 and _has_sides(grey[max(0, top - _EDGE_CHECK) : top - 2], left):
+        return None
+    return top
+
+
+def _has_sides(part: Grey, left: int) -> bool:
+    """Whether most of these rows are darker inside both sides of a box that begins at `left`."""
+    right = left + _WIDTH
+    if left < 2 or right + 2 > part.shape[1]:
+        return False
+    rows = part.astype(np.int16)
+    into = rows[:, left - 2] - rows[:, left + 1] > _SIDE
+    out = rows[:, right + 1] - rows[:, right - 2] > _SIDE
+    return bool((into & out).mean() > 0.5)
 
 
 def _find_plain(frame: Frame) -> ClientRect | None:

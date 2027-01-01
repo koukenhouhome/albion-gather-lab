@@ -104,6 +104,15 @@ def test_name_kinds_and_effect() -> None:
     assert found.effect == "第一行，第三行。"
 
 
+def test_a_box_cut_by_the_top_of_the_picture_has_no_name() -> None:
+    drawn = box("13", "0.5秒", "15米", "4秒")
+    drawn.pixels[:TOP, LEFT : LEFT + 360, :3] = DARK + 40  # a bright panel behind the box
+    drawn.text(30, TOP + 50, "治疗")
+    found = drawn.read()
+    assert (found.name, found.kinds, found.effect) == (None, (), None)
+    assert (found.energy, found.cooldown_s) == (13, 4)
+
+
 def test_a_passive_skills_box_has_no_figures() -> None:
     drawn = Drawn(713, top=639)
     drawn.text(14, 655, "精力充沛")
