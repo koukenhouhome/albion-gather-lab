@@ -658,7 +658,7 @@ def agent_text(status: WorkbenchStatus) -> str:
         text += f"：{AGENT_ENDS.get(rule, rule)}"
     if agent.running and agent.mode:
         text += f"，{AGENT_MODES.get(agent.mode, agent.mode)}"
-    text += f"，采完 {agent.nodes_done} 个"
+    text += "，只打怪" if agent.fights_only else f"，采完 {agent.nodes_done} 个"
     if agent.self_defence:
         text += f"，自卫已打开，战斗 {agent.fights} 次"
     if agent.elapsed_s is not None:
@@ -912,13 +912,20 @@ def create_routes(
             if not (given.isascii() and given.isdigit() and 1 <= int(given) <= MAX_RUN_MINUTES):
                 return answer(request, f"没有启动：连续采矿要写 1 到 {MAX_RUN_MINUTES} 分钟", 400)
             run_minutes = int(given)
+        fights_only = form.get("fights_only") == "on"
+        if fights_only and (not self_defence or run_minutes is None):
+            return answer(
+                request, "没有启动：只打怪要同时勾选“打怪”和“连续采矿”（用它的时长）", 400
+            )
         try:
-            await run_in_threadpool(workbench.start_agent, self_defence, run_minutes)
+            await run_in_threadpool(workbench.start_agent, self_defence, run_minutes, fights_only)
         except SelfDefenceRefusedError as error:
             why = SELF_DEFENCE_LOCKED if locked() else SELF_DEFENCE_NOT_HERE
             return answer(request, f"没有启动：{why}（{error}）", 409)
         except (AgentUnavailableError, AgentBusyError) as error:
             return answer(request, f"没有启动：{error}", 409)
+        if fights_only:
+            return answer(request, f"已启动：agent 只找怪打，不采矿，最多 {run_minutes} 分钟")
         mode = "，被怪攻击时会还手" if self_defence else ""
         if run_minutes is not None:
             mode += f"，在这里连续采最多 {run_minutes} 分钟"

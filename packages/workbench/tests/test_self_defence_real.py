@@ -126,6 +126,9 @@ class Recorded:
         self._write(look, f"click {click.reason.split(':')[0]}")
         return Clicked.SENT
 
+    def walk(self, look: Look, at: ClientPoint, decision: str, reason: str, expect: str) -> bool:
+        return True
+
     def press(
         self,
         look: Look,

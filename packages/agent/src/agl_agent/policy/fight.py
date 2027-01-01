@@ -327,6 +327,11 @@ class FightMachine:
                 self._fight.skill_at = None
                 self._rotation.not_sent()
 
+    def walked(self) -> None:
+        """The character has walked, which ended its basic attacks: begin them again."""
+        if self._fight is not None:
+            self._fight.attacked = None
+
     def knocked_down(self) -> None:
         """The character lies on the ground: this fight is over, and lost."""
         self._fight = None
