@@ -25,8 +25,8 @@ pytestmark = pytest.mark.skipif(
     ROOT is None or not I142.is_dir(), reason="AGL_DATA_ROOT has no recordings"
 )
 
-# One word a cell: the number, then B broken, W nearly worn out, G in good repair, or nothing for
-# what does not wear out; "." is empty.
+# One word a cell: the number, then B broken, W nearly worn out, G in good repair, N as good as new,
+# or nothing for what does not wear out; "." is empty.
 GOOD = "1G 1G 1G 1G 1G 1G 1 1G 8 1G"
 MOUNTED = "1G 1G 1G 1G 1G 1G 1 1G 8 1"
 GEAR_BROKEN = "1B 1B 1B 1B 1B 1B 1 1B 8 1B"
@@ -40,7 +40,7 @@ def told(slot: Slot) -> str:
     if slot.occupied is not True:
         return "." if slot.occupied is False else "?"
     assert slot.broken is not None
-    letter = {Rim.GREEN: "G", Rim.RED: "W", Rim.GREY: ""}[slot.rim or Rim.GREY]
+    letter = {Rim.WHITE: "N", Rim.GREEN: "G", Rim.RED: "W", Rim.GREY: ""}[slot.rim or Rim.GREY]
     return f"{slot.count or '?'}{'B' if slot.broken else letter}"
 
 
@@ -120,6 +120,14 @@ def test_broken_gear_on_the_saved_region() -> None:
     assert part is not None
     image[:, 1380:, :3] = part
     check(read_inventory(make_frame(1, 1, GEOMETRY, pixels=image)), GEAR_BROKEN, BROKEN)
+
+
+@pytest.mark.parametrize("name", ["202546-f1464-i256-inventory", "202618-f3399-i256-weapon"])
+def test_repaired_gear_has_a_white_rim(name: str) -> None:
+    """Not seen before the rule for it was made on the first of the two (Issue #267)."""
+    repaired = "1N 1N 1N 1N 1N 1N 1 1N 8 1N"
+    cells = ". . 1N 1N 2N 1N . 5 1N 1N 1N"
+    check(read(DATA / f"screenshots/20270101-{name}-sound.png"), repaired, cells)
 
 
 def test_a_slot_behind_a_tooltip_is_not_known() -> None:

@@ -31,6 +31,7 @@ TOOL_CALLS: dict[str, dict[str, Any]] = {
     "act": {"action": _PAUSE_TAP, **_DECIDED},
     "act_sequence": {"steps": [{"at_ms": 0, "action": _PAUSE_TAP}], **_DECIDED},
     "record_decision": {"kind": "hand_back", **_DECIDED},
+    "read_gear": {},  # Issue #267: refused without a lease like act, here for want of the model
     # Recording only captures (Issue #68); started and stopped again here.
     "start_recording": {"target": "in_game", "session": "s1"},
     "stop_recording": {},

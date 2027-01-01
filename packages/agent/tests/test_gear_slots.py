@@ -29,6 +29,8 @@ TILES = (
     "ore_93",
     "ore_717",
     "potion_1",
+    "new_pick_1",
+    "new_weapon_1",
 )
 PARCHMENT = (123, 146, 179)
 FIRST = (1587, 537)
@@ -82,6 +84,8 @@ def read(image: Picture) -> Inventory | None:
         ("ore_93", False, Rim.GREY, 93),
         ("ore_717", False, Rim.GREY, 717),
         ("potion_1", False, Rim.GREY, 1),
+        ("new_pick_1", False, Rim.WHITE, 1),
+        ("new_weapon_1", False, Rim.WHITE, 1),
     ],
 )
 def test_an_item_is_read(name: str, broken: bool, rim: Rim, count: int) -> None:

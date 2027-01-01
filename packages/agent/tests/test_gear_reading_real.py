@@ -1,5 +1,5 @@
 """The loadout from the four real details panels of 2027-01-01 (Issue #265). Skipped without them or
-without the `ocr` dependency group. All four show broken equipment."""
+without the `ocr` dependency group. Those four show broken equipment."""
 
 import importlib.util
 import os
@@ -36,6 +36,24 @@ def panel(name: str, corner: tuple[int, int]) -> Frame:
     pixels = np.zeros((GEOMETRY.height, GEOMETRY.width, 4), dtype=np.uint8)
     pixels[y : y + part.meta.height, x : x + part.meta.width] = part.pixels
     return make_frame(1, 1, GEOMETRY, pixels)
+
+
+@pytest.mark.parametrize(
+    ("name", "power"), [("202552-f1823-i256-armour", 1117), ("202618-f3399-i256-weapon", 1032)]
+)
+def test_repaired_equipment_is_read_as_well(name: str, power: int) -> None:
+    """Not looked at until the rules were done (Issue #267); only the durability was not read."""
+    frame = panel(f"{name}-sound", (0, 0))
+    if importlib.util.find_spec("onnxruntime") is None:
+        pytest.skip("the ocr dependency group is not installed (uv run --group ocr)")
+    recognizer = load_recognizer(ROOT, Path(__file__).resolve().parents[3] / MANIFEST_PATH)
+    details = read_details(frame, recognizer)
+    assert details is not None
+    assert details.text is not None
+    assert (details.text.power, details.text.durability) == (power, 100)
+    reading = read_item(details)
+    assert reading.problem is None
+    assert set(reading.chosen.values()) <= {s.id for s in WORN.skills}
 
 
 def test_the_real_panels_give_what_is_worn() -> None:
