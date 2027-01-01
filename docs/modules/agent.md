@@ -335,7 +335,7 @@ for pixels, at_s in frames:
 
 ### 护甲、头盔、鞋子的技能（`policy/armour`，#246，默认关）
 
-`DefenceParams.armour` 打开时才用，现在没有入口打开它：三个技能还没有在游戏里按过，效果只来自公开数据（`docs/game/combat.md`“R、D、F、药水和食物”）。
+`DefenceParams.armour` 打开时才用，现在没有入口打开它：三个技能还没有在游戏里按过，只读过它们的说明（`docs/game/combat.md`“R、D、F、药水和食物”）。
 
 1. 走得出去：和以前一样走，不用技能。
 2. 走来不及、按 F 加速后来得及：F 和点地面作为一次输入发出（和 W 一样，键在前，120 毫秒后点击）。
