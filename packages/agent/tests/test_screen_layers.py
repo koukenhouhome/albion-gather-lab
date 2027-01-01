@@ -185,6 +185,26 @@ def test_the_inventory_occludes_from_the_moment_it_opens(dx: int, dy: int) -> No
     assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
 
 
+def left_panel(image: Pixels) -> None:
+    """A panel on the left: parchment over the HUD, and its close button."""
+    paint(image, 10, 10, 388, 980, BEIGE)
+    image[18:46, 359:387, :3] = reference("left_panel_close.png")
+
+
+def test_a_panel_on_the_left_occludes_and_its_parchment_is_no_name_plate() -> None:
+    image = in_game()
+    left_panel(image)
+    assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
+    frame = make_frame(1, 1, GEOMETRY, image)
+    assert not screen.NAME_PLATE.holds(screen.NAME_PLATE.measure(frame))
+
+
+def test_parchment_without_the_close_button_is_not_a_panel() -> None:
+    image = in_game()
+    paint(image, 10, 10, 388, 980, BEIGE)  # sand
+    assert classify(image) == (VISIBLE, IN_GAME, OPERABLE)
+
+
 def test_sand_is_neither_the_inventory_nor_the_map() -> None:
     # It has the colour of parchment and of the map's search box (#70).
     image = in_game()

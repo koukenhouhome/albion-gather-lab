@@ -11,8 +11,9 @@ character banner's threshold and the zone map's button column (#60) were tuned o
 `state_obs_tune_v3` and `state_obs_tune_v4`, which add the #46 and #60 frames, and the cast bar's
 icon (#69), the target plate's edge (#126) and the combat glow (#134) on `state_obs_tune_v5`, the
 Esc menu's arrow (#169), the world map's globe and the inventory's title (#70) on
-`state_obs_tune_v6`. The button column, the cast bar's icon, the target plate's edge, the Esc menu's
-arrow, the globe and the title are compared with a reference picture (ADR 0012, decision 1, revised
+`state_obs_tune_v6`, and the left panel's close button (#253) on three pictures of 2027-01-01. The
+button column, the cast bar's icon, the target plate's edge, the Esc menu's arrow, the globe, the
+title and the close button are compared with a reference picture (ADR 0012, decision 1, revised
 2026-12-22).
 
 Confidence says how sure an element is of its own verdict: 0.5 at the threshold, rising to 1.0 at
@@ -46,7 +47,8 @@ CHANNELING: Final = "channeling"
 respawn, casting a spell or any bar not seen yet (#69, decision 2). The character is busy; input
 would break the bar off."""
 OCCLUDED: Final = "occluded"
-"""A panel or menu covers part of the picture: a map (M or N), the inventory or the Esc menu."""
+"""A panel or menu covers part of the picture: a map (M or N), the inventory, a panel on
+the left or the Esc menu."""
 ENGAGED: Final = "engaged"
 """A target frame is shown next to the portrait, or the portrait glows because the player is in a
 fight (#134). Either way the decision layer must not carry on gathering (Issue #45, observation
@@ -191,10 +193,35 @@ _TITLE_REACH: Final = 30
 """How far from its place the title is looked for: see `INVENTORY`."""
 
 
-NAME_PLATE: Final = Feature(
-    "hud_name_plate", (ClientRect(92, 22, 96, 16),), _share(_BEIGE), 0.5, 0.12, 0.83
+_CLOSE_RECT: Final = ClientRect(359, 18, 28, 28)
+_CLOSE: Final = _load_reference("left_panel_close.png", _CLOSE_RECT)
+"""The round close button at the top right of a panel on the left, in grey, cut at `_CLOSE_RECT`
+from `screenshots/20270101-174338-f8023-i246-loadouts.png` (#253)."""
+
+
+LEFT_PANEL: Final = Feature(
+    "left_panel", (ClientRect(329, 0, 88, 76),), _likeness_near(_CLOSE), 0.75, 0.56, 1.0
 )
-"""The beige name plate next to the portrait (top left): the in-game HUD is up."""
+"""A panel on the left, which covers the player's and the target's frames, told by its close button.
+
+Seen with the loadouts (key L) only, on three pictures of one run of 2027-01-01, all 1.00. Their
+parchment read 0.96 as the player's name plate. Without the panel the 903 frames of
+`state_obs_tune_v6` and 859 of recordings and runs read at most 0.56. The button and not the title
+is looked for, because other panels of this width probably have it at the same place; that has not
+been seen. It is looked for a little round its place, as the inventory overshoots when it opens;
+the opening of this one has not been seen."""
+NAME_PLATE: Final = Feature(
+    "hud_name_plate",
+    (ClientRect(92, 22, 96, 16),),
+    _share(_BEIGE),
+    0.5,
+    0.12,
+    0.83,
+    gate=Gate(LEFT_PANEL, holds=False),
+)
+"""The beige name plate next to the portrait (top left): the in-game HUD is up.
+
+Not read under a panel on the left, whose parchment has the same colour (#253)."""
 WORLD_MAP: Final = Feature("world_map_globe", (_GLOBE_RECT,), _likeness(_GLOBE), 0.6, 0.04, 1.0)
 """The full-screen world map (key M), told by the globe at its top left.
 
@@ -539,7 +566,7 @@ def _thresholds(features: tuple[Feature, ...]) -> str:
     return ", ".join(f"{feature.name} >= {feature.threshold}" for feature in features)
 
 
-OVERLAYS: Final = (WORLD_MAP, REGION_MAP, INVENTORY, ESC_MENU)
+OVERLAYS: Final = (WORLD_MAP, REGION_MAP, INVENTORY, LEFT_PANEL, ESC_MENU)
 ENGAGEMENT: Final = (TARGET_PLATE, COMBAT_GLOW)
 """Either one means `engaged`: on 2026-12-20 a target frame was missing for a moment in the middle
 of a fight (`recordings/i60/s11-01` frame 2510), and the guard saw nothing (#134)."""
@@ -615,7 +642,9 @@ def client_layer() -> Layer[Scene]:
             State(name=LOADING, elements=(present(LETTERBOX), present(PICTURE_SHOWN))),
             State(
                 name=IN_GAME,
-                elements=(any_present("hud_or_map", (NAME_PLATE, WORLD_MAP, REGION_MAP)),),
+                elements=(
+                    any_present("hud_or_map", (NAME_PLATE, WORLD_MAP, REGION_MAP, LEFT_PANEL)),
+                ),
                 below=game_layer(),
             ),
         ),
