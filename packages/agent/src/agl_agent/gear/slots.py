@@ -118,6 +118,9 @@ _GLOW: Final = 90
 """How much redder than green the strip just outside a tile is when the item is broken: at least
 113 on broken items, at most 29 on others."""
 _NO_GLOW: Final = 55
+_SHADE: Final = 5
+"""Parchment in a tile's shadow is at least this much redder than green (8 measured); a tooltip or
+the white border of a tile under the pointer is not."""
 _BARE_SPREAD: Final = 6.0
 """The standard deviation per channel inside an empty cell: at most 3; of an item at least 20."""
 
@@ -129,8 +132,10 @@ _PLACES: Final = {1: (7,), 2: (4, 10), 3: (2, 7, 13)}
 """By how many figures there are: where each place begins in `_TEXT`. Three are drawn smaller."""
 _DARK: Final = 100
 """The number's pixels are brighter than this in every channel, and the badge is not."""
-_LIT: Final = 170
-"""Right of the number, a pixel brighter than this belongs to something else."""
+_LIT_AFTER: Final = 145
+_LIT_BEFORE: Final = 170
+"""Next to the number, a pixel brighter than this belongs to another figure. On the left the
+badge's own edge reads up to 147, on the right up to 137 (the mount while it is out)."""
 _LIKE: Final = 0.9
 """A place less alike than this is no figure."""
 _CLEAR: Final = 0.05
@@ -251,6 +256,8 @@ def _broken(frame: Frame, x: int, y: int, rim: Rim) -> bool | None:
     ]
     if max(glows) >= _GLOW:
         return True if rim is Rim.RED else None
+    if rim is Rim.RED and min(glows) < _SHADE:
+        return None  # covered, so a glow would not show
     return False if max(glows) <= _NO_GLOW else None
 
 
@@ -268,8 +275,10 @@ def read_count(text: NDArray[np.uint8]) -> int | None:
 def _read_places(text: NDArray[np.uint8], count: int) -> int | None:
     characters, pictures = _figures()[count == 3]
     starts = _PLACES[count]
-    # Nothing may be written right of the last place; left of the first, pictures of items show.
-    if int(text[:, starts[-1] + _FIGURE + 1 :].max()) > _LIT:
+    # A longer number is none of these. Left of a single figure, pictures of items may show.
+    before = text[:, starts[0] - 2 : starts[0]]
+    after = text[:, starts[-1] + _FIGURE + 1 :]
+    if int(after.max()) > _LIT_AFTER or (count > 1 and int(before.max()) > _LIT_BEFORE):
         return None
     number = ""
     for start in starts:

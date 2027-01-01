@@ -126,6 +126,19 @@ def test_a_covered_slot_is_not_known(name: str) -> None:
     assert (slot.occupied, slot.broken, slot.count) == (None, None, None)
 
 
+@pytest.mark.parametrize("name", ["worn_pick_1", "broken_hammer_2"])
+def test_a_red_rim_with_covered_edges_may_be_broken(name: str) -> None:
+    image = panel(r1c1=name)
+    x, y = FIRST[0] + 81, FIRST[1] + 81
+    image[y - 40 : y + 40, x + 36 : x + 40, :3] = 25
+    image[y + 36 : y + 40, x - 40 : x + 40, :3] = 25
+    found = read(image)
+    assert found is not None
+    assert found.cells is not None
+    slot = found.cells[1][1]
+    assert (slot.occupied, slot.broken, slot.rim) == (True, None, Rim.RED)
+
+
 def test_a_cut_off_cell_is_empty_or_not_known() -> None:
     found = read(panel(r5c1="pick_5"))
     assert found is not None
@@ -197,3 +210,15 @@ def test_what_is_no_number_is_not_known() -> None:
     assert read_count(np.full_like(text, 255)) is None
     noise = np.random.default_rng(3).integers(0, 255, text.shape, dtype=np.uint8)
     assert read_count(noise) is None
+
+
+def test_four_figures_are_not_read_as_fewer() -> None:
+    """Made of the small figures, five pixels apart; no such badge has been seen."""
+    known = dict(badges())
+    figures = {"6": (known[960], 7), "7": (known[771], 2), "1": (known[771], 13)}
+    text = np.full((11, 21), 60, dtype=np.uint8)
+    for place, character in enumerate("6771"):
+        source, start = figures[character]
+        x = 5 * place
+        text[:, x : x + 6] = np.maximum(text[:, x : x + 6], source[:, start : start + 6])
+    assert read_count(text) is None
