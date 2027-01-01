@@ -2,8 +2,9 @@
 
 The panel always stands in the same place. Its skills are rows of round cells at fixed distances;
 only the height of the first row differs a little between items, and the content can be scrolled,
-so the rows are searched for along the columns of the cells. Cells, the chosen one and locks are told by
-their shapes, without a text recogniser; only `ItemText` needs one (docs/modules/gear-details.md).
+so the rows are searched for along the columns of the cells. Cells, the chosen one and locks are
+told by their shapes, without a text recogniser; only `ItemText` needs one
+(docs/modules/gear-details.md).
 
 Nothing here sends input. `UNEQUIP_RECT` is the button that takes the item off: whoever clicks in
 the panel must keep out of it.
