@@ -29,7 +29,7 @@ def noise(seed: int) -> Pixels:
 
 
 def test_every_element_that_looks_at_the_picture_names_its_features() -> None:
-    assert len(FEATURES) == 13
+    assert len(FEATURES) == 14
     for state, element in elements():
         assert bool(element.features) == element.uses_frame, (state, element.name)
 
