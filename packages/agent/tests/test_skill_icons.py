@@ -142,11 +142,11 @@ def test_with_broken_equipment_no_skill_can_be_used() -> None:
     picture = cv2.imread(str(Path(skill_bar.__file__).with_name("broken_equipment.png")))
     assert picture is not None
     image = all_six(0)
-    image[882:966, 912:976, :3] = picture
+    image[880:970, 910:1016, :3] = picture
     assert look_at(image).busy == BROKEN
     worn = picture.copy()
     worn[..., 1] = worn[..., 2]  # yellow: worn, but it works
-    image[882:966, 912:976, :3] = worn
+    image[880:970, 910:1016, :3] = worn
     assert look_at(image).busy is None
 
 

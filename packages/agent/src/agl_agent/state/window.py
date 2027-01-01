@@ -98,7 +98,7 @@ WINDOW: Final = Layer[Scene](
     ),
 )
 
-GAME_TREE: Final = StateTree[Scene](version=13, root=WINDOW)
+GAME_TREE: Final = StateTree[Scene](version=14, root=WINDOW)
 """Version history: 1 (Issue #44) the window layer only; 2 (Issue #45) the client and game
 layers below `visible` (`agl_agent.state.screen`); 3 (Issue #45 review) a target frame wins
 over gathering and panels, the inventory is seen by a margin items never cover; 4 (Issue #60) the
@@ -109,7 +109,8 @@ by the cast bar's icon; 9 (Issue #126) the target plate is read only where its l
 (Issue #134) the glow round the portrait also means `engaged`, and the combat layer below it tells
 `selected` from `fighting`; 11 (Issue #169) the Esc menu by its arrow or its text, not
 its dark grey; 12 (Issue #220) the login and character banners only by red without blue; 13 (Issue
-#70) the world map by its globe and the inventory by its title."""
+#70) the world map by its globe and the inventory by its title; 14 (Issue #253) a panel on the left
+occludes, and its parchment is not the name plate."""
 
 
 def has_picture(path_states: tuple[str, ...]) -> bool:

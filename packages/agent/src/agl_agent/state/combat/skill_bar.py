@@ -33,7 +33,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from agl_agent.state.combat.cooldown import read_seconds
-from agl_agent.state.combat.equipment import equipment_broken
+from agl_agent.state.combat.equipment import Condition, Piece, look_at_equipment
 from agl_agent.state.feature import ClientRect
 from agl_agent.state.screen import CALIBRATED_SIZE, GATHER_ICON, GATHER_RAIL, OVERLAYS
 from agl_contracts import HudReading, Situation
@@ -74,6 +74,7 @@ REST_COLOUR: Final = 100.0
 CAST_BAR: Final = "a cast bar is up"
 """What `SkillBarLook.busy` says during a cast, also that of getting up after a fall."""
 BROKEN: Final = "the equipment is broken"
+"""What `SkillBarLook.busy` says when the weapon is broken; other pieces stop no attack."""
 REST_ENERGY: Final = 0.5
 """The least share of energy at which the icon is taken as the one at rest."""
 MOUNTED_LIKENESS: Final = 0.8
@@ -240,7 +241,8 @@ def _in_the_way(frame: Frame) -> str | None:
         GATHER_ICON.measure(frame)
     ):
         return CAST_BAR
-    if equipment_broken(frame):  # before the next: without a weapon the same swords are shown
+    # Before the next: without a weapon the same swords are shown.
+    if look_at_equipment(frame)[Piece.MAIN_HAND] is Condition.BROKEN:
         return BROKEN
     if mounted(frame):
         return "the character is mounted"

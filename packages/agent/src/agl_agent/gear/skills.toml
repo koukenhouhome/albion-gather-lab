@@ -1,0 +1,529 @@
+# Every skill that the equipment worn since 2026-12-29 offers (Issue #250). Read by `skills.py`,
+# which says what each field means; docs/modules/gear-skills.md says how to add an item.
+#
+# The numbers are base values, typed in by hand from the public data named below. In the game, damage,
+# absorbed damage, healing of a number of points and energy as a number grow with the item; times,
+# ranges and cooldowns do not. A field that is not known is left out, never guessed.
+
+[data]
+repository = "https://github.com/ao-data/ao-bin-dumps"
+commit = "d277a5cf8a76535f1dccadbf35b36350ae2665aa"
+commit_date = 2026-11-26
+read_on = 2027-01-01
+files = ["items.xml", "spells.xml", "localization.json"]
+
+# --- The items: their skills in the order of the details panel, row by row -------------------------
+
+[[item]]
+id = "T5_MAIN_FIRESTAFF"
+name_zh = "专家级火焰法杖"
+slot = "main_hand"
+skills = [
+    "FIRESTAFFBOLT2",
+    "FIRESTAFFBOLT_AOE",
+    "SEARING_FLAME",
+    "FIRESTAFFIGNITE2_SPREAD",
+    "FIREWALL",
+    "SKILLSHOT_FIREBALL",
+    "FIRECONE",
+    "FIREARTILLERY",
+    "PYROBLAST_SKILLSHOT",
+    "PASSIVE_BURN",
+    "PASSIVE_ENERGYCHANCE_FIRESTAFF",
+    "PASSIVE_CASTINGSPEED_CHANCE_FIRESTAFF",
+    "PASSIVE_SPELLPOWER_CASTER_FIRESTAFF",
+]
+
+[[item]]
+id = "T6_ARMOR_CLOTH_SET2"
+name_zh = "大师级牧师长袍"
+slot = "chest"
+skills = [
+    "OUTOFCOMBATHEAL",
+    "FROSTSHIELD",
+    "LIFESAVIOR",
+    "PASSIVE_ARMOR_INCREASED_DAMAGE",
+    "PASSIVE_ARMOR_INCREASED_CASTSPEED",
+    "PASSIVE_ARMOR_REDUCED_ENERGYCOST",
+]
+
+[[item]]
+id = "T6_HEAD_CLOTH_SET2"
+name_zh = "大师级牧师风帽"
+slot = "head"
+skills = [
+    "ENERGY_BARRIER",
+    "PBAOE_KNOCKBACK",
+    "ICEBLOCK2",
+    "PASSIVE_INCREASED_DAMAGE",
+    "PASSIVE_CASTSPEED",
+    "PASSIVE_REDUCED_ENERGYCOST",
+]
+
+[[item]]
+id = "T6_SHOES_PLATE_SET1"
+name_zh = "大师级士兵长靴"
+slot = "shoes"
+skills = [
+    "DODGE",
+    "SPRINTHOT",
+    "WANDERLUST",
+    "PASSIVE_MAXLOAD_SHOES",
+    "PASSIVE_MR_AR",
+    "PASSIVE_CCDURATION",
+    "PASSIVE_INCREASED_CCR",
+]
+
+# --- Fire staff, Q ---------------------------------------------------------------------------------
+
+[[skill]]
+id = "FIRESTAFFBOLT2"
+name_zh = "火焰箭"
+key = "q"
+uses = ["damage"]
+aims = ["target"]
+cast_s = 0.8
+cooldown_s = 0
+energy = 3
+range_m = 13
+amounts = [
+    { what = "damage", base = 62, scales = true },
+    { what = "damage", base = 4, scales = true, times = 4, first_s = 0.3, every_s = 1, stacks = 5 },
+]
+sources = ["data", "screenshots/20261229-214432-f64742-skill-q-tooltip.png"]
+
+[[skill]]
+id = "FIRESTAFFBOLT_AOE"
+name_zh = "烈火燎原"
+key = "q"
+uses = ["area_damage"]
+aims = ["ground"]
+cast_s = 0.5
+cooldown_s = 4
+energy = 6
+range_m = 15
+radius_m = 3
+duration_s = 4
+amounts = [
+    { what = "damage", base = 70, scales = true },
+    { what = "damage", base = 55, scales = true, times = 8, first_s = 0.15, every_s = 0.5, against = "players" },
+    { what = "damage", base = 20, scales = true, times = 8, first_s = 0.15, every_s = 0.5, against = "mobs" },
+]
+note = "The ground burns for duration_s and hurts whoever stands on it."
+sources = ["data", "screenshots/20270101-174220-f3332-i246-weapon-hover-q2.png"]
+
+[[skill]]
+id = "SEARING_FLAME"
+name_zh = "灼热烈焰"
+key = "q"
+uses = ["damage"]
+aims = ["direction"]
+cast_s = 0.3
+cooldown_s = 1.5
+energy = 5
+range_m = 18
+amounts = [
+    { what = "damage", base = 99, scales = true },
+    { what = "damage", base = 11, scales = true, times = 4, first_s = 1, every_s = 1 },
+    { what = "damage", base = 200, scales = true, when = "the 4th in a row, instead of the 99" },
+]
+note = "Hits the first enemy in its way. Each hit within 5 s of the last one carries the row on; the 4th casts in 0.4 s and reaches 20 m."
+sources = ["data"]
+
+# --- Fire staff, W ---------------------------------------------------------------------------------
+
+[[skill]]
+id = "FIRESTAFFIGNITE2_SPREAD"
+name_zh = "火焰冲击"
+key = "w"
+uses = ["area_damage", "mobility"]
+aims = ["target", "self"]
+cast_s = 0
+cooldown_s = 12
+energy = 8
+range_m = 11
+radius_m = 5
+amounts = [
+    { what = "damage", base = 40, scales = true, when = "at an enemy, to that one only" },
+    { what = "damage", base = 140, scales = true, first_s = 1.6 },
+    { what = "move_speed", base = 0.6, unit = "share", for_s = 1.6, when = "on yourself" },
+]
+note = "On an enemy, an ally or yourself: bursts there after 1.6 s and hurts the enemies around."
+sources = ["data"]
+
+[[skill]]
+id = "FIREWALL"
+name_zh = "火墙"
+key = "w"
+uses = ["area_damage", "control"]
+aims = ["direction"]
+cast_s = 0
+cooldown_s = 15
+energy = 15
+range_m = 3
+duration_s = 5
+amounts = [
+    { what = "damage", base = 36.34, scales = true, times = 4, every_s = 1 },
+    { what = "flee", base = 0.5, unit = "seconds", scales = false },
+]
+note = "A wall 14 m wide, 3 m in front of you. It burns whoever touches it. Creatures flee only once."
+sources = ["data"]
+
+[[skill]]
+id = "SKILLSHOT_FIREBALL"
+name_zh = "狂怒火光"
+key = "w"
+uses = ["area_damage"]
+aims = ["direction"]
+cast_s = 0.4
+cooldown_s = 20
+energy = 16
+range_m = 22
+radius_m = 5
+amounts = [
+    { what = "damage", base = 205, scales = true },
+    { what = "damage", base = 21.4, scales = true, times = 3, first_s = 1, every_s = 1 },
+]
+note = "Bursts at the first enemy in its way."
+sources = ["data", "screenshots/20261229-214433-f64850-skill-w-tooltip.png"]
+
+[[skill]]
+id = "FIRECONE"
+name_zh = "火焰波"
+key = "w"
+uses = ["area_damage", "control"]
+aims = ["direction"]
+cast_s = 0
+cooldown_s = 12
+energy = 12
+range_m = 12
+amounts = [
+    { what = "damage", base = 34.6, scales = true, times = 5, every_s = 1 },
+    { what = "damage", base = 70, scales = true, when = "the enemy already burns from one of the Q skills" },
+    { what = "knockback", base = 4, unit = "metres" },
+]
+note = "A cone in front of you."
+sources = ["data"]
+
+[[skill]]
+id = "FIREARTILLERY"
+name_zh = "火炮"
+key = "w"
+uses = ["area_damage"]
+aims = ["target"]
+cast_s = 1.5
+channel_s = 3
+cooldown_s = 15
+energy = 16
+range_m = 18
+radius_m = 3
+duration_s = 6
+amounts = [
+    { what = "damage", base = 55, scales = true, times = 3, every_s = 1.5 },
+    { what = "damage", base = 15, scales = true, every_s = 0.5, stacks = 4, against = "players" },
+    { what = "damage", base = 5.5, scales = true, every_s = 0.5, stacks = 4, against = "mobs" },
+]
+note = "Three orbs while channelling. Each leaves ground that burns for duration_s and hurts every 0.5 s."
+sources = ["data"]
+
+# --- Fire staff, E ---------------------------------------------------------------------------------
+
+[[skill]]
+id = "PYROBLAST_SKILLSHOT"
+name_zh = "炎爆术"
+key = "e"
+uses = ["area_damage", "control"]
+aims = ["target"]
+cast_s = 0
+channel_s = 1.2
+cooldown_s = 15
+energy = 15
+range_m = 15
+radius_m = 4
+amounts = [
+    { what = "damage", base = 140, scales = true, channelled_s = 0 },
+    { what = "damage", base = 240, scales = true, channelled_s = 0.6 },
+    { what = "damage", base = 340, scales = true, channelled_s = 1.2 },
+    { what = "knockback", base = 2.5, unit = "metres", scales = true, channelled_s = 1.2 },
+]
+note = "Bursts at the first enemy in its way."
+sources = ["data", "screenshots/20261229-214435-f64959-skill-e-tooltip.png"]
+
+# --- Fire staff, passive ---------------------------------------------------------------------------
+
+[[skill]]
+id = "PASSIVE_BURN"
+name_zh = "燃烧"
+passive = true
+uses = ["damage"]
+amounts = [{ what = "damage", base = 8.34, times = 3, first_s = 0.5, every_s = 1 }]
+note = "With every basic attack."
+sources = ["data"]
+
+[[skill]]
+id = "PASSIVE_ENERGYCHANCE_FIRESTAFF"
+name_zh = "精力充沛"
+passive = true
+uses = ["energy"]
+amounts = [{ what = "energy", base = 1.24 }]
+note = "With every basic attack."
+sources = ["data"]
+
+[[skill]]
+id = "PASSIVE_CASTINGSPEED_CHANCE_FIRESTAFF"
+name_zh = "狂热施法"
+passive = true
+uses = ["other"]
+amounts = [{ what = "cast_time_cut", base = 0.4, unit = "share", for_s = 3, when = "after every 4 casts" }]
+sources = ["data"]
+
+[[skill]]
+id = "PASSIVE_SPELLPOWER_CASTER_FIRESTAFF"
+name_zh = "暴怒"
+passive = true
+uses = ["other"]
+amounts = [{ what = "damage_bonus", base = 0.1, unit = "share", for_s = 4, when = "after every 5 casts" }]
+sources = ["data"]
+
+# --- Cleric robe, R --------------------------------------------------------------------------------
+
+[[skill]]
+id = "OUTOFCOMBATHEAL"
+name_zh = "愈合伤口"
+key = "r"
+uses = ["heal", "energy"]
+aims = ["self"]
+cast_s = 0
+channel_s = 7
+cooldown_s = 30
+energy = 0
+range_m = 0
+in_combat = false
+amounts = [
+    { what = "heal", base = 0.09, unit = "share_of_max", times = 8, every_s = 1 },
+    { what = "energy", base = 0.075, unit = "share_of_max", times = 8, every_s = 1 },
+    { what = "slow", base = 0.5, unit = "share", scales = false, when = "on yourself, while channelling" },
+]
+note = "Not in combat; taking damage ends it. Walking is allowed."
+sources = ["data"]
+
+[[skill]]
+id = "FROSTSHIELD"
+name_zh = "冰霜护盾"
+key = "r"
+uses = ["shield", "control"]
+aims = ["self"]
+cast_s = 0
+cooldown_s = 40
+energy = 10
+range_m = 0
+duration_s = 8
+amounts = [
+    { what = "resistance", base = 0.3, unit = "share", for_s = 8 },
+    { what = "reflect", base = 0.15, unit = "share", for_s = 8 },
+    { what = "slow", base = 0.4, unit = "share", for_s = 2, when = "whoever hurts you" },
+]
+note = "Softens damage; it absorbs none."
+sources = ["data"]
+
+[[skill]]
+id = "LIFESAVIOR"
+name_zh = "永恒精神"
+key = "r"
+uses = ["immunity"]
+aims = ["self"]
+cast_s = 0
+cooldown_s = 45
+energy_share = 0.15
+range_m = 0
+window_s = 1.5
+duration_s = 3
+amounts = [{ what = "damage_and_heal_bonus", base = 0.2, unit = "share", scales = false, for_s = 3 }]
+note = "The first damage within window_s is taken; then nothing hurts for duration_s. Without it nothing happens."
+sources = ["data", "screenshots/20270101-174306-f6154-i246-hover-r3-full.png"]
+
+# --- Cleric robe, passive --------------------------------------------------------------------------
+
+[[skill]]
+id = "PASSIVE_ARMOR_INCREASED_DAMAGE"
+name_zh = "侵略"
+passive = true
+uses = ["other"]
+amounts = [{ what = "damage_and_heal_bonus", base = 0.08, unit = "share" }]
+sources = ["data"]
+
+[[skill]]
+id = "PASSIVE_ARMOR_INCREASED_CASTSPEED"
+name_zh = "专心"
+passive = true
+uses = ["other"]
+amounts = [{ what = "cast_time_cut", base = 0.1, unit = "share" }]
+sources = ["data"]
+
+[[skill]]
+id = "PASSIVE_ARMOR_REDUCED_ENERGYCOST"
+name_zh = "效率"
+passive = true
+uses = ["energy"]
+amounts = [{ what = "energy_cost_cut", base = 0.12, unit = "share" }]
+sources = ["data"]
+
+# --- Cleric cowl, D --------------------------------------------------------------------------------
+
+[[skill]]
+id = "ENERGY_BARRIER"
+name_zh = "能量护盾"
+key = "d"
+uses = ["shield", "energy"]
+aims = ["self"]
+cast_s = 0
+cooldown_s = 25
+energy = 0
+range_m = 0
+duration_s = 3
+amounts = [
+    { what = "absorb", base = 192, scales = true, for_s = 3 },
+    { what = "energy", base = 0.25, unit = "share_of_missing", scales = false },
+]
+sources = ["data", "screenshots/20270101-174256-f5520-i246-hover-d1.png"]
+
+[[skill]]
+id = "PBAOE_KNOCKBACK"
+name_zh = "力场"
+key = "d"
+uses = ["control", "area_damage"]
+aims = ["self"]
+cast_s = 0
+cooldown_s = 30
+energy = 0
+range_m = 0
+radius_m = 6
+amounts = [
+    { what = "damage", base = 67.42, scales = true },
+    { what = "knockback", base = 9, unit = "metres", scales = false },
+]
+note = "Around yourself; no resistance helps against the push."
+sources = ["data"]
+
+[[skill]]
+id = "ICEBLOCK2"
+name_zh = "寒冰屏障"
+key = "d"
+uses = ["immunity"]
+aims = ["self"]
+cast_s = 0
+channel_s = 4
+cooldown_s = 90
+energy = 0
+range_m = 0
+duration_s = 4
+note = "Nothing else can be done meanwhile, it cannot be ended early, and no healing works. Can be used while stunned or silenced."
+sources = ["data"]
+
+# --- Cleric cowl, passive --------------------------------------------------------------------------
+
+[[skill]]
+id = "PASSIVE_INCREASED_DAMAGE"
+name_zh = "侵略"
+passive = true
+uses = ["other"]
+amounts = [{ what = "damage_and_heal_bonus", base = 0.035, unit = "share" }]
+sources = ["data"]
+
+[[skill]]
+id = "PASSIVE_CASTSPEED"
+name_zh = "专心"
+passive = true
+uses = ["other"]
+amounts = [{ what = "cast_time_cut", base = 0.05, unit = "share" }]
+sources = ["data"]
+
+[[skill]]
+id = "PASSIVE_REDUCED_ENERGYCOST"
+name_zh = "效率"
+passive = true
+uses = ["energy"]
+amounts = [{ what = "energy_cost_cut", base = 0.06, unit = "share" }]
+sources = ["data"]
+
+# --- Soldier boots, F ------------------------------------------------------------------------------
+
+[[skill]]
+id = "DODGE"
+name_zh = "闪避"
+key = "f"
+uses = ["mobility", "immunity"]
+aims = ["ground"]
+cast_s = 0
+cooldown_s = 20
+energy = 0
+range_m = 5
+duration_s = 0.8
+amounts = [{ what = "move_speed", base = 0.4, unit = "share", for_s = 5 }]
+note = "Nothing hurts for duration_s. The leap needs a load below 150 %."
+sources = ["data"]
+
+[[skill]]
+id = "SPRINTHOT"
+name_zh = "恢复活力冲刺"
+key = "f"
+uses = ["mobility", "heal"]
+aims = ["self"]
+cast_s = 0
+cooldown_s = 30
+energy = 0
+range_m = 0
+duration_s = 5
+amounts = [
+    { what = "move_speed", base = 0.8, unit = "share", scales = false, for_s = 5 },
+    { what = "heal", base = 14.4, scales = true, times = 4, first_s = 0.5, every_s = 1 },
+]
+sources = ["data", "screenshots/20270101-174253-f5346-i246-hover-f2.png"]
+
+[[skill]]
+id = "WANDERLUST"
+name_zh = "漫步"
+key = "f"
+uses = ["mobility"]
+aims = ["self"]
+cast_s = 0
+cooldown_s = 60
+energy = 0
+range_m = 0
+amounts = [{ what = "move_speed", base = 0.1, unit = "share", every_s = 1, times = 8, stacks = 8, for_s = 7 }]
+note = "Gets faster every second for 8 steps and stays so for 7 s after the last."
+sources = ["data"]
+
+# --- Soldier boots, passive ------------------------------------------------------------------------
+
+[[skill]]
+id = "PASSIVE_MAXLOAD_SHOES"
+name_zh = "驮兽"
+passive = true
+uses = ["other"]
+amounts = [{ what = "max_load", base = 0.3, unit = "kilograms" }]
+sources = ["data"]
+
+[[skill]]
+id = "PASSIVE_MR_AR"
+name_zh = "强健"
+passive = true
+uses = ["other"]
+amounts = [{ what = "defence", base = 0.025, unit = "share" }]
+sources = ["data"]
+
+[[skill]]
+id = "PASSIVE_CCDURATION"
+name_zh = "威严"
+passive = true
+uses = ["other"]
+amounts = [{ what = "control_time", base = 0.05, unit = "share" }]
+sources = ["data"]
+
+[[skill]]
+id = "PASSIVE_INCREASED_CCR"
+name_zh = "坚韧"
+passive = true
+uses = ["other"]
+amounts = [{ what = "control_resistance", base = 0.1, unit = "share" }]
+sources = ["data"]
