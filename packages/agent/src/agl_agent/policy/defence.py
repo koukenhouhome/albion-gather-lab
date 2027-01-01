@@ -490,6 +490,8 @@ class Defence:
         self._attacked_ns: int | None = None
         """When the agent clicked on a creature, until the fight begins."""
         self._attacked_at: WorldPoint | None = None
+        self._recovered_ns = 0
+        """When it last waited for its health after a fight."""
         self._chosen: FightKey | None = None
         """What was pressed last about a creature the agent chose but does not fight (hunting)."""
         self._vain = 0
@@ -1192,6 +1194,12 @@ class Defence:
         self._blows = waiting
         return tuple(notes)
 
+    def _recovers(self, sight: DefenceSight) -> bool:
+        hp = sight.reading.hp
+        if hp is None or hp.current is None or not hp.maximum:
+            return False
+        return hp.current / hp.maximum < self.params.recover_health
+
     def _settle(self, sight: DefenceSight, now: int) -> Turn:
         snapshot, shift = sight.snapshot, sight.shift
         states = snapshot.states
@@ -1204,28 +1212,25 @@ class Defence:
                 "last one is over",
                 sight,
             )
+        if waited_s < self.params.recover_s and self._recovers(sight):
+            # Walking on might bring it to the next creatures. The picture need not be at rest all
+            # the while: how long it may take for that counts from the end of this (Issue #269).
+            self._still, self._recovered_ns = 0, now
+            return Turn(holds=True)
+        settling_s = (now - max(self._since_ns, self._recovered_ns)) / 1e9
         if transition_cause(snapshot) is None and (OPERABLE in states or GATHERING in states):
             at_rest = (
                 shift is not None and shift.length <= self.params.settle_px and not _aims(sight)
             )
             self._still = self._still + 1 if at_rest else 0
             if self._still < self.params.settle_looks:
-                if waited_s < self.params.settle_timeout_s:
+                if settling_s < self.params.settle_timeout_s:
                     return Turn(holds=True)
                 return self._hand_back(
                     DefenceRule.NOT_SETTLED,
                     f"the picture did not come to rest within {waited_s:.1f} s after the fight",
                     sight,
                 )
-            hp = sight.reading.hp
-            if (
-                waited_s < self.params.recover_s
-                and hp is not None
-                and hp.current is not None
-                and hp.maximum
-                and hp.current / hp.maximum < self.params.recover_health
-            ):
-                return Turn(holds=True)  # walking on might bring it to the next creatures
             why = f"at rest for {self._still} frames"
         else:
             why = f"the picture is {states[-1] if states else 'unknown'}, which gathering handles"

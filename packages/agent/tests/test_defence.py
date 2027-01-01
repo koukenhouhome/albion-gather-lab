@@ -2192,6 +2192,26 @@ def test_a_hunter_rests_after_a_fight_until_it_is_well_again(game: Game, recover
     assert game.defence.mode is DefenceMode.GATHER
 
 
+def test_a_picture_that_moves_while_a_hunter_rests_does_not_end_the_run(game: Game) -> None:
+    """In the game something walked through the picture, 13 s after the fight (Issue #269)."""
+    hunting(game)
+    game.attacked((100, 480))
+    game.look()
+    game.quiet()
+    game.hp = 500
+    still = game.shift
+    for _ in range(8):
+        game.watch(3.0)
+        game.shift = None
+        assert not game.look().finish
+        game.shift = still
+    game.shift, game.hp = None, 2000
+    assert not game.watch(5.0).finish  # the time to come to rest begins only now
+    game.shift = still
+    game.watch(1.0)
+    assert game.defence.mode is DefenceMode.GATHER
+
+
 def test_a_hunter_that_rests_strikes_back(game: Game) -> None:
     hunting(game)
     game.attacked((100, 480))
