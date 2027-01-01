@@ -66,6 +66,7 @@ from agl_agent.motion import Shift, WorldPoint
 from agl_agent.movers import Movers, MoverWatch, Unknown
 from agl_agent.nodes import NodeDetector, RawDetection
 from agl_agent.policy.aim import aim_at, target_stands, turned
+from agl_agent.policy.casts import Casts
 from agl_agent.policy.fight import (
     UNKNOWN_TARGET,
     Errand,
@@ -108,10 +109,11 @@ from agl_agent.state.combat import (
     SkillBarLook,
     SkillState,
 )
-from agl_agent.state.combat.target_bar import selected_bar
+from agl_agent.state.combat.cast_bar import cast_bars
+from agl_agent.state.combat.target_bar import HealthBar, health_bars
 from agl_agent.state.knocked import knocked_down
 from agl_agent.telegraph import FEET as GROUND_FEET
-from agl_agent.telegraph import Telegraph, TelegraphWatcher, way_out
+from agl_agent.telegraph import SQUASH, Telegraph, TelegraphWatcher, way_out
 from agl_agent.terrain import MapKeeper
 from agl_agent.terrain.relief import CHARACTER_AREA
 from agl_agent.watchdog import transition_cause
@@ -135,13 +137,21 @@ HUNT_PX: Final = 650.0
 MAN_PX: Final = 25
 """A man's feet are this much farther below his health bar than `HealthBar.feet` says, which is for
 animals too."""
+LATE_S: Final = 0.7
+"""A walk may take this much longer than reckoned before the agent strikes on regardless."""
 MOVED_PX: Final = 15.0
 """The picture has moved this far: the character walks."""
 WAY_RAD: Final = math.radians(40)
 """Ways closer together than this lead to the same obstacle."""
+NEXT_AREA_NS: Final = 600_000_000
+"""An area that hits so much later than the last one is another one."""
 AREA_FADES_S: Final = 0.5
 """An area still shows for a moment after it has hit: it is not another one."""
-BAR_EVERY_S: Final = 0.4
+FIGHT_COLUMNS: Final = (260, 1660)
+"""Where those in a fight are looked for, in client pixels from the left."""
+SLOW_BAR_EVERY_S: Final = 0.9
+"""While W looks for the target anyway, which takes as long."""
+BAR_EVERY_S: Final = 0.3
 FIGHT_TICK_S: Final = 0.1
 """How often the agent looks while gathering stands still."""
 
@@ -242,7 +252,7 @@ class DefenceParams:
     """How fast it walks on foot."""
     dodge_start_s: float = 0.3
     """From the click until it walks, the way to the server included."""
-    dodge_stuck_s: float = 0.45
+    dodge_stuck_s: float = 0.7
     """This long after the click without having moved: something is in the way there."""
     dodge_tries: int = 3
     """Places tried for one area when clicks are refused."""
@@ -314,6 +324,8 @@ class Dodge:
     reason: str
     expect: str
     takes_s: float
+    far_px: float = 0.0
+    """How far it is, in ground pixels."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,8 +359,8 @@ class DefenceSight:
     skills: SkillBarLook | None = None
     creature: ClientPoint | None = None
     """Where the target stands in the picture, looked for only while W could be used."""
-    danger: Telegraph | None = None
-    """The area a skill is about to hit."""
+    danger: tuple[Telegraph, ...] = ()
+    """The areas that a skill is about to hit; the first one tells most."""
     chat: ChatLine = ChatLine.UNKNOWN
     shift: Shift | None = None
     errand: Errand | None = None
@@ -405,7 +417,9 @@ class Defence:
         self._dodge_way = 0.0
         """in which direction (radians in the picture),"""
         self._dodge_px = 0.0
-        """and how far the picture has moved since."""
+        """how far the picture has moved since (ground pixels),"""
+        self._dodge_far = 0.0
+        """and how far it has to."""
         self._no_way: list[float] = []
         """Directions in which something is in the way here."""
         self._area_over_ns = 0
@@ -837,14 +851,23 @@ class Defence:
             return decisions
         if now >= self._area_over_ns:
             self._dodges = 0
-        self._dodge_px += 0.0 if sight.shift is None else sight.shift.length
+        if sight.shift is not None:
+            self._dodge_px += math.hypot(sight.shift.dx, sight.shift.dy / SQUASH)
         if self._dodge_px >= MOVED_PX:
             self._no_way.clear()
-        walking = self._dodging_ns is not None and now < self._dodging_ns
+        # Until it is out, by how far the picture has moved: a strike would stop it inside. Once the
+        # skill has hit there is nothing left to walk away from.
+        walking = (
+            self._dodging_ns is not None
+            and now < self._dodging_ns
+            and self._dodge_px < self._dodge_far
+            and now < self._area_over_ns - round(AREA_FADES_S * 1e9)
+        )
         stuck = (now - self._dodge_ns) / 1e9 >= params.dodge_stuck_s and self._dodge_px < MOVED_PX
         if walking and stuck:
             self._no_way.append(self._dodge_way)
             self._dodging_ns, walking = None, False
+            self.fight.walked()  # it may have begun to walk after all: strike on in any case
             self._dodges = min(len(self._no_way), params.dodge_tries)
         if self._dodging_ns is not None and not walking:
             self._dodging_ns = None
@@ -862,14 +885,20 @@ class Defence:
         return [*kept, more] if more is not None and free else kept
 
     def _dodge(self, sight: DefenceSight, now: int) -> Note | Dodge | None:
-        danger, params = sight.danger, self.params
-        if danger is None or self._dodges >= params.dodge_tries:
+        params = self.params
+        if not sight.danger or not sight.map_allowed:
             return None
-        if danger.depth(GROUND_FEET.x, GROUND_FEET.y) < 0 or not sight.map_allowed:
+        if all(area.depth(GROUND_FEET.x, GROUND_FEET.y) < 0 for area in sight.danger):
             return None
-        self._area_over_ns = now + round((max(danger.left_s, 0.0) + AREA_FADES_S) * 1e9)
+        danger = sight.danger[0]
+        over_ns = now + round((max(danger.left_s, 0.0) + AREA_FADES_S) * 1e9)
+        if over_ns > self._area_over_ns + NEXT_AREA_NS:
+            self._dodges = 0  # that is the next one already
+        self._area_over_ns = over_ns
+        if self._dodges >= params.dodge_tries:
+            return None
         places: list[tuple[ClientPoint, float]] = []
-        for x, y, far in way_out((danger,), params.dodge_margin_px):
+        for x, y, far in way_out(sight.danger, params.dodge_margin_px):
             on = max(1.0, params.dodge_click_px / far)
             x, y = (
                 GROUND_FEET.x + (x - GROUND_FEET.x) * on,
@@ -899,15 +928,17 @@ class Defence:
             f"{DefenceRule.DODGE_SKILL}: {what}; {far:.0f} px out, to ({at.x}, {at.y})",
             "the character leaves the area before it hits",
             takes_s,
+            far,
         )
 
     def dodge_sent(self, dodge: Dodge, sight: DefenceSight) -> None:
         """The click of a dodge went out."""
         self.dodged += 1
         self._dodges = self.params.dodge_tries  # once for each area, if it does walk
+        self._dodge_far = dodge.far_px
         self._dodge_ns, self._dodge_px = sight.reading.ts.monotonic_ns, 0.0
         self._dodge_way = math.atan2(dodge.at.y - GROUND_FEET.y, dodge.at.x - GROUND_FEET.x)
-        self._dodging_ns = sight.reading.ts.monotonic_ns + round(dodge.takes_s * 1e9)
+        self._dodging_ns = sight.reading.ts.monotonic_ns + round((dodge.takes_s + LATE_S) * 1e9)
         self._clear_blocked()
 
     def _stuck(self, sight: DefenceSight, blocked: str | None, now: int) -> Turn | None:
@@ -1287,12 +1318,15 @@ class DefendingAgent:
         """Since when a node waits to be clicked because it is not known what moves, or the
         player's health."""
         self._hud, self._bar = CombatWatcher("agent"), SkillBar(icons)
-        self._areas = TelegraphWatcher()
+        self._areas, self._casts = TelegraphWatcher(), Casts()
+        self._creatures: tuple[HealthBar, ...] = ()
+        """Those in the fight, where they were seen last."""
         self._caster: ClientPoint | None = None
         """Where the target stood when its bar was last seen: a fire may cover that."""
         self._bar_s = -math.inf
         self._read: (
-            tuple[FrameRef, HudReading, SkillBarLook, ClientPoint | None, Telegraph | None] | None
+            tuple[FrameRef, HudReading, SkillBarLook, ClientPoint | None, tuple[Telegraph, ...]]
+            | None
         ) = None
         """What the last frame showed: they take each frame once, and the look before a key may be
         the next turn's as well."""
@@ -1501,14 +1535,18 @@ class DefendingAgent:
         shift: Shift | None,
         machine: InterruptedGathering | None,
         again: bool = False,
+        aims: bool = False,
     ) -> DefenceSight:
         """`again`: only to look once more right before an input. Areas are not searched for then:
-        the time that takes would make the picture too old for the key."""
+        the time that takes would make the picture too old for the key. `aims`: it needs to know
+        where the target stands."""
         if self._read is None or self._read[0] != frame.meta.ref:
             reading = self._hud.look(frame, datetime.datetime.now().astimezone()).reading
             skills = self._bar.look(frame, reading)
-            stands = target_stands(frame.pixels, reading, skills)
-            danger = None if again else self._danger(frame, reading, stands)
+            # A search of the picture: right before an input only for W, which needs the direction.
+            search = not again or aims
+            stands = target_stands(frame.pixels, reading, skills) if search else None
+            danger = () if again else self._danger(frame, reading, stands)
             self._read = (frame.meta.ref, reading, skills, stands, danger)
         _, reading, skills, stands, danger = self._read
         return DefenceSight(
@@ -1530,20 +1568,28 @@ class DefendingAgent:
 
     def _danger(
         self, frame: Frame, reading: HudReading, stands: ClientPoint | None
-    ) -> Telegraph | None:
-        """The area of a skill in this frame. Looked for in a fight only."""
+    ) -> tuple[Telegraph, ...]:
+        """The areas a skill is about to hit, by this frame. Looked for in a fight only."""
         if not self.defence.params.dodge or reading.situation is not Situation.FIGHTING:
             self._areas.reset()
-            self._caster = None
-            return None
+            self._casts.reset()
+            self._caster, self._creatures = None, ()
+            return ()
         at_s = frame.meta.ts.monotonic_ns / 1e9
-        if stands is None and at_s - self._bar_s >= BAR_EVERY_S:  # a search, about 25 ms
+        if at_s - self._bar_s >= (
+            BAR_EVERY_S if stands is None else SLOW_BAR_EVERY_S
+        ):  # a search, about 25 ms
             self._bar_s = at_s
-            bar = selected_bar(frame.pixels)
-            stands = None if bar is None else bar.feet
+            found = health_bars(frame.pixels, *FIGHT_COLUMNS)
+            self._creatures = found or self._creatures  # a fire may cover them
+            chosen = [bar.feet for bar in found if bar.selected]
+            if stands is None and len(chosen) == 1:
+                stands = chosen[0]
         if stands is not None:
             self._caster = ClientPoint(x=stands.x, y=stands.y + MAN_PX)
-        return self._areas.see(frame.pixels, at_s, self._caster)
+        area = self._areas.see(frame.pixels, at_s, self._caster)
+        casts = cast_bars(frame.pixels, self._creatures)
+        return self._casts.see(casts, at_s, self._areas.shift, area)
 
     def _carry_out(self, io: DefenceIO, look: Look, turn: Turn, sight: DefenceSight) -> None:
         for decision in turn.decisions:
@@ -1553,7 +1599,10 @@ class DefendingAgent:
                     def still(newest: Look, press: Press = decision) -> str | None:
                         if newest.frame is None:
                             return "no picture"
-                        now = self._see(io, newest, newest.frame, None, self.machine, again=True)
+                        aims = press.at is not None
+                        now = self._see(
+                            io, newest, newest.frame, None, self.machine, again=True, aims=aims
+                        )
                         return self.defence.still(press, sight, now)
 
                     if io.press(

@@ -169,7 +169,7 @@ class Game:
             busy=self.busy,
             skills=self.skills,
             creature=self.creature,
-            danger=self.danger,
+            danger=() if self.danger is None else (self.danger,),
             chat=self.chat,
             shift=self.shift,
             errand=self.errand,
@@ -1841,15 +1841,14 @@ def area(name: str, x: float = FEET.x, y: float = FEET.y, age_s: float = 0.1) ->
 def test_it_walks_out_of_a_skills_area_and_then_strikes_on(game: Game) -> None:
     game.attacked()
     game.look()
-    game.danger = area("thrown circle")
+    game.danger = circle = area("thrown circle")
     game.look()
-    game.shift = Shift(-20, 0)
-    game.watch(0.7)
-    ((_, dodge),) = game.dodges  # once for each area
-    assert game.danger.depth(dodge.at.x, dodge.at.y) <= -15
+    game.danger, game.shift = None, Shift(-20, 0)  # not seen while the picture moves
+    game.watch(0.6)
+    ((_, dodge),) = game.dodges
+    assert circle.depth(dodge.at.x, dodge.at.y) <= -15
     assert dodge.reason.startswith(f"{DefenceRule.DODGE_SKILL}: thrown circle")
     assert len(game.pressed) == 1  # no key while it walks: that would stop it
-    game.danger = None
     game.watch(1)
     assert [key for _, key in game.pressed] == [FightKey.SPACE] * 2
 
@@ -1858,13 +1857,39 @@ def test_when_it_does_not_move_it_tries_another_way(game: Game) -> None:
     game.attacked((1028, 1028))
     game.look()
     game.danger = area("fire circle")
-    game.watch(1.2)  # the picture stands still all the time
+    game.watch(1.6)  # the picture stands still all the time
     ways = [
         math.degrees(math.atan2(dodge.at.y - FEET.y, dodge.at.x - FEET.x))
         for _, dodge in game.dodges
     ]
     assert len(ways) >= 2
     assert abs(math.remainder(ways[1] - ways[0], 360)) >= 39
+
+
+def test_it_strikes_on_only_once_it_is_out(game: Game) -> None:
+    """Seen in the game: the space bar stopped the walk inside the circle, 350 health lost."""
+    game.attacked((1302, 1302))
+    game.look()
+    game.danger = area("thrown circle")
+    game.look()
+    game.danger = None  # the picture moves: nothing is seen on the ground
+    game.shift = Shift(-10, 0)
+    game.watch(1.1)  # 110 of 130 px, later than reckoned
+    assert len(game.pressed) == 1
+    game.watch(0.4)
+    assert len(game.pressed) == 2
+
+
+def test_after_a_walk_that_seemed_stuck_it_strikes_on(game: Game) -> None:
+    """Seen in the game: it stood there for 7.8 s (user, 2027-01-01)."""
+    game.attacked((480, 480))
+    game.look()
+    game.danger = area("strip", x=FEET.x + 200, age_s=0.2)
+    game.look()
+    assert len(game.dodges) == 1
+    game.danger = None
+    game.watch(1.6)  # the picture never moved
+    assert [key for _, key in game.pressed] == [FightKey.SPACE] * 2
 
 
 def test_while_it_walks_it_goes_on(game: Game) -> None:
