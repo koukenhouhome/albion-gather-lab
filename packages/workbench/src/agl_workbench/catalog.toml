@@ -748,6 +748,20 @@ when = "放技能时目标刚好死了，游戏在等你选下一个目标（右
 does = "按 Esc 退出，再继续；倒下、血量是零或聊天框打开时不按"
 params = ["defence.aim_s", "defence.aim_after_s", "defence.aim_tries"]
 
+[rules.defence.dodge_skill]
+group = "defend_effect"
+uses = ["A"]
+when = "地面上显示了人形敌人的技能范围，角色的脚在里面，而且来得及走出去"
+does = "点地面，从最近的出口走出去，走的时候不按键，出去后接着打；点了却没走动，就换一个方向"
+params = ["defence.dodge", "defence.dodge_margin_px", "defence.dodge_click_px", "defence.walk_px_s", "defence.dodge_start_s", "defence.dodge_stuck_s", "defence.dodge_tries"]
+
+[rules.defence.too_late_to_dodge]
+group = "defend_effect"
+uses = ["A"]
+when = "脚在技能范围里，但剩下的时间不够走出去"
+does = "不走，继续打，只记下来"
+params = ["defence.walk_px_s", "defence.dodge_start_s"]
+
 [rules.defence.attack_landed]
 group = "defend_effect"
 uses = ["C"]
@@ -931,6 +945,13 @@ start_health = ["主动开打要血量至少", "%"]
 start_s = ["点了怪以后，最多等多久打起来", "秒"]
 near_px = ["离矿多近算在矿旁边", "像素"]
 hunt_px = ["没有矿时，多近的怪也打（0 是不打）", "像素"]
+dodge = ["是否走出人形敌人的技能范围", ""]
+dodge_margin_px = ["走到技能范围边缘以外多远", "地面像素"]
+dodge_click_px = ["躲技能时点的地方至少离角色多远", "地面像素"]
+walk_px_s = ["步行的速度", "地面像素/秒"]
+dodge_start_s = ["从点击到角色起步要多久", "秒"]
+dodge_stuck_s = ["点击后这么久还没走动，就换方向", "秒"]
+dodge_tries = ["同一个技能最多试几个方向", "次"]
 near_confidence = ["会动的可信度至少", ""]
 watch_s = ["还不知道有没有东西在动时，点矿前最多先看", "秒"]
 tries = ["连续没点成", "次"]

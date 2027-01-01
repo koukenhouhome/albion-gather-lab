@@ -38,7 +38,14 @@ from agl_agent.policy import (
     TargetVerdict,
     WorldPoint,
 )
-from agl_agent.policy.defence import DefenceSight, InterruptedGathering, Press, Turn
+from agl_agent.policy.defence import (
+    DefenceSight,
+    Dodge,
+    InterruptedGathering,
+    Press,
+    Turn,
+    fights_only,
+)
 from agl_agent.policy.loop import TERRAIN_VAR
 from agl_agent.policy.pointer import Under
 from agl_agent.policy.rotation import RotationParams
@@ -46,6 +53,7 @@ from agl_agent.state import GAME_TREE, Scene
 from agl_agent.state.chat import ChatLine, chat_line
 from agl_agent.state.combat import CAST_BAR, Skill, SkillBarLook, SkillLook, SkillState
 from agl_agent.state.combat.testing import Skills, draw_hud
+from agl_agent.telegraph import CATALOGUE, FEET, Telegraph
 from agl_contracts import (
     ClientBox,
     ClientPoint,
@@ -101,11 +109,13 @@ class Game:
     busy: str | None = None
     skills: SkillBarLook | None = None
     creature: ClientPoint | None = None
+    danger: Telegraph | None = None
     chat: ChatLine = ChatLine.CLOSED
     shift: Shift | None = field(default_factory=lambda: Shift(0, 0))
     errand: Errand | None = field(default_factory=lambda: Errand(WorldPoint(0, 0), NODE))
     accepts: bool = True
     clicked_ns: int | None = None
+    dodges: list[tuple[float, Dodge]] = field(default_factory=list[tuple[float, Dodge]])
     pressed: list[tuple[float, FightKey]] = field(default_factory=list[tuple[float, FightKey]])
     notes: list[Note] = field(default_factory=list[Note])
 
@@ -159,6 +169,7 @@ class Game:
             busy=self.busy,
             skills=self.skills,
             creature=self.creature,
+            danger=self.danger,
             chat=self.chat,
             shift=self.shift,
             errand=self.errand,
@@ -172,6 +183,10 @@ class Game:
         for decision in turn.decisions:
             if isinstance(decision, Note):
                 self.notes.append(decision)
+            elif isinstance(decision, Dodge):
+                self.dodges.append((round(self.now, 1), decision))
+                if self.accepts:
+                    self.defence.dodge_sent(decision, sight)
             elif self.accepts:
                 self.pressed.append((round(self.now, 1), decision.key))
                 self.defence.key_sent(decision, sight)
@@ -588,6 +603,12 @@ class FakeWorld:
     def under(self, at: ClientPoint) -> Under:
         near = self.enemy is not None and math.hypot(at.x - self.enemy.x, at.y - self.enemy.y) < 60
         return Under.ENEMY if near else Under.GROUND
+
+    def walk(self, look: Look, at: ClientPoint, decision: str, reason: str, expect: str) -> bool:
+        if self.under(at) is not Under.GROUND:
+            return False
+        self.log.append(f"walk {reason.split(':')[0]}")
+        return True
 
     def attack(
         self,
@@ -1807,3 +1828,113 @@ def test_the_whole_loop_finds_the_target_and_sends_w_at_it() -> None:
     at = world.aimed[0]
     assert at.x > 1200
     assert abs(at.y - 500) < 25
+
+
+# --- out of a skill's way (#241) ---------------------------------------------------------------
+
+
+def area(name: str, x: float = FEET.x, y: float = FEET.y, age_s: float = 0.1) -> Telegraph:
+    skill = next(found for found in CATALOGUE if found.name == name)
+    return Telegraph(skill, x, y, 180, 0.8, age_s)
+
+
+def test_it_walks_out_of_a_skills_area_and_then_strikes_on(game: Game) -> None:
+    game.attacked()
+    game.look()
+    game.danger = area("thrown circle")
+    game.look()
+    game.shift = Shift(-20, 0)
+    game.watch(0.7)
+    ((_, dodge),) = game.dodges  # once for each area
+    assert game.danger.depth(dodge.at.x, dodge.at.y) <= -15
+    assert dodge.reason.startswith(f"{DefenceRule.DODGE_SKILL}: thrown circle")
+    assert len(game.pressed) == 1  # no key while it walks: that would stop it
+    game.danger = None
+    game.watch(1)
+    assert [key for _, key in game.pressed] == [FightKey.SPACE] * 2
+
+
+def test_when_it_does_not_move_it_tries_another_way(game: Game) -> None:
+    game.attacked((1028, 1028))
+    game.look()
+    game.danger = area("fire circle")
+    game.watch(1.2)  # the picture stands still all the time
+    ways = [
+        math.degrees(math.atan2(dodge.at.y - FEET.y, dodge.at.x - FEET.x))
+        for _, dodge in game.dodges
+    ]
+    assert len(ways) >= 2
+    assert abs(math.remainder(ways[1] - ways[0], 360)) >= 39
+
+
+def test_while_it_walks_it_goes_on(game: Game) -> None:
+    game.attacked((1028, 1028))
+    game.look()
+    game.danger = area("fire circle")
+    game.look()
+    game.shift = Shift(-20, 0)
+    game.watch(0.7)
+    assert len(game.dodges) == 1
+
+
+def test_outside_the_area_it_strikes_on(game: Game) -> None:
+    game.attacked()
+    game.danger = area("circle around itself", x=FEET.x + 140)
+    game.watch(2)
+    assert not game.dodges
+    assert len(game.pressed) == 1
+
+
+def test_too_late_it_stands_and_strikes(game: Game) -> None:
+    game.attacked()
+    game.danger = area("thrown circle", age_s=1.3)
+    game.watch(0.3)
+    assert not game.dodges
+    assert game.pressed
+    assert game.rules.count(DefenceRule.TOO_LATE_TO_DODGE) == 1
+
+
+def test_a_refused_walk_is_tried_elsewhere_a_few_times(game: Game) -> None:
+    game.attacked()
+    game.look()
+    game.accepts = False
+    game.danger = area("thrown circle")
+    game.watch(1)
+    tried = [dodge.at for _, dodge in game.dodges]
+    assert len(tried) == len(set(tried)) == DefenceParams().dodge_tries
+
+
+@pytest.mark.parametrize("hindrance", ["map", "panel", "off"])
+def test_when_it_does_not_walk(game: Game, hindrance: str) -> None:
+    if hindrance == "off":
+        game.defence = Defence(DefenceParams(dodge=False))
+    game.attacked()
+    game.look()
+    game.danger = area("thrown circle")
+    if hindrance == "map":
+        game.map_allowed = False
+    if hindrance == "panel":
+        game.known = False
+    game.watch(0.5)
+    assert not game.dodges
+
+
+def test_a_second_area_after_the_first_is_avoided_as_well(game: Game) -> None:
+    game.attacked((1302, 1302))
+    game.danger = area("thrown circle")
+    game.watch(0.5)
+    game.danger = None
+    game.watch(3)
+    game.danger = area("thrown circle")
+    game.watch(0.5)
+    assert len(game.dodges) == 2
+
+
+def test_a_run_that_only_fights_sees_no_node() -> None:
+    gather, defence = fights_only()
+    assert gather.empty_s == math.inf
+    assert defence.hunt_px > 0
+    found = FakeNodeDetector([RawDetection(0, 0.9, 900, 400, 1000, 500)])
+    agent = DefendingAgent(found, gathers=False)
+    assert agent.params.empty_s == math.inf
+    assert agent.defence.params.hunt_px == defence.hunt_px

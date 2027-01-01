@@ -100,6 +100,8 @@ FIGHT_KEYS: Final[Mapping[FightKey, Key]] = {
     FightKey.CANCEL: key_named("esc"),
 }
 
+WALK_POINTER_S: Final = 0.03
+"""The same before a walk out of a skill's area, where every moment counts."""
 POINTER_S: Final = 0.05
 """How long the pointer rests on a place before it is looked at: the game changes it within 11 to
 17 ms (Issue #201)."""
@@ -135,10 +137,12 @@ class RuleAgentTask:
         quiet_wait_s: float = QUIET_WAIT_S,
         run_minutes: int | None = None,
         self_defence: bool = False,
+        fights_only: bool = False,
         chat: ChatCheck = chat_line,
         pointer: PointerReader = read_pointer,
     ) -> None:
-        """`self_defence` lets it strike back (Issue #140); `chat` replaces the look at the chat
+        """`self_defence` lets it strike back (Issue #140), and with `fights_only` it looks for
+        creatures and gathers nothing (Issue #241); `chat` replaces the look at the chat
         line in tests, `pointer` the one at the mouse pointer."""
         self._workbench = workbench
         self._detector = detector
@@ -149,6 +153,7 @@ class RuleAgentTask:
         """How long to go on gathering on the spot; None: until no node is in view."""
         self._waits_for_quiet = False
         self.self_defence = self_defence
+        self.fights_only = fights_only
         self._chat = chat
         self._pointer = pointer
         self._agent: GatherAgent | DefendingAgent | None = None
@@ -198,6 +203,7 @@ class RuleAgentTask:
                 run_s=run_s,
                 chat=self._chat,
                 icons=self._workbench.fight_shadow.icons,
+                gathers=not self.fights_only,
             )
         else:
             agent = GatherAgent(detector, self._params, tick_s=tick_s, run_s=run_s)
@@ -321,14 +327,16 @@ class WorkbenchIO(DefenceIO):
         result = self._recorded(look, frame, at, click, last_look=why_not)
         return _clicked(result, self._under)
 
-    def point_at(self, look: Look, at: ClientPoint, reason: str) -> Under:
+    def point_at(
+        self, look: Look, at: ClientPoint, reason: str, wait_s: float | None = None
+    ) -> Under:
         frame = look.frame
         if frame is None or look.snapshot.frame is None:
             return Under.UNKNOWN
         why = Click(at, "point at what moves there", reason, "the pointer shows what it is")
         if not self._recorded(look, frame, MouseMove(to=at), why).ok:
             return Under.UNKNOWN
-        self._port.wait(POINTER_S)
+        self._port.wait(POINTER_S if wait_s is None else wait_s)
         return what_is_under(self._pointer())
 
     def attack(
@@ -493,6 +501,41 @@ class WorkbenchIO(DefenceIO):
         broke = result.steps_done > 0 and not result.ok and not aimless
         self._nothing_stuck(result if broke else None)
         return result.ok or aimless
+
+    def walk(self, look: Look, at: ClientPoint, decision: str, reason: str, expect: str) -> bool:
+        """The locks are those of `attack`, but the pointer has to show ground (Issue #241). Every
+        tenth of a second counts, so nothing is looked at twice: that the guard is at work, that
+        fighting is allowed and what the pointer shows is asked right before the click."""
+        if (why := locked()) is not None or not self._self_defence:
+            raise SelfDefenceRefusedError(why or "this run was started without self-defence")
+        self._guard_at_work()
+        self._nothing_stuck()
+        if self.point_at(look, at, reason, WALK_POINTER_S) is not Under.GROUND:
+            return False
+        newest = self.look()
+        frame = newest.frame
+        if frame is None or newest.snapshot.frame is None:
+            return False
+
+        def last_look() -> str | None:
+            if (why := self._guard_at_work()) is not None:
+                return why
+            under = what_is_under(self._pointer())
+            if under is not Under.GROUND:
+                return f"the pointer shows {under.value} there, not ground"
+            return None if self.map_allowed() else "the user has not authorised fighting now"
+
+        result = self._recorded(
+            newest,
+            frame,
+            MouseClick(at=at),
+            Click(at, decision, reason, expect),
+            last_look=last_look,
+            max_frame_age_s=KEY_FRAME_AGE_S,
+        )
+        broke = result.outcome is AuditOutcome.ABORTED and result.reason is not _NO_POINTER
+        self._nothing_stuck(result if broke else None)
+        return result.ok
 
     def _nothing_stuck(self, broken: ExecutionResult | None = None) -> None:
         """Raises `AgentLostInput` when a key is stuck, when a press broke off (`broken`), or when

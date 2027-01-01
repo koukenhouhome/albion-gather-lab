@@ -273,6 +273,8 @@ class AgentStatus(_Status):
     """Nodes the agent judged used up in this run."""
     self_defence: bool
     """Whether this run may strike back when attacked (Issue #140)."""
+    fights_only: bool
+    """Whether this run looks for creatures and gathers nothing (Issue #241)."""
     fights: int
     """Fights in this run, one more for every further creature struck back at in one of them; the
     run has a limit."""

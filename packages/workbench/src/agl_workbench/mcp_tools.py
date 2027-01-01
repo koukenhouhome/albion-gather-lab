@@ -437,6 +437,14 @@ def build_mcp(workbench: Workbench) -> MCPServer:
                 "was gathered for five minutes. Leave out to stop as soon as no node is in view.",
             ),
         ] = None,
+        fights_only: Annotated[
+            bool,
+            Field(
+                description="Gather nothing: walk about near here, look for creatures and fight "
+                "them, until run_minutes are over. Needs self_defence and run_minutes. Only when "
+                "the user asked for it, and while they are there to watch."
+            ),
+        ] = False,
     ) -> AgentStatus:
         """Start the rule agent (Issue #89): it gathers tin nodes in view on its own, as issuer
         'agent', until none is left or something needs the user, then hands back.
@@ -446,8 +454,13 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         It first waits up to 15 s for the keyboard and mouse to be quiet (mode hands_off).
         While it runs, Claude's acquire_input is refused. Watch it with get_status (agent)."""
         try:
-            return workbench.start_agent(self_defence, run_minutes)
-        except (AgentUnavailableError, AgentBusyError, SelfDefenceRefusedError) as error:
+            return workbench.start_agent(self_defence, run_minutes, fights_only)
+        except (
+            AgentUnavailableError,
+            AgentBusyError,
+            SelfDefenceRefusedError,
+            ValueError,
+        ) as error:
             raise ToolError(f"agent not started: {error}") from error
 
     def authorise_fighting(

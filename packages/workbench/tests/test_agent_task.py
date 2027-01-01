@@ -568,3 +568,12 @@ def test_the_page_starts_the_agent_only_with_its_token(
         assert stopped.status_code == 200
         assert "已停止" in stopped.text
         assert "规则 agent" in page.get("/").text
+
+
+@pytest.mark.parametrize(("self_defence", "minutes"), [(False, 5), (True, None)])
+def test_a_run_that_only_fights_needs_self_defence_and_a_length(
+    ready: WorkbenchRig, self_defence: bool, minutes: int | None
+) -> None:
+    with pytest.raises(ValueError, match="only fights"):
+        ready.workbench.start_agent(self_defence, minutes, fights_only=True)
+    assert not ready.workbench.agent_status().running

@@ -713,7 +713,10 @@ class Workbench:
     # --- the agent (Issue #89) -----------------------------------------------------------------
 
     def start_agent(
-        self, self_defence: bool = False, run_minutes: int | None = None
+        self,
+        self_defence: bool = False,
+        run_minutes: int | None = None,
+        fights_only: bool = False,
     ) -> AgentStatus:
         """Start the rule agent; raises `AgentUnavailableError` without a detector and
         `AgentBusyError` while it runs. It takes the lease itself, once its detector is loaded.
@@ -723,7 +726,10 @@ class Workbench:
 
         With `self_defence` it strikes back when attacked (Issue #140); raises
         `SelfDefenceRefusedError`, starting nothing, while that is locked or where it is not
-        allowed."""
+        allowed. With `fights_only` as well it looks for creatures and gathers nothing (Issue #241);
+        raises `ValueError` without `self_defence` and `run_minutes`."""
+        if fights_only and (not self_defence or run_minutes is None):
+            raise ValueError("a run that only fights needs self_defence and run_minutes")
         if run_minutes is not None and not 1 <= run_minutes <= MAX_RUN_MINUTES:
             raise ValueError(f"a run lasts 1 to {MAX_RUN_MINUTES} minutes, not {run_minutes}")
         if self_defence:
@@ -738,6 +744,7 @@ class Workbench:
             self._agent_params,
             tick_s=self._agent_tick_s,
             self_defence=self_defence,
+            fights_only=fights_only,
             run_minutes=run_minutes,
             pointer=self._pointer,
         )
@@ -775,6 +782,7 @@ class Workbench:
             mode=progress.mode,
             nodes_done=progress.nodes_done,
             self_defence=task is not None and task.self_defence,
+            fights_only=task is not None and task.fights_only,
             fights=progress.fights,
             run_minutes=None if task is None else task.run_minutes,
             weight=progress.weight,

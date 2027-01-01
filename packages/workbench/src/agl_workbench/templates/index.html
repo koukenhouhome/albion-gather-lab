@@ -23,7 +23,7 @@
       <button
         type="button"
         hx-post="/agent/start"
-        hx-include="#self-defence, #keep-going, #run-minutes"
+        hx-include="#self-defence, #fights-only, #keep-going, #run-minutes"
         hx-target="#agent-result"
       >
         启动 agent
@@ -56,6 +56,12 @@
       <label>
         <input type="checkbox" id="self-defence" name="self_defence" autocomplete="off" />
         打怪：被攻击时还手，注明不能打玩家的授权里也主动打挡路的（默认关）
+      </label>
+    </p>
+    <p>
+      <label>
+        <input type="checkbox" id="fights-only" name="fights_only" autocomplete="off" />
+        只打怪，不采矿：在附近走动找怪，用上面的时长（要同时勾选“打怪”，默认关）
       </label>
     </p>
     {% if status.agent.self_defence_locked %}
