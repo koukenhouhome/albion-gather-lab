@@ -2,20 +2,22 @@
 
 Advice only: nothing here presses a key or changes a skill. `_TABLE` holds the whole of it: for
 each kind of fight and each key the skills in the order they are wanted, each with its reason. The
-first one that is unlocked is advised, so a skill unlocked later moves up by itself. The reasons are
-in Chinese because they are shown to the user.
+first one that is unlocked and that the fight rules know how to use is advised, so a skill unlocked
+later, or one the rules learn, moves up by itself. The reasons are in Chinese because they are shown
+to the user.
 
 Damage is compared within `skills.toml` only: in the game it grows with the item, by the same factor
 for every skill of that item (docs/modules/gear-skills.md). docs/modules/gear-advice.md says how the
 kinds of fight were told apart in the fight log and how often each came up.
 """
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
-from agl_agent.gear.skills import SkillBook, skill_book
+from agl_agent.gear.skills import GearSkill, SkillBook, skill_book
+from agl_agent.policy.known import rules_use
 from agl_contracts import FightAct, FightDecision, FightKey
 
 KEYS: Final = (
@@ -86,6 +88,8 @@ class Pick:
     reason: str
     better_if_unlocked: tuple[str, ...] = ()
     """Skills that would be wanted more but are locked, the best first."""
+    better_if_used: tuple[str, ...] = ()
+    """The same for skills that the fight rules do not know how to use."""
 
 
 _BOLT: Final = "没有冷却，可以一直放，对一个敌人的持续伤害最高"
@@ -251,22 +255,35 @@ _TABLE: Final[Mapping[Scene, Mapping[FightKey, tuple[tuple[str, str], ...]]]] = 
 
 
 def advise(
-    scene: Scene, unlocked: Collection[str], book: SkillBook | None = None
+    scene: Scene,
+    unlocked: Collection[str],
+    book: SkillBook | None = None,
+    *,
+    used: Callable[[GearSkill], bool] = rules_use,
 ) -> dict[FightKey, Pick]:
     """The skill for every key of `KEYS`. `unlocked` are the ids of the skills that can be chosen
-    now; those that `book` does not describe are left out of account."""
-    known = {skill.id for skill in (book or skill_book()).skills}
-    usable = known.intersection(unlocked)
-    return {key: _pick(_TABLE[scene][key], usable) for key in KEYS}
+    now; those that `book` does not describe are left out of account. `used` says whether whoever
+    fights can use a skill: one that nobody presses is no help, however good it is."""
+    skills = (book or skill_book()).skills
+    usable = {skill.id for skill in skills}.intersection(unlocked)
+    unused = {skill.id for skill in skills if skill.key in KEYS and not used(skill)}
+    return {key: _pick(_TABLE[scene][key], usable, unused) for key in KEYS}
 
 
-def _pick(wanted: tuple[tuple[str, str], ...], usable: Collection[str]) -> Pick:
+def _pick(
+    wanted: tuple[tuple[str, str], ...], usable: Collection[str], unused: Collection[str]
+) -> Pick:
     locked: list[str] = []
+    passed: list[str] = []
     for skill_id, reason in wanted:
-        if skill_id in usable:
-            return Pick(skill_id, reason, tuple(locked))
-        locked.append(skill_id)
-    return Pick(None, "这个键没有适合这种场景、又已经解锁的技能", tuple(locked))
+        if skill_id not in usable:
+            locked.append(skill_id)
+        elif skill_id in unused:
+            passed.append(skill_id)
+        else:
+            return Pick(skill_id, reason, tuple(locked), tuple(passed))
+    why = "这个键没有适合这种场景、已经解锁、战斗规则又会用的技能"
+    return Pick(None, why, tuple(locked), tuple(passed))
 
 
 def scene_of(enemies: Collection[Enemy]) -> Scene | None:
