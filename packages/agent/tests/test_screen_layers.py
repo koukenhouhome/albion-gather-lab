@@ -5,6 +5,8 @@ colours measured on real frames; the real frames themselves are checked in
 `test_screen_layers_real.py`, which needs the local dataset.
 """
 
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import cv2
@@ -34,7 +36,7 @@ from agl_io.testing import GAME_PID, GEOMETRY, HWND, FakeSystem, FakeWindow, mak
 from agl_io.window import ALBION_EXE, Rect, probe_game
 
 # BGR colours taken from real frames.
-BEIGE = (170, 205, 230)  # name plates, inventory parchment, map search box
+BEIGE = (170, 205, 230)  # name plates, inventory parchment, the map's search box
 DEEP_RED = (0, 11, 46)  # login and character banners, the exact paint
 DIMMED_ROCK = (18, 30, 68)  # sunlit red rock behind the reconnect overlay (Issue #220)
 MENU_GREY = (45, 45, 45)  # Esc menu
@@ -153,15 +155,41 @@ def test_the_tin_icon_without_the_bar_is_operable() -> None:
     assert classify(image) == (VISIBLE, IN_GAME, OPERABLE)
 
 
-@pytest.mark.parametrize(
-    "panel",
-    [(1712, 18, 140, 20, BEIGE), (1540, 70, 370, 915, BEIGE)],
-    ids=["map", "inventory"],
-)
-def test_a_panel_occludes(panel: tuple[int, int, int, int, tuple[int, int, int]]) -> None:
+def reference(name: str) -> Pixels:
+    """A reference picture shipped with the package, read as BGR."""
+    picture = cv2.imread(str(Path(screen.__file__).with_name(name)))
+    assert picture is not None
+    return np.asarray(picture, dtype=np.uint8)
+
+
+def nothing(image: Pixels) -> None:
+    """Leaves the picture as it is."""
+
+
+def inventory(image: Pixels, dx: int = 0, dy: int = 0) -> None:
+    """The open inventory, moved by (dx, dy)."""
+    paint(image, 1540 + dx, 70 + dy, 370, 915, BEIGE)
+    image[110 + dy : 142 + dy, 1632 + dx : 1686 + dx, :3] = reference("inventory_title.png")
+
+
+def test_the_world_map_occludes() -> None:
     image = in_game()
-    paint(image, *panel)
+    image[24:66, 24:78, :3] = reference("world_map_globe.png")
     assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
+
+
+@pytest.mark.parametrize(("dx", "dy"), [(0, 0), (-15, -23)], ids=["open", "overshoot"])
+def test_the_inventory_occludes_from_the_moment_it_opens(dx: int, dy: int) -> None:
+    image = in_game()
+    inventory(image, dx, dy)
+    assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
+
+
+def test_sand_is_neither_the_inventory_nor_the_map() -> None:
+    # It has the colour of parchment and of the map's search box (#70).
+    image = in_game()
+    paint(image, 1540, 10, 370, 975, BEIGE)
+    assert classify(image) == (VISIBLE, IN_GAME, OPERABLE)
 
 
 def esc_reference(name: str) -> Pixels:
@@ -206,7 +234,7 @@ def test_a_dark_scene_is_not_the_esc_menu(colour: tuple[int, int, int]) -> None:
 
 def test_the_map_hides_the_hud_but_is_still_in_game() -> None:
     image = blank(GROUND)
-    paint(image, 1712, 18, 140, 20, BEIGE)
+    image[24:66, 24:78, :3] = reference("world_map_globe.png")
     assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
 
 
@@ -297,12 +325,12 @@ def test_a_rock_edge_across_sunlit_sand_is_not_a_target_frame() -> None:
 
 @pytest.mark.parametrize(
     "extra",
-    [(880, 829, 200, 3, RAIL), (1540, 70, 370, 915, BEIGE)],
+    [partial(cast_bar, tin=False), inventory],
     ids=["while-casting", "with-a-panel-open"],
 )
-def test_a_target_frame_wins(extra: tuple[int, int, int, int, tuple[int, int, int]]) -> None:
+def test_a_target_frame_wins(extra: Callable[[Pixels], None]) -> None:
     image = in_game()
-    paint(image, *extra)
+    extra(image)
     target_plate(image)
     assert classify(image) == (VISIBLE, IN_GAME, ENGAGED, SELECTED)
 
@@ -339,16 +367,14 @@ def test_the_glow_with_a_target_frame_is_a_fight() -> None:
 
 @pytest.mark.parametrize(
     "extra",
-    [(0, 0, 0, 0, RAIL), (880, 829, 200, 3, RAIL), (1540, 70, 370, 915, BEIGE)],
+    [nothing, partial(cast_bar, tin=False), inventory],
     ids=["nothing-else", "while-casting", "with-a-panel-open"],
 )
-def test_the_glow_without_a_target_frame_is_a_fight(
-    extra: tuple[int, int, int, int, tuple[int, int, int]],
-) -> None:
+def test_the_glow_without_a_target_frame_is_a_fight(extra: Callable[[Pixels], None]) -> None:
     # recordings/i60/s11-01 frame 2510: a spell's cast bar, the glow, and no target frame.
     image = in_game()
     portrait(image, glow=True)
-    paint(image, *extra)
+    extra(image)
     assert classify(image) == (VISIBLE, IN_GAME, ENGAGED, FIGHTING)
 
 
@@ -368,7 +394,7 @@ def test_the_glow_does_not_count_without_the_name_plate() -> None:
 
 def test_a_full_bag_is_still_occluded() -> None:
     image = in_game()
-    paint(image, 1540, 70, 370, 915, BEIGE)
+    inventory(image)
     paint(image, 1550, 500, 300, 440, (40, 60, 50))  # item icons fill every slot
     assert classify(image) == (VISIBLE, IN_GAME, OCCLUDED)
 
@@ -377,7 +403,7 @@ def test_a_full_bag_is_still_occluded() -> None:
 def test_a_bar_with_a_panel_open_is_unknown(tin: bool) -> None:
     image = in_game()
     cast_bar(image, tin=tin)
-    paint(image, 1540, 70, 370, 915, BEIGE)
+    inventory(image)
     assert classify(image) == (VISIBLE, IN_GAME)
 
 

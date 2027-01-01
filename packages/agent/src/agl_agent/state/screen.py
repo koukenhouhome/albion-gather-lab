@@ -10,9 +10,10 @@ from the field observations of 2026-12-19 and were tuned on the `state_obs_tune_
 character banner's threshold and the zone map's button column (#60) were tuned on
 `state_obs_tune_v3` and `state_obs_tune_v4`, which add the #46 and #60 frames, and the cast bar's
 icon (#69), the target plate's edge (#126) and the combat glow (#134) on `state_obs_tune_v5`, the
-Esc menu's arrow (#169) on `state_obs_tune_v6`. The button column, the cast bar's icon, the target
-plate's edge and the Esc menu's arrow compare a fixed rectangle with a reference picture (ADR 0012,
-decision 1, revised 2026-12-22).
+Esc menu's arrow (#169), the world map's globe and the inventory's title (#70) on
+`state_obs_tune_v6`. The button column, the cast bar's icon, the target plate's edge, the Esc menu's
+arrow, the globe and the title are compared with a reference picture (ADR 0012, decision 1, revised
+2026-12-22).
 
 Confidence says how sure an element is of its own verdict: 0.5 at the threshold, rising to 1.0 at
 the value seen when the thing is clearly there (or clearly not there).
@@ -107,8 +108,6 @@ def _mean_value(parts: tuple[Pixels, ...]) -> float:
 
 
 _BEIGE = Hsv(hue=(8, 25), saturation=(25, 110), value=(170, 255))
-_SEARCH_BEIGE = Hsv(hue=(8, 28), saturation=(40, 140), value=(150, 255))
-_PARCHMENT = Hsv(hue=(8, 25), saturation=(30, 120), value=(150, 255))
 _BANNER_RED = Hsv(hue=(2, 11), saturation=(240, 255), value=(30, 150))
 """The paint of the login and character banners: always BGR (0, 11, 46), with no blue at all. Red
 rock dimmed by the reconnect overlay has some (18, 30, 68), and once passed for a banner under a
@@ -118,7 +117,7 @@ _BLACK = Hsv(hue=(0, 179), saturation=(0, 255), value=(0, 10))
 
 
 def _load_reference(name: str, rect: ClientRect) -> NDArray[np.uint8]:
-    """A grey reference picture cut at `rect`, shipped next to this module."""
+    """A grey reference picture of the size of `rect`, shipped next to this module."""
     file = Path(__file__).with_name(name)
     picture = cv2.imread(str(file), cv2.IMREAD_GRAYSCALE)
     if picture is None:
@@ -136,6 +135,17 @@ def _likeness(reference: NDArray[np.uint8]) -> Read:
         (part,) = parts
         grey = cv2.cvtColor(np.ascontiguousarray(part[..., :3]), cv2.COLOR_BGR2GRAY)
         return float(cv2.matchTemplate(grey, reference, cv2.TM_CCOEFF_NORMED)[0, 0])
+
+    return read
+
+
+def _likeness_near(reference: NDArray[np.uint8]) -> Read:
+    """How alike the best place in the only rectangle, which is larger than the reference, is."""
+
+    def read(parts: tuple[Pixels, ...]) -> float:
+        (part,) = parts
+        grey = cv2.cvtColor(np.ascontiguousarray(part[..., :3]), cv2.COLOR_BGR2GRAY)
+        return cv2.minMaxLoc(cv2.matchTemplate(grey, reference, cv2.TM_CCOEFF_NORMED))[1]
 
     return read
 
@@ -167,14 +177,29 @@ _ESC_QUIT: Final = _load_reference("esc_menu_quit.png", _ESC_QUIT_RECT)
 """The menu's last line, "quit the game", in grey, from the same frame."""
 
 
+_GLOBE_RECT: Final = ClientRect(24, 24, 54, 42)
+_GLOBE: Final = _load_reference("world_map_globe.png", _GLOBE_RECT)
+"""The middle of the globe at the top left of the world map, in grey, cut at `_GLOBE_RECT` from
+`state_obs_tune_v6` frame `20261219-230115-f0-i46-s3-a-occluded-map-01` (#70). The ring and the
+ribbon round it are left out: the map shows through between them."""
+_TITLE_RECT: Final = ClientRect(1632, 110, 54, 32)
+_TITLE: Final = _load_reference("inventory_title.png", _TITLE_RECT)
+"""The inventory's title, the two characters of "背包", in grey, cut at `_TITLE_RECT` from
+`state_obs_tune_v6` frame `20261219-001019-f39984-i45-s1-a-occluded-inventory-01` (#70). The picture
+left of it is the character's own and the number right of it changes."""
+_TITLE_REACH: Final = 30
+"""How far from its place the title is looked for: see `INVENTORY`."""
+
+
 NAME_PLATE: Final = Feature(
     "hud_name_plate", (ClientRect(92, 22, 96, 16),), _share(_BEIGE), 0.5, 0.12, 0.83
 )
 """The beige name plate next to the portrait (top left): the in-game HUD is up."""
-MAP_SEARCH: Final = Feature(
-    "map_search_box", (ClientRect(1712, 18, 138, 18),), _share(_SEARCH_BEIGE), 0.5, 0.09, 0.92
-)
-"""The beige search box at the top right of the full-screen map."""
+WORLD_MAP: Final = Feature("world_map_globe", (_GLOBE_RECT,), _likeness(_GLOBE), 0.6, 0.04, 1.0)
+"""The full-screen world map (key M), told by the globe at its top left.
+
+Up to tree version 12 this was the share of beige in the map's search box. On `state_obs_tune_v6`
+the 36 world map frames read at least 0.925 and the other 867 at most 0.04 (#70)."""
 REGION_MAP: Final = Feature(
     "region_map_buttons",
     (_BUTTONS_RECT,),
@@ -195,10 +220,33 @@ The column is drawn on an opaque panel at a fixed place, whatever the map's drag
 lingers for a frame or two after the map closes, when the name plate is back already; while the
 map is open the name plate is dimmed, so the gate rules those frames out."""
 INVENTORY: Final = Feature(
-    "inventory_panel", (ClientRect(1858, 190, 30, 180),), _share(_PARCHMENT), 0.6, 0.11, 1.0
+    "inventory_panel",
+    (
+        ClientRect(
+            _TITLE_RECT.x - _TITLE_REACH,
+            _TITLE_RECT.y - _TITLE_REACH,
+            _TITLE_RECT.width + 2 * _TITLE_REACH,
+            _TITLE_RECT.height + 2 * _TITLE_REACH,
+        ),
+    ),
+    _likeness_near(_TITLE),
+    0.65,
+    0.48,
+    1.0,
 )
-"""The parchment margin right of the inventory panel's equipment slots (right side): items never
-cover it, so a full bag is still seen (the empty-slot area fills up as ore is gathered)."""
+"""The inventory (right side), told by its title.
+
+Up to tree version 12 this was the share of parchment in the panel's right margin, which sunlit sand
+has too: on 2027-01-01 it read 0.60 and 0.65 with no panel up (workbench runs `20270101-122707-59df`
+frame 17047 and `20270101-134910-cfa6` frame 12683), and the agent handed back both times (#70).
+
+The title is looked for a little round its place, because the panel overshoots when it opens: for a
+moment it is some 3 % larger and the title 15 px left of and 23 px above its place
+(`recordings/i142/s27-01` frame 200, 0.81). On `state_obs_tune_v6` the 30 inventory frames read 1.00
+and the other 873 at most 0.48; the two frames of sand above at most 0.35. The panel is missed in
+the first moment of opening, when it is still small, and while it closes, empty and shrinking: 3
+frames of 267 at 4 frames a second (`recordings/i60`). Where it stands beside a bank or a chest has
+not been seen."""
 
 
 def _esc_menu(parts: tuple[Pixels, ...]) -> float:
@@ -487,11 +535,11 @@ def none_present(name: str, features: tuple[Feature, ...]) -> Element[Scene]:
 
 
 def _thresholds(features: tuple[Feature, ...]) -> str:
-    """The features' thresholds for people to read, e.g. "map_search_box >= 0.5, ..."."""
+    """The features' thresholds for people to read, e.g. "world_map_globe >= 0.6, ..."."""
     return ", ".join(f"{feature.name} >= {feature.threshold}" for feature in features)
 
 
-OVERLAYS: Final = (MAP_SEARCH, REGION_MAP, INVENTORY, ESC_MENU)
+OVERLAYS: Final = (WORLD_MAP, REGION_MAP, INVENTORY, ESC_MENU)
 ENGAGEMENT: Final = (TARGET_PLATE, COMBAT_GLOW)
 """Either one means `engaged`: on 2026-12-20 a target frame was missing for a moment in the middle
 of a fight (`recordings/i60/s11-01` frame 2510), and the guard saw nothing (#134)."""
@@ -567,7 +615,7 @@ def client_layer() -> Layer[Scene]:
             State(name=LOADING, elements=(present(LETTERBOX), present(PICTURE_SHOWN))),
             State(
                 name=IN_GAME,
-                elements=(any_present("hud_or_map", (NAME_PLATE, MAP_SEARCH, REGION_MAP)),),
+                elements=(any_present("hud_or_map", (NAME_PLATE, WORLD_MAP, REGION_MAP)),),
                 below=game_layer(),
             ),
         ),
