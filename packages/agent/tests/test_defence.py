@@ -2208,3 +2208,50 @@ def test_a_run_that_only_fights_does_not_begin_on_a_mount() -> None:
     world = FakeWorld((3.0, draw_hud(skills=Skills.MOUNTED)))
     DefendingAgent(FakeNodeDetector([]), gathers=False, perf_ns=lambda: 0).run(world)
     assert world.log == ["take_input", DefenceRule.ON_A_MOUNT]
+
+
+def choose_a_marmot(game: Game) -> None:
+    """Clicked, but a tree is in between: the target frame stays and no fight begins."""
+    hunting(game)
+    game.skills = READY_BAR
+    strike_first(game)
+    game.target = (20, 20)
+    game.watch(8.5)
+
+
+def test_a_chosen_creature_is_struck_with_space(game: Game) -> None:
+    choose_a_marmot(game)
+    assert not game.watch(2.5).finish
+    assert [key for _, key in game.pressed] == [FightKey.SPACE]
+    game.quiet()  # one blow was enough
+    assert not game.watch(3.0).finish
+    assert game.defence.mode is DefenceMode.GATHER
+
+
+def test_a_chosen_creature_out_of_reach_is_let_go(game: Game) -> None:
+    choose_a_marmot(game)
+    game.watch(4.5)
+    assert [key for _, key in game.pressed] == [FightKey.SPACE, FightKey.CANCEL]
+    game.quiet()
+    assert not game.watch(3.0).finish
+    assert game.defence.mode is DefenceMode.GATHER
+
+
+def test_a_target_that_stays_all_the_same_ends_the_run(game: Game) -> None:
+    choose_a_marmot(game)
+    assert game.watch(9.0).finish
+    assert game.handed_back == DefenceRule.SELECTED_ONLY
+    assert len(game.pressed) == 2
+
+
+def test_keys_about_a_chosen_creature_are_looked_at_again(game: Game) -> None:
+    choose_a_marmot(game)
+    before = game.sight()
+    space, esc = (Press(key, "", "", "") for key in (FightKey.SPACE, FightKey.CANCEL))
+    assert game.defence.still(space, before, game.sight()) is None
+    assert game.defence.still(esc, before, game.sight()) is None
+    game.no_players = False
+    assert game.defence.still(space, before, game.sight()) is not None
+    game.no_players, game.target = True, None
+    assert game.defence.still(space, before, game.sight()) is not None
+    assert game.defence.still(esc, before, game.sight()) is not None  # it would open the menu
