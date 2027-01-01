@@ -211,7 +211,7 @@ def find_fights(
         elif rule == DefenceRule.KNOCKED_DOWN:
             current.knocked_down = True
         elif rule == DefenceRule.RESUME_GATHERING:
-            current.resumed = record
+            current.resumed = current.resumed or record  # later ones follow something else
         elif record.kind is DecisionKind.NODE_DONE:
             if current.resumed is not None and current.ore is None:
                 current.ore = record
