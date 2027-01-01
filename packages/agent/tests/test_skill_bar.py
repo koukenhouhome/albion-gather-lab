@@ -6,13 +6,12 @@ import pytest
 
 from agl_agent.state.combat import SkillBar, SkillBarLook, look_at_hud
 from agl_agent.state.combat.skill_bar import REST_S
-from agl_agent.state.combat.testing import Skills, draw_hud
+from agl_agent.state.combat.testing import Skills, draw_hud, draw_inventory
 from agl_agent.state.combat.tracker import CombatTracker
 from agl_io.capture import Pixels
 from agl_io.testing import GEOMETRY, make_frame
 
 LOOK_S = 0.05
-PARCHMENT = (150, 200, 230)
 RAIL = (220, 220, 220)
 
 
@@ -95,7 +94,7 @@ def test_a_cast_bar_is_in_the_way(watch: Watch) -> None:
 def test_the_inventory_is_in_the_way(watch: Watch) -> None:
     watch.rest()
     image = fight(Skills.READY)
-    image[190:370, 1858:1888, :3] = PARCHMENT
+    draw_inventory(image)
     look = watch.look(image)
     assert look.busy == "a panel is open (inventory_panel)"
     assert look.q_ready is True
