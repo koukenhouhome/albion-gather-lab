@@ -8,8 +8,9 @@ What they do comes from the loadout. With the skills worn now:
 
 Only skills that work on the character itself as soon as the key is pressed are used, so neither
 target nor place is needed: those that make it immune, then those that shield it, and for walking
-away those that make it faster. They cool for long, so they are kept for what walking cannot avoid:
-a skill's area with no time to get out, or blows at low health.
+away those that make it faster. Ice Block is left out: nothing else can be done for its 4 s. They
+cool for long, so they are kept for what walking cannot avoid: a skill's area with no time to get
+out, or blows at low health.
 
 What they do is known from the game's descriptions, not from a fight: nothing has pressed them yet
 (docs/game/combat.md). `DefenceParams.armour` is therefore off.
@@ -62,8 +63,10 @@ class Armour:
         self._sprint: tuple[FightKey, float] | None = None
         for key in ARMOUR_KEYS:
             skill = None if loadout is None else loadout.on(key)
-            if skill is None or Aim.SELF not in skill.aims or skill.cast_s or not skill.in_combat:
+            if skill is None or Aim.SELF not in skill.aims or not skill.in_combat:
                 continue
+            if skill.cast_s or skill.channel_s:
+                continue  # its cast bar would count as something in the way, and nobody strikes
             immune = Use.IMMUNITY in skill.uses
             if skill.window_s is not None:
                 early_s = skill.window_s - WINDOW_SPARE_S

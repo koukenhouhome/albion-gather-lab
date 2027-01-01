@@ -1987,18 +1987,19 @@ def test_it_runs_out_of_an_area_that_walking_leaves_too_late(game: Game) -> None
 
 
 def test_other_armour_skills_are_used_for_what_they_do(game: Game) -> None:
-    """Ice Block on D makes immune as well. A skill that heals outside fights, a push and a leap to
-    a place are nothing against a blow."""
-    armoured(game, Skill.D, loadout=Loadout.of("ICEBLOCK2"))
+    """Frost Shield on R takes a blow, later than Everlasting Spirit would. A skill that heals
+    outside fights, a push, a block that ends the fighting for 4 s and a leap to a place do not."""
+    armoured(game, Skill.R, loadout=Loadout.of("FROSTSHIELD"))
     game.danger = area("thrown circle", age_s=1.2)
     game.look()
-    assert [key for _, key in game.pressed] == [FightKey.SKILL_D]
-    useless = Loadout.of("OUTOFCOMBATHEAL", "PBAOE_KNOCKBACK", "DODGE")
-    armoured(game, Skill.R, Skill.D, Skill.F, loadout=useless)
-    game.danger = area("thrown circle", age_s=1.2)
-    game.look()
-    assert not game.pressed
-    assert not game.dodges
+    assert [key for _, key in game.pressed] == [FightKey.SKILL_R]
+    for push in ("PBAOE_KNOCKBACK", "ICEBLOCK2"):
+        useless = Loadout.of("OUTOFCOMBATHEAL", push, "DODGE")
+        armoured(game, Skill.R, Skill.D, Skill.F, loadout=useless)
+        game.danger = area("thrown circle", age_s=1.2)
+        game.look()
+        assert not game.pressed
+        assert not game.dodges
 
 
 def test_without_a_loadout_only_the_basic_attack_is_left_and_the_log_says_why(game: Game) -> None:
@@ -2010,6 +2011,23 @@ def test_without_a_loadout_only_the_basic_attack_is_left_and_the_log_says_why(ga
     presses = [d for turn in turns for d in turn.decisions if isinstance(d, Press)]
     assert {press.key for press in presses} == {FightKey.SPACE}
     assert "which skills are on the keys is not known" in presses[0].reason
+
+
+def test_a_wide_skill_is_held_back_when_players_may_be_near_after_all(game: Game) -> None:
+    """Flame Blast needs no click, but hurts as far around its target as W does now."""
+    loadout = Loadout.of("FIRESTAFFBOLT2", "FIRESTAFFIGNITE2_SPREAD", "PYROBLAST_SKILLSHOT")
+    fight = FightParams(rotation=RotationParams(loadout=loadout))
+    game.defence = Defence(DefenceParams(fight=fight))
+    game.skills, game.no_players = READY_BAR, True
+    game.attacked()
+    game.look()
+    before = game.sight()
+    press = Press(FightKey.SKILL_W, "w", "attack_skill: W", "it hurts")
+    assert game.defence.still(press, before, game.sight()) is None
+    game.no_players = False
+    assert game.defence.still(press, before, game.sight()) == "W may hurt a player here"
+    pyroblast = replace(press, key=FightKey.SKILL_E)
+    assert game.defence.still(pyroblast, before, game.sight()) is None
 
 
 def test_it_walks_when_there_is_time(game: Game) -> None:

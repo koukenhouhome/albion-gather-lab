@@ -203,6 +203,11 @@ class Rotation:
         """The icons of the skills that need to know where the target stands."""
         return tuple(a.icon for a in self._attacks.values() if a.placed)
 
+    def may_hit_others(self, key: FightKey) -> bool:
+        """Whether the skill is only for places where no player can be attacked."""
+        attack = self._attacks.get(key)
+        return attack is not None and (attack.placed or attack.wide)
+
     def cast_s(self, key: FightKey) -> float:
         """How long a cast of the agent's own may be seen after the key."""
         attack = self._attacks.get(key)

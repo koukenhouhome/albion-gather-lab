@@ -306,6 +306,10 @@ class FightMachine:
         """The icons of the skills for which `FightSight.aim` or `place` is wanted."""
         return self._rotation.placed
 
+    def may_hit_others(self, key: FightKey) -> bool:
+        """Whether this key's skill may hurt a player who stands near the target."""
+        return self._rotation.may_hit_others(key)
+
     @property
     def mode(self) -> FightMode:
         fight = self._fight

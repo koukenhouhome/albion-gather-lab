@@ -817,9 +817,9 @@ class Defence:
             state = SkillState.UNKNOWN if now.skills is None else now.skills.of(skill).state
             if state is not SkillState.READY:
                 return f"{skill.upper()} is not ready any more ({state})"
+        if not now.no_players and (press.at is not None or self.fight.may_hit_others(press.key)):
+            return f"{press.key.upper()} may hurt a player here"
         if press.at is not None:
-            if not now.no_players:
-                return f"{press.key.upper()} may hurt a player here"
             if before.creature is None or now.creature is None:
                 return "where the target stands is not seen any more"
             if turned(before.creature, now.creature):
