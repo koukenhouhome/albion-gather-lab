@@ -54,7 +54,7 @@ book.offered_by("T6_SHOES_PLATE_SET1")  # 一件装备的全部技能，顺序�
    - 引导时间 = 第一次的延迟 +（次数 − 1）× 间隔。
    - 不知道的字段不写，不猜。
 5. 在游戏里把鼠标停在技能上截图，和表对一遍：把截图写进 `sources`，在测试的 `SHOWN` 里加一条。
-6. 新的部位（例如副手、披风）先在 `skills.py` 的 `SLOT_KEYS` 里写明它的键。
+6. 新的部位（例如副手、披风）先在 `skills.py` 里加两处：`SLOT_KEYS` 写明它的键，`GearItem.slot` 加上它的名字。
 7. 运行 `uv run --locked pytest packages/agent/tests/test_gear_skills.py`。
 
 别的等级的同一件装备要另加一段 `[[item]]`（技能可以共用）：低等级可选的技能可能更少。
