@@ -340,7 +340,7 @@ def test_a_lock_on_self_defence_shows(
     client: TestClient, rig: WorkbenchRig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(self_defence, "RELEASED", False)
-    assert "采矿途中自卫：23 条，锁着，现在打不开" in client.get("/systems/state").text
+    assert "采矿途中自卫：24 条，锁着，现在打不开" in client.get("/systems/state").text
     limits = {limit.key: limit for limit in view(rig).limits}
     assert "在代码里锁着，要求打开也会被拒绝" in limits["self_defence"].now.detail
 
@@ -351,7 +351,7 @@ def test_the_fight_rules_are_marked_as_shadow_mode(rig: WorkbenchRig, client: Te
     limits = {limit.key: limit for limit in view(rig).limits}
     assert limits["self_defence"].now.text == "关闭，影子模式"
     assert "每次启动 agent 时单独打开" in limits["self_defence"].now.detail
-    assert "采矿途中自卫：23 条，打开自卫的 agent 运行时使用" in html
+    assert "采矿途中自卫：24 条，打开自卫的 agent 运行时使用" in html
     assert limits["fight_guard"].now.text == "用不到"
     assert [s.value for s in limits["fight_guard"].settings] == [
         "125 秒",
