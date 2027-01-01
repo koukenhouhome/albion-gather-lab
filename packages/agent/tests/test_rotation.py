@@ -1,8 +1,22 @@
-"""Which skill comes next (Issue #224)."""
+"""Which skill comes next (Issues #224 and #254)."""
+
+import json
+from collections import Counter
+from pathlib import Path
+from typing import Any
 
 import pytest
 
-from agl_agent.policy.rotation import Rotation, RotationParams
+from agl_agent.gear.loadout import WORN, Loadout
+from agl_agent.gear.skills import skill_book
+from agl_agent.policy.rotation import (
+    SKILL_KEYS,
+    Attack,
+    Choice,
+    Rotation,
+    RotationParams,
+    attack_of,
+)
 from agl_agent.state.combat import Skill, SkillBarLook, SkillLook, SkillState
 from agl_contracts import ClientPoint, FightKey
 
@@ -82,7 +96,7 @@ def test_a_refused_key_was_never_used() -> None:
 
 def test_settings_that_make_no_sense_are_refused() -> None:
     with pytest.raises(ValueError, match="positive"):
-        RotationParams(q_damage=0)
+        RotationParams(strength=0)
 
 
 # --- W, which needs a direction (Issue #231) ------------------------------------------------------
@@ -134,3 +148,176 @@ def test_what_w_will_do_counts_as_on_its_way() -> None:
     choice = rotation.choose(with_w(w=COOLING, e=COOLING), 308, 343, S, AIM)
     assert choice is not None
     assert choice.key is None
+
+
+# --- as before the rules asked the table of skills (Issue #254) -----------------------------------
+
+
+def test_recorded_fights_are_fought_as_before() -> None:
+    """Every question to the rules of #224 and #231 in four recordings (`i243/s63-01` to `-04`,
+    replayed on 2027-01-01 as if no player could be attacked), and their answers word for word."""
+    path = Path(__file__).with_name("data") / "rotation_calls.jsonl"
+    rotation = Rotation()
+    answers: Counter[str] = Counter()
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        call: Any = json.loads(line)
+        match call:
+            case {"recording": _}:
+                rotation = Rotation()
+            case ["choose", icons, energy, health, now, aim, answer]:
+                look = None
+                if icons is not None:
+                    looks = {
+                        Skill(k): SkillLook(SkillState(s), left) for k, (s, left) in icons.items()
+                    }
+                    look = SkillBarLook(looks)
+                at = None if aim is None else ClientPoint(x=aim[0], y=aim[1])
+                choice = rotation.choose(
+                    look, energy, health, now, at, place=at, no_players=at is not None
+                )
+                said = None
+                if choice is not None:
+                    where = None if choice.at is None else [choice.at.x, choice.at.y]
+                    said = [choice.key, choice.why, where]
+                    answers[str(choice.key)] += 1
+                assert said == answer, f"line {number}"
+            case ["used", key, now]:
+                rotation.used(FightKey(key), now)
+            case ["landed", lost]:
+                rotation.landed(lost)
+            case ["not_sent"]:
+                rotation.not_sent()
+            case ["new_target"]:
+                rotation.new_target()
+            case _:
+                raise AssertionError(f"line {number}: {call}")
+    assert min(answers[key] for key in ("q", "w", "e")) >= 15
+
+
+def test_what_the_worn_skills_do_is_what_was_measured() -> None:
+    """Damage and energy as the game showed them on 2026-12-29, and what W did in fights."""
+    worn = {
+        skill.key: attack_of(skill, RotationParams().strength)
+        for skill in WORN.skills
+        if skill.key in SKILL_KEYS
+    }
+    numbers = {k: (a.damage, a.energy) for k, a in worn.items() if isinstance(a, Attack)}
+    assert numbers == {
+        FightKey.SKILL_Q: (169, 8),
+        FightKey.SKILL_W: (390, 44),
+        FightKey.SKILL_E: (925, 41),
+    }
+
+
+# --- other skills on the keys (Issue #254) --------------------------------------------------------
+
+PLACE = ClientPoint(x=1100, y=480)
+
+
+def asked(
+    loadout: Loadout | None,
+    *,
+    health: int = 685,
+    cooling: str = "",
+    aim: ClientPoint | None = AIM,
+    no_players: bool = True,
+) -> Choice | None:
+    looks = {s: SkillLook(COOLING if s in cooling else READY) for s in Skill}
+    place = None if aim is None else PLACE
+    rotation = Rotation(RotationParams(loadout=loadout))
+    return rotation.choose(
+        SkillBarLook(looks), 352, health, 0, aim, place=place, no_players=no_players
+    )
+
+
+@pytest.mark.parametrize(
+    ("w", "aim", "at"),
+    [
+        ("FIRESTAFFIGNITE2_SPREAD", AIM, None),  # for a target: no click
+        ("SKILLSHOT_FIREBALL", AIM, AIM),
+        ("FIRECONE", AIM, AIM),
+        ("FIREARTILLERY", None, None),
+    ],
+)
+def test_any_w_is_used_the_way_it_is_aimed(
+    w: str, aim: ClientPoint | None, at: ClientPoint | None
+) -> None:
+    choice = asked(Loadout.of("FIRESTAFFBOLT2", w, "PYROBLAST_SKILLSHOT"), cooling="e", aim=aim)
+    assert choice is not None
+    assert (choice.key, choice.at) == (FightKey.SKILL_W, at)
+
+
+@pytest.mark.parametrize(
+    ("q", "at"),
+    [("FIRESTAFFBOLT2", None), ("FIRESTAFFBOLT_AOE", PLACE), ("SEARING_FLAME", AIM)],
+)
+def test_any_q_fills_the_time_between(q: str, at: ClientPoint | None) -> None:
+    loadout = Loadout.of(q, "SKILLSHOT_FIREBALL", "PYROBLAST_SKILLSHOT")
+    choice = asked(loadout, cooling="we")
+    assert choice is not None
+    assert (choice.key, choice.at) == (FightKey.SKILL_Q, at)
+    nowhere = asked(loadout, cooling="we", aim=None)
+    assert (nowhere is None) == (at is not None)  # nobody knows where to click
+
+
+def test_a_target_with_much_health_gets_first_what_works_soonest() -> None:
+    """Fire Artillery takes 4.5 s, longer than Pyroblast."""
+    loadout = Loadout.of("FIRESTAFFBOLT2", "FIREARTILLERY", "PYROBLAST_SKILLSHOT")
+    choice = asked(loadout, health=1500)
+    assert choice is not None
+    assert choice.key is FightKey.SKILL_E
+
+
+def test_what_hurts_far_around_its_target_stays_in_where_players_can_be_attacked() -> None:
+    blast = Loadout.of("FIRESTAFFBOLT2", "FIRESTAFFIGNITE2_SPREAD", "PYROBLAST_SKILLSHOT")
+    choice = asked(blast, cooling="e", aim=None, no_players=False)
+    assert choice is not None
+    assert choice.key is FightKey.SKILL_Q
+
+
+def test_a_wall_in_front_of_the_character_reaches_nobody() -> None:
+    loadout = Loadout.of("FIRESTAFFBOLT2", "FIREWALL", "PYROBLAST_SKILLSHOT")
+    choice = asked(loadout, cooling="e")
+    assert choice is not None
+    assert choice.key is FightKey.SKILL_Q
+    assert Rotation(RotationParams(loadout=Loadout.of("FIREWALL"))).no_skills == (
+        "no skill to attack with: Q is not known, W (FIREWALL) reaches only 3 m, E is not known"
+    )
+
+
+def test_a_refused_click_waits_also_for_a_quick_skill() -> None:
+    loadout = Loadout.of("FIRESTAFFBOLT_AOE")
+    rotation = Rotation(RotationParams(loadout=loadout))
+    rotation.used(FightKey.SKILL_Q, 0)
+    rotation.not_sent()
+    look = bar()
+    assert rotation.choose(look, 352, 685, S, AIM, place=PLACE, no_players=True) is None
+    assert rotation.choose(look, 352, 685, 3 * S, AIM, place=PLACE, no_players=True) is not None
+
+
+def test_without_a_loadout_no_skill_is_used() -> None:
+    assert asked(None) is None
+    rotation = Rotation(RotationParams(loadout=None))
+    assert rotation.no_skills == "which skills are on the keys is not known"
+    assert rotation.placed == ()
+
+
+def test_every_attack_in_the_table_can_be_used_or_says_why_not() -> None:
+    """A new skill in the table must not surprise the rules in a fight."""
+    attacks = {
+        skill.id: attack_of(skill, 1) for key in SKILL_KEYS for skill in skill_book().on_key(key)
+    }
+    assert {name: a for name, a in attacks.items() if isinstance(a, str)} == {
+        "FIREWALL": "reaches only 3 m"
+    }
+
+
+def test_a_loadout_has_one_active_skill_for_a_key() -> None:
+    with pytest.raises(ValueError, match="two skills"):
+        Loadout.of("FIRESTAFFBOLT2", "SEARING_FLAME")
+    with pytest.raises(ValueError, match="passive"):
+        Loadout.of("PASSIVE_BURN")
+    with pytest.raises(KeyError):
+        Loadout.of("HEROIC_STRIKE")
+    assert WORN.on(FightKey.SPACE) is None
+    assert WORN.name.startswith("Q 火焰箭、W 狂怒火光")

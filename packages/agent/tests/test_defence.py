@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 import agl_agent.policy.defence as defence_module
+from agl_agent.gear.loadout import WORN, Loadout
 from agl_agent.movers import Mover, Movers, Unknown, Why
 from agl_agent.nodes import RawDetection
 from agl_agent.nodes.testing import FakeNodeDetector
@@ -1825,7 +1826,7 @@ def test_the_whole_loop_finds_the_target_and_sends_w_at_it() -> None:
     fight[400:440, 1300:1430, :3] = sheet[:40]
     world = FakeWorld((3.0, quiet), (0.6, fight), (4.0, quiet))
     world.says_no_players = True
-    rotation = RotationParams(w_first_health=100, w_least_health=100)
+    rotation = RotationParams(first_health=100, least_health=100)
     defence = DefenceParams(fight=FightParams(rotation=rotation))
     agent = DefendingAgent(
         FakeNodeDetector(), None, defence, chat=lambda _: ChatLine.CLOSED, perf_ns=lambda: 0
@@ -1966,9 +1967,10 @@ def test_a_second_area_after_the_first_is_avoided_as_well(game: Game) -> None:
 # --- the skills of the armour, the helmet and the boots (Issue #246) ----------------------------
 
 
-def armoured(game: Game, *ready: Skill, on: bool = True) -> None:
+def armoured(game: Game, *ready: Skill, on: bool = True, loadout: Loadout | None = WORN) -> None:
     """In a fight with these skills ready, and nothing to strike with but the space bar."""
-    game.defence = Defence(DefenceParams(armour=on))
+    fight = FightParams(rotation=RotationParams(loadout=loadout))
+    game.defence = Defence(DefenceParams(armour=on, fight=fight))
     game.skills = SkillBarLook({skill: SkillLook(SkillState.READY) for skill in ready})
     game.attacked()
     game.watch(1)
@@ -1982,6 +1984,32 @@ def test_it_runs_out_of_an_area_that_walking_leaves_too_late(game: Game) -> None
     ((_, dodge),) = game.dodges
     assert dodge.key is FightKey.SKILL_F
     assert not game.pressed
+
+
+def test_other_armour_skills_are_used_for_what_they_do(game: Game) -> None:
+    """Ice Block on D makes immune as well. A skill that heals outside fights, a push and a leap to
+    a place are nothing against a blow."""
+    armoured(game, Skill.D, loadout=Loadout.of("ICEBLOCK2"))
+    game.danger = area("thrown circle", age_s=1.2)
+    game.look()
+    assert [key for _, key in game.pressed] == [FightKey.SKILL_D]
+    useless = Loadout.of("OUTOFCOMBATHEAL", "PBAOE_KNOCKBACK", "DODGE")
+    armoured(game, Skill.R, Skill.D, Skill.F, loadout=useless)
+    game.danger = area("thrown circle", age_s=1.2)
+    game.look()
+    assert not game.pressed
+    assert not game.dodges
+
+
+def test_without_a_loadout_only_the_basic_attack_is_left_and_the_log_says_why(game: Game) -> None:
+    rotation = RotationParams(loadout=None)
+    game.defence = Defence(DefenceParams(armour=True, fight=FightParams(rotation=rotation)))
+    game.skills = READY_BAR
+    game.attacked()
+    turns = [game.look() for _ in range(10)]
+    presses = [d for turn in turns for d in turn.decisions if isinstance(d, Press)]
+    assert {press.key for press in presses} == {FightKey.SPACE}
+    assert "which skills are on the keys is not known" in presses[0].reason
 
 
 def test_it_walks_when_there_is_time(game: Game) -> None:
