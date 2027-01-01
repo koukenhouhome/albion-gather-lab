@@ -129,6 +129,11 @@ class SkillBarLook:
         return self.skills.get(skill, SkillLook())
 
     @property
+    def knows_weapon(self) -> bool:
+        """Whether one of Q, W and E is known; it takes 1.5 quiet seconds on foot."""
+        return any(self.of(skill).state is not SkillState.UNKNOWN for skill in WEAPON)
+
+    @property
     def q_ready(self) -> bool | None:
         """None while that is not known."""
         state = self.of(Skill.Q).state

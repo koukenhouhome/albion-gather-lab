@@ -74,13 +74,14 @@ the fill's colour it says nothing."""
 
 _LEVEL_RECT: Final = ClientRect(322, 64, 14, 13)
 """The Roman numeral on the badge at the lower right of the target's portrait."""
-_LEVELS: Final = {1: "level_1.png", 2: "level_2.png", 3: "level_3.png"}
+_LEVELS: Final = {1: "level_1.png", 2: "level_2.png", 3: "level_3.png", 4: "level_4.png"}
 """The numerals known so far, in grey, cut at `_LEVEL_RECT`: I from `recordings/i60/s14-04` 0911, II
-from `recordings/i46/s4-03` 0075, III from `recordings/i106/s24-22` 0150. Creatures of other levels
+from `recordings/i46/s4-03` 0075, III from `recordings/i106/s24-22` 0150, IV
+from `frames/20270101-203753-075c` f15142. Creatures of other levels
 read as unknown until a picture of theirs is added (#135)."""
 _LEVEL_LIKENESS: Final = 0.9
 """On the 54 target frames of `state_obs_tune_v5` II and III read 1.00 against their own picture and
--0.37 against each other's."""
+-0.37 against each other's. IV reads 0.65 at most against the others (2027-01-01)."""
 
 
 @dataclass(frozen=True, slots=True)

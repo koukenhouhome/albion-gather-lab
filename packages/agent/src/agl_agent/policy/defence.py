@@ -114,6 +114,7 @@ from agl_agent.state.combat import (
     SkillBar,
     SkillBarLook,
     SkillState,
+    mounted,
 )
 from agl_agent.state.combat.cast_bar import cast_bars
 from agl_agent.state.combat.target_bar import HealthBar, health_bars
@@ -192,6 +193,9 @@ class DefenceRule(StrEnum):
     STRIKE_PREY = "strike_prey"
     ATTACK_NOT_BEGUN = "attack_not_begun"
     CLICK_UNFINISHED_NODE = "click_unfinished_node"
+    ON_A_MOUNT = "on_a_mount"
+    STRIKE_CHOSEN = "strike_chosen"
+    LET_GO = "let_go"
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +233,10 @@ class DefenceParams:
     no_health_s: float = 2.0
     start_health: float = 0.7
     """No attack is begun below this share of the player's health (user, 2026-12-27)."""
+    recover_health: float = 0.0
+    """After a fight it stands still until it has this share again; 0: it goes on at once."""
+    recover_s: float = 60.0
+    """It waits no longer than that."""
     start_s: float = 8.0
     """After a click on a creature: this long for the fight to begin. It may have to walk up."""
     near_px: float = 350.0
@@ -482,6 +490,10 @@ class Defence:
         self._attacked_ns: int | None = None
         """When the agent clicked on a creature, until the fight begins."""
         self._attacked_at: WorldPoint | None = None
+        self._recovered_ns = 0
+        """When it last waited for its health after a fight."""
+        self._chosen: FightKey | None = None
+        """What was pressed last about a creature the agent chose but does not fight (hunting)."""
         self._vain = 0
         """Clicks on creatures in a row that began no fight."""
         self._left_alone: list[_LeftAlone] = []
@@ -502,7 +514,7 @@ class Defence:
         """The last key press went out."""
         self._refused = 0
         reading = sight.reading
-        if press.key is FightKey.CANCEL:
+        if press.key is FightKey.CANCEL or self._mode is DefenceMode.HOLD:
             return
         self._clear_blocked()
         if press.key in ARMOUR_KEYS:
@@ -518,6 +530,8 @@ class Defence:
         """The input layer refused the last key press."""
         if press is not None and press.key is FightKey.CANCEL:
             return  # tried again, or the picture does not come to rest and that hands back
+        if self._mode is DefenceMode.HOLD:
+            return  # the creature is let go of next
         if press is not None and press.key in ARMOUR_KEYS:
             # Once more soon, but first an attack: that one shows whether keys go out at all.
             if self._shield_ns is not None:
@@ -563,6 +577,9 @@ class Defence:
             return "the user has not said that no player can be attacked on this map"
         if reading.situation is not Situation.NO_TARGET or reading.target is not None:
             return "a target or a fight already, or the bars cannot be read"
+        hunts = self.params.hunt_px > 0
+        if hunts and sight.skills is not None and not sight.skills.knows_weapon:
+            return "no icon of a weapon skill is known yet, so only basic attacks could follow"
         return self._what_blocks(sight)
 
     def is_left_alone(self, place: WorldPoint, now: int) -> bool:
@@ -579,6 +596,7 @@ class Defence:
         now = sight.reading.ts.monotonic_ns
         self.unfinished = node
         self._attacked_ns, self._attacked_at = now, place
+        self._chosen = None
         self._held_ns = None
         self.fight.struck_first()
         self._enter(DefenceMode.HOLD, now)
@@ -780,6 +798,8 @@ class Defence:
         """Right before the key goes out: why `press`, decided on `before`, no longer holds on the
         newest look, or None. It changes nothing, so the rules see that look in their own turn."""
         reading = now.reading
+        if self._mode is DefenceMode.HOLD:
+            return self._still_chosen(press, before, now)
         if press.key is FightKey.CANCEL:
             return _no_esc(now) if _aims(now) else "the game waits for no target any more"
         blocked = self._what_blocks(now)
@@ -826,6 +846,41 @@ class Defence:
                 return "the target stands another way now"
         return None
 
+    def _still_chosen(self, press: Press, before: DefenceSight, now: DefenceSight) -> str | None:
+        """As `still`, for a creature that the agent chose and nobody fights yet."""
+        was, target = before.reading.target, now.reading.target
+        if now.reading.situation is not Situation.SELECTED or target is None or was is None:
+            return "no creature is merely chosen any more"
+        if target.hp.maximum != was.hp.maximum or target.level != was.level:
+            return "another target"
+        if press.key is FightKey.CANCEL:
+            return _no_esc(now)
+        if not (now.map_allowed and now.no_players):
+            return "no attack may be begun on this map now"
+        return self._what_blocks(now)
+
+    def _with_the_chosen(self, sight: DefenceSight, now: int) -> Turn | None:
+        """A creature was clicked and is still the target, but no fight began, as with a marmot
+        behind a tree (Issue #269): strike it with the space bar once, then let go of it."""
+        if self.params.hunt_px <= 0 or self._attacked_at is None or sight.reading.target is None:
+            return None
+        if self._chosen is FightKey.CANCEL or not (sight.map_allowed and sight.no_players):
+            return None
+        self._held_ns = now
+        if self._chosen is None:
+            self._chosen = FightKey.SPACE
+            why = f"{DefenceRule.STRIKE_CHOSEN}: it was clicked and is the target, but no fight"
+            return Turn(
+                holds=True,
+                decisions=(Press(FightKey.SPACE, "strike with space", why, "a fight begins"),),
+            )
+        self._chosen = FightKey.CANCEL
+        why = f"{DefenceRule.LET_GO}: the space bar began no fight either"
+        return Turn(
+            holds=True,
+            decisions=(Press(FightKey.CANCEL, "let go of the target", why, "no target frame"),),
+        )
+
     def _hold(self, sight: DefenceSight, engaged: bool, now: int) -> Turn:
         if self._attacked_ns is not None:
             waited_s = (now - self._attacked_ns) / 1e9
@@ -847,6 +902,9 @@ class Defence:
         held_s = (now - self._held_ns) / 1e9
         if held_s < self.params.hold_s:
             return Turn(holds=True)
+        chosen = self._with_the_chosen(sight, now)
+        if chosen is not None:
+            return chosen
         return self._hand_back(
             DefenceRule.SELECTED_ONLY,
             f"a target frame, on and off, for {held_s:.1f} s and no fight; "
@@ -1136,6 +1194,12 @@ class Defence:
         self._blows = waiting
         return tuple(notes)
 
+    def _recovers(self, sight: DefenceSight) -> bool:
+        hp = sight.reading.hp
+        if hp is None or hp.current is None or not hp.maximum:
+            return False
+        return hp.current / hp.maximum < self.params.recover_health
+
     def _settle(self, sight: DefenceSight, now: int) -> Turn:
         snapshot, shift = sight.snapshot, sight.shift
         states = snapshot.states
@@ -1148,13 +1212,19 @@ class Defence:
                 "last one is over",
                 sight,
             )
+        if waited_s < self.params.recover_s and self._recovers(sight):
+            # Walking on might bring it to the next creatures. The picture need not be at rest all
+            # the while: how long it may take for that counts from the end of this (Issue #269).
+            self._still, self._recovered_ns = 0, now
+            return Turn(holds=True)
+        settling_s = (now - max(self._since_ns, self._recovered_ns)) / 1e9
         if transition_cause(snapshot) is None and (OPERABLE in states or GATHERING in states):
             at_rest = (
                 shift is not None and shift.length <= self.params.settle_px and not _aims(sight)
             )
             self._still = self._still + 1 if at_rest else 0
             if self._still < self.params.settle_looks:
-                if waited_s < self.params.settle_timeout_s:
+                if settling_s < self.params.settle_timeout_s:
                     return Turn(holds=True)
                 return self._hand_back(
                     DefenceRule.NOT_SETTLED,
@@ -1412,7 +1482,7 @@ def fights_only(
     it walks the round of the search, and that nothing is gathered does not end it."""
     return (
         replace(params or GatherParams(), empty_s=math.inf, search_again_s=20.0),
-        replace(defence or DefenceParams(), hunt_px=HUNT_PX, leave_s=20.0),
+        replace(defence or DefenceParams(), hunt_px=HUNT_PX, leave_s=20.0, recover_health=0.8),
     )
 
 
@@ -1440,6 +1510,7 @@ class DefendingAgent:
             detector = _SeesNoNodes(detector)
             params, defence = fights_only(params, defence)
         self._detector = detector
+        self._gathers = gathers
         self.params = params or GatherParams()
         self.defence = Defence(defence)
         self._tick_s = tick_s
@@ -1481,6 +1552,18 @@ class DefendingAgent:
         """Run until handed back; exceptions from `io` end the run."""
         io.take_input()
         look = io.look()
+        if not self._gathers and look.frame is not None and mounted(look.frame):
+            # Nothing can be attacked from a mount; gathering gets off by itself.
+            why = "the character is on a mount, where it has no skills: get off (A) and start again"
+            io.record(
+                look,
+                DecisionKind.HAND_BACK,
+                "hand back to the user",
+                f"{DefenceRule.ON_A_MOUNT}: {why}",
+                (look.frame.meta.ref,),
+                "the user takes over",
+            )
+            return
         machine = InterruptedGathering(look.snapshot.ts, self.params, run_s=self._run_s)
         self.machine = machine
         ways = Wayfinder() if self._use_terrain else None

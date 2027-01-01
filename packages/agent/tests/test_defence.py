@@ -2156,3 +2156,122 @@ def test_a_run_that_only_fights_sees_no_node() -> None:
     agent = DefendingAgent(found, gathers=False)
     assert agent.params.empty_s == math.inf
     assert agent.defence.params.hunt_px == defence.hunt_px
+
+
+def hunting(game: Game) -> None:
+    game.defence = Defence(fights_only()[1])
+
+
+def test_it_goes_hunting_only_when_it_knows_a_weapon_skill(game: Game) -> None:
+    """In the game it struck with basic attacks alone and was nearly beaten (Issue #269)."""
+    hunting(game)
+    game.no_players = True
+    game.skills = SkillBarLook({Skill.R: SkillLook(SkillState.READY)})
+    why = game.defence.may_start(game.sight())
+    assert why is not None
+    assert "weapon skill" in why
+    game.skills = READY_BAR
+    assert game.defence.may_start(game.sight()) is None
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_a_hunter_rests_after_a_fight_until_it_is_well_again(game: Game, recovers: bool) -> None:
+    hunting(game)
+    game.attacked((100, 480))
+    game.look()
+    assert game.defence.mode is DefenceMode.FIGHT
+    game.quiet()
+    game.hp = 500
+    game.watch(20.0)
+    assert game.defence.mode is DefenceMode.SETTLE
+    if recovers:
+        game.hp = 2000
+        game.watch(1.0)
+    else:
+        game.watch(45.0)
+    assert game.defence.mode is DefenceMode.GATHER
+
+
+def test_a_picture_that_moves_while_a_hunter_rests_does_not_end_the_run(game: Game) -> None:
+    """In the game something walked through the picture, 13 s after the fight (Issue #269)."""
+    hunting(game)
+    game.attacked((100, 480))
+    game.look()
+    game.quiet()
+    game.hp = 500
+    still = game.shift
+    for _ in range(8):
+        game.watch(3.0)
+        game.shift = None
+        assert not game.look().finish
+        game.shift = still
+    game.shift, game.hp = None, 2000
+    assert not game.watch(5.0).finish  # the time to come to rest begins only now
+    game.shift = still
+    game.watch(1.0)
+    assert game.defence.mode is DefenceMode.GATHER
+
+
+def test_a_hunter_that_rests_strikes_back(game: Game) -> None:
+    hunting(game)
+    game.attacked((100, 480))
+    game.look()
+    game.quiet()
+    game.hp = 500
+    game.watch(10.0)
+    game.attacked((300, 480))
+    game.look()
+    assert game.defence.mode is DefenceMode.FIGHT
+
+
+def test_a_run_that_only_fights_does_not_begin_on_a_mount() -> None:
+    world = FakeWorld((3.0, draw_hud(skills=Skills.MOUNTED)))
+    DefendingAgent(FakeNodeDetector([]), gathers=False, perf_ns=lambda: 0).run(world)
+    assert world.log == ["take_input", DefenceRule.ON_A_MOUNT]
+
+
+def choose_a_marmot(game: Game) -> None:
+    """Clicked, but a tree is in between: the target frame stays and no fight begins."""
+    hunting(game)
+    game.skills = READY_BAR
+    strike_first(game)
+    game.target = (20, 20)
+    game.watch(8.5)
+
+
+def test_a_chosen_creature_is_struck_with_space(game: Game) -> None:
+    choose_a_marmot(game)
+    assert not game.watch(2.5).finish
+    assert [key for _, key in game.pressed] == [FightKey.SPACE]
+    game.quiet()  # one blow was enough
+    assert not game.watch(3.0).finish
+    assert game.defence.mode is DefenceMode.GATHER
+
+
+def test_a_chosen_creature_out_of_reach_is_let_go(game: Game) -> None:
+    choose_a_marmot(game)
+    game.watch(4.5)
+    assert [key for _, key in game.pressed] == [FightKey.SPACE, FightKey.CANCEL]
+    game.quiet()
+    assert not game.watch(3.0).finish
+    assert game.defence.mode is DefenceMode.GATHER
+
+
+def test_a_target_that_stays_all_the_same_ends_the_run(game: Game) -> None:
+    choose_a_marmot(game)
+    assert game.watch(9.0).finish
+    assert game.handed_back == DefenceRule.SELECTED_ONLY
+    assert len(game.pressed) == 2
+
+
+def test_keys_about_a_chosen_creature_are_looked_at_again(game: Game) -> None:
+    choose_a_marmot(game)
+    before = game.sight()
+    space, esc = (Press(key, "", "", "") for key in (FightKey.SPACE, FightKey.CANCEL))
+    assert game.defence.still(space, before, game.sight()) is None
+    assert game.defence.still(esc, before, game.sight()) is None
+    game.no_players = False
+    assert game.defence.still(space, before, game.sight()) is not None
+    game.no_players, game.target = True, None
+    assert game.defence.still(space, before, game.sight()) is not None
+    assert game.defence.still(esc, before, game.sight()) is not None  # it would open the menu
