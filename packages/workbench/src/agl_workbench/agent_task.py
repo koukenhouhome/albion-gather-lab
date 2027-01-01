@@ -97,6 +97,9 @@ FIGHT_KEYS: Final[Mapping[FightKey, Key]] = {
     FightKey.SKILL_Q: key_named("q"),
     FightKey.SKILL_W: key_named("w"),
     FightKey.SKILL_E: key_named("e"),
+    FightKey.SKILL_R: key_named("r"),
+    FightKey.SKILL_D: key_named("d"),
+    FightKey.SKILL_F: key_named("f"),
     FightKey.CANCEL: key_named("esc"),
 }
 
@@ -502,7 +505,15 @@ class WorkbenchIO(DefenceIO):
         self._nothing_stuck(result if broke else None)
         return result.ok or aimless
 
-    def walk(self, look: Look, at: ClientPoint, decision: str, reason: str, expect: str) -> bool:
+    def walk(
+        self,
+        look: Look,
+        at: ClientPoint,
+        decision: str,
+        reason: str,
+        expect: str,
+        key: FightKey | None = None,
+    ) -> bool:
         """The locks are those of `attack`, but the pointer has to show ground (Issue #241). Every
         tenth of a second counts, so nothing is looked at twice: that the guard is at work, that
         fighting is allowed and what the pointer shows is asked right before the click."""
@@ -525,10 +536,16 @@ class WorkbenchIO(DefenceIO):
                 return f"the pointer shows {under.value} there, not ground"
             return None if self.map_allowed() else "the user has not authorised fighting now"
 
+        action: Action = MouseClick(at=at)
+        if key is not None:
+            scan = FIGHT_KEYS[key]
+            hold = KeyHold(scan_code=scan.scan_code, extended=scan.extended, duration_ms=KEY_MS)
+            click = TimedStep(at_ms=AIM_CLICK_MS, action=action)
+            action = ActionSequence(steps=(TimedStep(at_ms=0, action=hold), click))
         result = self._recorded(
             newest,
             frame,
-            MouseClick(at=at),
+            action,
             Click(at, decision, reason, expect),
             last_look=last_look,
             max_frame_age_s=KEY_FRAME_AGE_S,

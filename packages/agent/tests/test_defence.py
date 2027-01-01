@@ -604,7 +604,15 @@ class FakeWorld:
         near = self.enemy is not None and math.hypot(at.x - self.enemy.x, at.y - self.enemy.y) < 60
         return Under.ENEMY if near else Under.GROUND
 
-    def walk(self, look: Look, at: ClientPoint, decision: str, reason: str, expect: str) -> bool:
+    def walk(
+        self,
+        look: Look,
+        at: ClientPoint,
+        decision: str,
+        reason: str,
+        expect: str,
+        key: FightKey | None = None,
+    ) -> bool:
         if self.under(at) is not Under.GROUND:
             return False
         self.log.append(f"walk {reason.split(':')[0]}")
@@ -1953,6 +1961,145 @@ def test_a_second_area_after_the_first_is_avoided_as_well(game: Game) -> None:
     game.danger = area("thrown circle")
     game.watch(0.5)
     assert len(game.dodges) == 2
+
+
+# --- the skills of the armour, the helmet and the boots (Issue #246) ----------------------------
+
+
+def armoured(game: Game, *ready: Skill, on: bool = True) -> None:
+    """In a fight with these skills ready, and nothing to strike with but the space bar."""
+    game.defence = Defence(DefenceParams(armour=on))
+    game.skills = SkillBarLook({skill: SkillLook(SkillState.READY) for skill in ready})
+    game.attacked()
+    game.watch(1)
+    game.pressed.clear()
+
+
+def test_it_runs_out_of_an_area_that_walking_leaves_too_late(game: Game) -> None:
+    armoured(game, Skill.R, Skill.D, Skill.F)
+    game.danger = area("thrown circle", age_s=0.8)
+    game.look()
+    ((_, dodge),) = game.dodges
+    assert dodge.key is FightKey.SKILL_F
+    assert not game.pressed
+
+
+def test_it_walks_when_there_is_time(game: Game) -> None:
+    armoured(game, Skill.R, Skill.D, Skill.F)
+    game.danger = area("thrown circle")
+    game.look()
+    ((_, dodge),) = game.dodges
+    assert dodge.key is None
+
+
+@pytest.mark.parametrize(
+    ("ready", "key"),
+    [
+        ((Skill.R, Skill.D, Skill.F), FightKey.SKILL_R),
+        ((Skill.D,), FightKey.SKILL_D),
+        ((), None),
+    ],
+)
+def test_it_shields_itself_when_there_is_no_way_out(
+    game: Game, ready: tuple[Skill, ...], key: FightKey | None
+) -> None:
+    armoured(game, *ready)
+    game.danger = area("thrown circle", age_s=1.2)
+    game.look()
+    assert not game.dodges
+    assert [pressed for _, pressed in game.pressed] == ([] if key is None else [key])
+    assert (DefenceRule.TOO_LATE_TO_DODGE in game.rules) is (key is None)
+
+
+@pytest.mark.parametrize(
+    ("hp", "falls", "mp", "expected"),
+    [
+        (1000, True, 352, [FightKey.SKILL_R]),
+        (1000, True, 40, [FightKey.SKILL_D]),  # R takes 15 % of the energy
+        (1000, False, 352, []),
+        (1800, True, 352, []),
+    ],
+    ids=["low", "no-energy", "not-hurt", "healthy"],
+)
+def test_blows_at_low_health_are_answered_with_a_shield(
+    game: Game, hp: int, falls: bool, mp: int, expected: list[FightKey]
+) -> None:
+    armoured(game, Skill.R, Skill.D)
+    game.hp = hp
+    game.watch(1.5)
+    game.pressed.clear()
+    game.defence._shield_ns = None  # pyright: ignore[reportPrivateUsage]
+    game.hp, game.mp = hp - 35 if falls else hp, mp
+    game.look()
+    armour = (FightKey.SKILL_R, FightKey.SKILL_D)
+    assert [key for _, key in game.pressed if key in armour] == expected
+
+
+def test_one_shield_at_a_time(game: Game) -> None:
+    armoured(game, Skill.R, Skill.D)
+    for _ in range(round(2.5 / LOOK_S)):
+        assert game.hp is not None
+        game.hp = min(game.hp, 1100) - 5
+        game.look()
+    assert len([key for _, key in game.pressed if key is not FightKey.SPACE]) == 1
+
+
+@pytest.mark.parametrize("reach", [450.0, 900.0], ids=["too-far", "no-way-out"])
+def test_an_area_seen_early_waits_for_the_moment_of_r(game: Game, reach: float) -> None:
+    armoured(game, Skill.R)
+    far = Telegraph(CATALOGUE[0], FEET.x, FEET.y, 180, 0.8, 0.0)
+    slow = replace(far.skill, name="a wide one", reach=reach, lasts_s=2.0)
+    for age_s in (0.1, 0.4, 0.6):
+        game.danger = replace(far, skill=slow, age_s=age_s)
+        game.look()
+        assert FightKey.SKILL_R not in [key for _, key in game.pressed]
+    game.danger = replace(far, skill=slow, age_s=0.8)
+    game.look()
+    assert [key for _, key in game.pressed][-1] is FightKey.SKILL_R
+
+
+def test_nothing_is_spent_on_a_blow_that_has_fallen(game: Game) -> None:
+    armoured(game, Skill.R, Skill.D)
+    game.danger = area("thrown circle", age_s=1.6)
+    game.look()
+    assert not {key for _, key in game.pressed} & {FightKey.SKILL_R, FightKey.SKILL_D}
+
+
+def test_a_refused_shield_is_tried_again_soon_but_an_attack_goes_first(game: Game) -> None:
+    armoured(game, Skill.R)
+    shield = Press(FightKey.SKILL_R, "shield", "shield: test", "less harm")
+    now = game.sight().reading.ts.monotonic_ns
+    game.defence._shield_ns = now  # pyright: ignore[reportPrivateUsage]
+    game.defence.key_refused(shield)
+    game.hp = 900
+    game.look()
+    assert FightKey.SKILL_R not in [key for _, key in game.pressed]
+    game.watch(0.5)
+    game.hp = 850
+    game.look()
+    assert FightKey.SKILL_R in [key for _, key in game.pressed]
+
+
+def test_the_skills_of_the_armour_are_off_by_default(game: Game) -> None:
+    assert not DefenceParams().armour
+    armoured(game, Skill.R, Skill.D, Skill.F, on=False)
+    game.danger = area("thrown circle", age_s=1.3)
+    game.hp = 500
+    game.watch(1)
+    assert {key for _, key in game.pressed} <= {FightKey.SPACE}
+    assert not game.dodges
+
+
+def test_a_shield_goes_out_whoever_the_target_is_but_only_while_it_is_ready(game: Game) -> None:
+    armoured(game, Skill.R)
+    press = Press(FightKey.SKILL_R, "shield", "shield: test", "less harm")
+    before = game.sight()
+    game.target = (514, 514)
+    assert game.defence.still(press, before, game.sight()) is None
+    game.skills = SkillBarLook({Skill.R: SkillLook(SkillState.COOLING, 44)})
+    why = game.defence.still(press, before, game.sight())
+    assert why is not None
+    assert "not ready" in why
 
 
 def test_a_run_that_only_fights_sees_no_node() -> None:

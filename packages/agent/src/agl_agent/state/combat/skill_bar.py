@@ -33,6 +33,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from agl_agent.state.combat.cooldown import read_seconds
+from agl_agent.state.combat.equipment import equipment_broken
 from agl_agent.state.feature import ClientRect
 from agl_agent.state.screen import CALIBRATED_SIZE, GATHER_ICON, GATHER_RAIL, OVERLAYS
 from agl_contracts import HudReading, Situation
@@ -43,11 +44,12 @@ _REACH: Final = 20
 _RADIUS: Final = 18
 """The part of it the metal rim and the key's letter leave to the picture."""
 _ICON_Y: Final = 1031
-_ICONS_X: Final = {"q": 713, "w": 786, "e": 859}
+_ICONS_X: Final = {"q": 713, "w": 786, "e": 859, "r": 932, "d": 1005, "f": 1078}
 SKILL_RECTS: Final = tuple(
     ClientRect(x - _REACH, _ICON_Y - _REACH, 2 * _REACH + 1, 2 * _REACH + 1)
     for x in _ICONS_X.values()
 )
+"""In the order of `Skill`."""
 
 REST_S: Final = 1.5
 """How long the icon must stay the same, with nothing going on, to be taken as the one at rest."""
@@ -71,6 +73,7 @@ REST_COLOUR: Final = 100.0
 """The least mean saturation of an icon at rest; the grey ones of a cast are below 70."""
 CAST_BAR: Final = "a cast bar is up"
 """What `SkillBarLook.busy` says during a cast, also that of getting up after a fall."""
+BROKEN: Final = "the equipment is broken"
 REST_ENERGY: Final = 0.5
 """The least share of energy at which the icon is taken as the one at rest."""
 MOUNTED_LIKENESS: Final = 0.8
@@ -79,11 +82,19 @@ neighbours read 0.89 and more alike then, and on foot one pair of the two is alw
 
 
 class Skill(StrEnum):
-    """A key of the weapon's skills."""
+    """A key of the skills that the equipment gives: Q, W and E the weapon, R the armour, D the
+    helmet, F the boots (Issue #246). All six icons look alike while they cool, flash or are greyed
+    by a cast (`i243/s63-02`)."""
 
     Q = "q"
     W = "w"
     E = "e"
+    R = "r"
+    D = "d"
+    F = "f"
+
+
+WEAPON: Final = (Skill.Q, Skill.W, Skill.E)
 
 
 SKILL_RECT: Final[Mapping[Skill, ClientRect]] = dict(zip(Skill, SKILL_RECTS, strict=True))
@@ -158,7 +169,7 @@ class SkillBar:
                 self._still.pop(skill, None)
         if aiming or mounted(frame):
             return SkillBarLook({}, busy, aiming)
-        casting = all(_colour(icon) <= CAST_COLOUR for icon in icons.values())
+        casting = all(_colour(icons[skill]) <= CAST_COLOUR for skill in WEAPON)
         skills: dict[Skill, SkillLook] = {}
         for skill, icon in icons.items():
             rest = self._rest.get(skill)
@@ -166,7 +177,8 @@ class SkillBar:
                 continue
             brighter = _brightness(icon) - _brightness(rest)
             if brighter > FLASH:
-                busy = busy or "the skill icons flash"
+                if skill in WEAPON:  # one of the others that gets ready stops no attack
+                    busy = busy or "the skill icons flash"
             elif casting:
                 skills[skill] = SkillLook(SkillState.CASTING)
             else:
@@ -228,6 +240,8 @@ def _in_the_way(frame: Frame) -> str | None:
         GATHER_ICON.measure(frame)
     ):
         return CAST_BAR
+    if equipment_broken(frame):  # before the next: without a weapon the same swords are shown
+        return BROKEN
     if mounted(frame):
         return "the character is mounted"
     return None
@@ -241,7 +255,7 @@ def mounted(frame: Frame) -> bool:
     """Whether Q, W and E show the placeholder they all share on a mount."""
     icons = [
         cv2.cvtColor(np.ascontiguousarray(rect.cut(frame)[..., :3]), cv2.COLOR_BGR2GRAY)[_DISC]
-        for rect in SKILL_RECTS
+        for rect in (SKILL_RECT[skill] for skill in WEAPON)
     ]
     return all(_likeness(one, other) >= MOUNTED_LIKENESS for one, other in pairwise(icons))
 
