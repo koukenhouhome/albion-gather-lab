@@ -34,7 +34,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from agl_agent.motion import PanEstimator
+from agl_agent.motion import PanEstimator, Shift
 from agl_contracts import ClientPoint
 
 SQUASH: Final = 0.78
@@ -81,7 +81,7 @@ CATALOGUE: Final = (
     Skill("fire circle", Kind.CIRCLE, 132, at_player=True, lasts_s=2.0),
     Skill("circle around itself", Kind.CIRCLE, 90),
     Skill("wide sector", Kind.SECTOR, 240, 50),
-    Skill("slow sector", Kind.SECTOR, 212, 32, lasts_s=1.9),
+    Skill("slow sector", Kind.SECTOR, 212, 32, lasts_s=1.9, least=0.5),
     Skill("arrow fan", Kind.SECTOR, 530, 20, lasts_s=1.3),
     Skill("strip", Kind.STRIP, 600, 34, lasts_s=1.3, least=0.5),
 )
@@ -126,7 +126,9 @@ def way_out(
     areas: tuple[Telegraph, ...], margin: float, x: float = FEET.x, y: float = FEET.y
 ) -> Iterator[tuple[float, float, float]]:
     """The places of the picture where a walk straight out of all `areas` ends, nearest first:
-    (x, y, ground pixels to walk). `margin` is how far beyond the edge it goes."""
+    (x, y, ground pixels to walk). `margin` is how far beyond the edge it goes. Among equals those
+    across the line to the creature come first: that leads out of most shapes."""
+    aims = [area.angle for area in areas if area.skill.kind is not Kind.CIRCLE]
     found: list[tuple[float, float, float]] = []
     for degrees in range(0, 360, 15):
         ux, uy = math.cos(math.radians(degrees)), math.sin(math.radians(degrees)) * SQUASH
@@ -135,7 +137,12 @@ def way_out(
             if all(area.depth(at_x, at_y) <= -margin for area in areas):
                 found.append((at_x, at_y, float(far)))
                 break
-    yield from sorted(found, key=lambda place: place[2])
+
+    def along(place: tuple[float, float, float]) -> float:
+        way = math.atan2((place[1] - y) / SQUASH, place[0] - x)
+        return abs(math.cos(way - math.radians(aims[0]))) if aims else 0.0
+
+    yield from sorted(found, key=lambda place: (place[2], round(along(place), 3)))
 
 
 SURE_SCORE: Final = 0.6
@@ -161,6 +168,8 @@ class TelegraphWatcher:
         self._last: Mask | None = None
         self._last_s = 0.0
         self._pan = PanEstimator()
+        self.shift: Shift | None = None
+        """How the picture moved before the last frame seen."""
 
     def reset(self) -> None:
         self._history.clear()
@@ -174,7 +183,7 @@ class TelegraphWatcher:
     ) -> Telegraph | None:
         """The area shown in this frame (BGR or BGRA, captured at `at_s`), if there is one.
         `creature`: where the one that may be casting stands, if that is known."""
-        shift = self._pan.update(pixels)
+        shift = self.shift = self._pan.update(pixels)
         if shift is None or shift.length > STILL_PX:
             self.reset()
         small = _shrink(pixels)
@@ -246,16 +255,18 @@ def _best(layer: Mask, creature: ClientPoint | None, sure: bool = False) -> Tele
     near = np.zeros((layer.shape[0] + 2 * BORDER, layer.shape[1] + 2 * BORDER), np.uint8)
     inner = slice(BORDER, -BORDER)
     near[inner, inner] = cv2.dilate(layer.astype(np.uint8), np.ones((3, 3), np.uint8))
-    best: Telegraph | None = None
+    best, most = None, 0.0
     for skill in CATALOGUE:
         at = FEET if skill.at_player else creature
         if at is None or not _within(at):
             continue
         found = _fit(near, skill, at)
-        if found.score >= (SURE_SCORE if sure else skill.least) and (
-            best is None or found.score > best.score
-        ):
-            best = found
+        if found.score < (SURE_SCORE if sure else skill.least):
+            continue
+        # A small shape may fit into the edge of a larger one just as well: more edge tells more.
+        weight = found.score**2 * len(outline(skill, 0)[0])
+        if weight > most:
+            best, most = found, weight
     return best
 
 

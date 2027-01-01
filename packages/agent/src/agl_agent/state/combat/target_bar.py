@@ -8,7 +8,7 @@ have dark frames of about that size too, but nothing red in them.
 A bar whose filling is nearly gone is not reported: nothing has to be aimed at a dying creature.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 import cv2
@@ -50,9 +50,11 @@ class HealthBar:
         return ClientPoint(x=self.x + FRAME_PX // 2, y=self.y + BELOW_PX)
 
 
-def health_bars(pixels: NDArray[np.uint8]) -> tuple[HealthBar, ...]:
-    """The bars in the picture (BGRA or BGR pixels)."""
-    area = np.ascontiguousarray(pixels[TOP:BOTTOM, :, :3])
+def health_bars(
+    pixels: NDArray[np.uint8], left: int = 0, right: int | None = None
+) -> tuple[HealthBar, ...]:
+    """The bars in the picture (BGRA or BGR pixels); only between these columns, if given."""
+    area = np.ascontiguousarray(pixels[TOP:BOTTOM, left:right, :3])
     dark = cv2.inRange(area, (0, 0, 0), (DARK, DARK, DARK))
     # How many of the 90 pixels to the right are dark; only rows that nearly all are matter.
     counts = cv2.boxFilter(
@@ -75,13 +77,13 @@ def health_bars(pixels: NDArray[np.uint8]) -> tuple[HealthBar, ...]:
             & clear[height + 1 : rows + height + 1]
         )
         for y, x in zip(*np.nonzero(frames), strict=True):
-            top, left = int(y) + 1, int(x)
-            if any(abs(bar.x - left) < 20 and abs(bar.y - TOP - top) < 8 for bar in found):
+            top, column = int(y) + 1, int(x)
+            if any(abs(bar.x - column) < 20 and abs(bar.y - TOP - top) < 8 for bar in found):
                 continue
-            bar = _bar(area, left, top, height)
+            bar = _bar(area, column, top, height)
             if bar.filled >= LEAST_FILLED and not any(_same(bar, other) for other in found):
                 found.append(bar)
-    return tuple(found)
+    return tuple(replace(bar, x=bar.x + left) for bar in found) if left else tuple(found)
 
 
 def selected_bar(pixels: NDArray[np.uint8]) -> HealthBar | None:

@@ -67,6 +67,9 @@ def seen(
         ("thrown circle", FEET, 0),
         ("circle around itself", CASTER, 0),
         ("wide sector", CASTER, 160),
+        ("slow sector", CASTER, 160),
+        ("fire circle", FEET, 0),
+        ("strip", ClientPoint(x=1250, y=440), 175),
         ("arrow fan", ClientPoint(x=1250, y=440), 175),
     ],
 )
