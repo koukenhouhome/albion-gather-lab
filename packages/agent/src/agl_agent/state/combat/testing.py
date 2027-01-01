@@ -103,11 +103,13 @@ def _skills(image: Pixels, state: Skills) -> None:
     height, width = SKILL_RECTS[0].height, SKILL_RECTS[0].width
     y, x = np.mgrid[:height, :width].astype(np.float32)
     for number, rect in enumerate(SKILL_RECTS):
-        shape = [x / width, y / height, ((x + y) % 14) / 14][number]
+        shape = [x / width, y / height, ((x + y) % 14) / 14][number % 3]
         if state is Skills.MOUNTED:
             shape = np.abs(x - y) / width
         light = 100 + 130 * shape
-        icon = np.stack([0.1 * light, (0.4 + 0.2 * number) * light, light], axis=2)
+        icon = np.stack([0.1 * light, (0.4 + 0.2 * (number % 3)) * light, light], axis=2)
+        if number >= 3:  # blue, as no weapon skill is
+            icon = icon[..., ::-1]
         if state in (Skills.CAST, Skills.MOUNTED):
             icon = np.repeat(icon.mean(axis=2, keepdims=True), 3, axis=2)
         elif state is Skills.FLASH:

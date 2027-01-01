@@ -9,7 +9,8 @@ import cv2
 import numpy as np
 import pytest
 
-from agl_agent.state.combat import SkillBar, SkillBarLook, SkillState, look_at_hud
+from agl_agent.state.combat import Skill, SkillBar, SkillBarLook, SkillState, look_at_hud, skill_bar
+from agl_agent.state.combat.skill_bar import BROKEN, WEAPON
 from agl_agent.state.combat.testing import draw_hud, draw_inventory
 from agl_agent.state.combat.tracker import CombatTracker
 from agl_io.capture import Pixels
@@ -50,7 +51,8 @@ def look_at(*images: Pixels) -> SkillBarLook:
 
 
 def states(look: SkillBarLook) -> list[SkillState]:
-    return [look.of(skill).state for skill in look.skills]
+    """Those of the weapon: the pictures end before the others."""
+    return [look.of(skill).state for skill in WEAPON if skill in look.skills]
 
 
 def test_at_rest_all_three_are_ready() -> None:
@@ -62,7 +64,7 @@ def test_at_rest_all_three_are_ready() -> None:
 def test_the_seconds_left_on_w_are_read(row: str) -> None:
     look = look_at(screen(row))
     assert states(look) == [READY, COOLING, READY]
-    assert [seen.left_s for seen in look.skills.values()] == [None, int(row[:2].rstrip("b")), None]
+    assert [look.of(skill).left_s for skill in WEAPON] == [None, int(row[:2].rstrip("b")), None]
 
 
 def test_a_number_that_is_not_clear_is_not_read() -> None:
@@ -108,3 +110,50 @@ def test_a_panel_over_the_gear_is_no_aiming() -> None:
     look = look_at(image)
     assert look.busy == "a panel is open (inventory_panel)"
     assert not look.aiming
+
+
+def all_six(row: int) -> Pixels:
+    """`data/skill_bar_six.png` (`i243/s63-02` files 201, 397, 391 and 393): at rest, E cooling, a
+    cast, and the spark after it."""
+    picture = cv2.imread(str(Path(__file__).parent / "data" / "skill_bar_six.png"))
+    assert picture is not None
+    image = draw_hud(glow=row > 0, target_hp="171/171" if row > 0 else None)
+    image[TOP : TOP + HEIGHT, LEFT : LEFT + 411, :3] = picture[row * HEIGHT : (row + 1) * HEIGHT]
+    return image
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        (0, [READY] * 6),
+        (1, [READY, READY, COOLING, READY, READY, READY]),
+        (2, [CASTING] * 6),
+    ],
+)
+def test_the_skills_of_armour_helmet_and_boots_are_told_too(
+    row: int, expected: list[SkillState]
+) -> None:
+    look = look_at(*[all_six(0)] * 40, all_six(row))
+    assert [look.of(skill).state for skill in Skill] == expected
+
+
+def test_with_broken_equipment_no_skill_can_be_used() -> None:
+    """The grey swords would otherwise read as a mount."""
+    picture = cv2.imread(str(Path(skill_bar.__file__).with_name("broken_equipment.png")))
+    assert picture is not None
+    image = all_six(0)
+    image[882:966, 912:976, :3] = picture
+    assert look_at(image).busy == BROKEN
+    worn = picture.copy()
+    worn[..., 1] = worn[..., 2]  # yellow: worn, but it works
+    image[882:966, 912:976, :3] = worn
+    assert look_at(image).busy is None
+
+
+def test_a_flash_of_the_armours_skill_alone_stops_no_attack() -> None:
+    image = all_six(0)
+    image[1011:1052, 912:953, :3] = 255
+    look = look_at(*[all_six(0)] * 40, image)
+    assert look.busy is None
+    assert look.of(Skill.Q).state is READY
+    assert look.of(Skill.R).state is SkillState.UNKNOWN

@@ -1278,6 +1278,29 @@ def test_w_is_the_key_and_then_one_click_with_one_record(ready: WorkbenchRig) ->
 
 
 @pytest.mark.usefixtures("released")
+@pytest.mark.parametrize("under", [Under.GROUND, Under.ENEMY])
+def test_running_out_of_an_area_is_f_and_then_one_click_on_the_ground(
+    ready: WorkbenchRig, under: Under
+) -> None:
+    io = attacker(ready, under)
+    over_ground = under is Under.GROUND
+    sent = io.walk(io.look(), AT, "run", "dodge_skill: test", "it is out", FightKey.SKILL_F)
+    assert sent is over_ground
+    f = key_named("f").scan_code
+    events = [event for event in ready.input.events if not isinstance(event, RawMove)]
+    assert (
+        events
+        == [
+            RawKey(f, False, True),
+            RawKey(f, False, False),
+            RawButton(MouseButton.LEFT, True),
+            RawButton(MouseButton.LEFT, False),
+        ]
+        * over_ground
+    )
+
+
+@pytest.mark.usefixtures("released")
 def test_nothing_of_w_goes_out_when_the_ground_there_changed(ready: WorkbenchRig) -> None:
     io = attacker(ready, Under.GROUND)
     look = io.look()

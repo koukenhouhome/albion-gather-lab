@@ -66,6 +66,16 @@ from agl_agent.motion import Shift, WorldPoint
 from agl_agent.movers import Movers, MoverWatch, Unknown
 from agl_agent.nodes import NodeDetector, RawDetection
 from agl_agent.policy.aim import aim_at, target_stands, turned
+from agl_agent.policy.armour import (
+    ARMOUR_KEYS,
+    KEY_TO_CLICK_S,
+    SPIRIT_S,
+    SPRINT,
+    WORKS_S,
+    shield,
+    spirit_ready,
+    sprints,
+)
 from agl_agent.policy.casts import Casts
 from agl_agent.policy.fight import (
     UNKNOWN_TARGET,
@@ -155,6 +165,9 @@ BAR_EVERY_S: Final = 0.3
 FIGHT_TICK_S: Final = 0.1
 """How often the agent looks while gathering stands still."""
 
+SHIELD_AGAIN_S: Final = 0.5
+"""After R or D was refused."""
+
 
 class DefenceRule(StrEnum):
     """The names of the rules added here, which the decision records carry like the others."""
@@ -167,6 +180,7 @@ class DefenceRule(StrEnum):
     CANCEL_AIM = "cancel_aim"
     DODGE_SKILL = "dodge_skill"
     TOO_LATE_TO_DODGE = "too_late_to_dodge"
+    SHIELD = "shield"
     ATTACK_LANDED = "attack_landed"
     ATTACK_UNSEEN = "attack_unseen"
     RESUME_GATHERING = "resume_gathering"
@@ -256,6 +270,14 @@ class DefenceParams:
     """This long after the click without having moved: something is in the way there."""
     dodge_tries: int = 3
     """Places tried for one area when clicks are refused."""
+    armour: bool = False
+    """Use R, D and F (`agl_agent.policy.armour`). Off until they have been tried in the game."""
+    low_health: float = 0.5
+    """Below this share of the player's health a blow is answered with R or D."""
+    hurt_s: float = 1.0
+    """That long after the blow."""
+    shield_s: float = 3.0
+    """One of R and D at a time: both last this long."""
 
     def __post_init__(self) -> None:
         times = (
@@ -283,6 +305,8 @@ class DefenceParams:
             self.walk_px_s,
             self.dodge_start_s,
             self.dodge_stuck_s,
+            self.hurt_s,
+            self.shield_s,
         )
         if any(value <= 0 for value in times):
             raise ValueError("times and distances must be positive")
@@ -299,7 +323,9 @@ class DefenceParams:
             raise ValueError("counts must be at least 1")
         if self.hunt_px < 0:
             raise ValueError("the hunting distance must not be negative")
-        if not (0 < self.start_health < 1 and 0 < self.near_confidence <= 1):
+        if not (
+            0 < self.start_health < 1 and 0 < self.low_health < 1 and 0 < self.near_confidence <= 1
+        ):
             raise ValueError("shares must be between 0 and 1")
 
 
@@ -326,6 +352,8 @@ class Dodge:
     takes_s: float
     far_px: float = 0.0
     """How far it is, in ground pixels."""
+    key: FightKey | None = None
+    """Pressed right before the click: the character runs."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -425,6 +453,12 @@ class Defence:
         self._area_over_ns = 0
         """When the last area seen has hit, by its kind."""
         self.dodged = 0
+        self._health: int | None = None
+        """The player's, as last read,"""
+        self._hurt_ns: int | None = None
+        """and when it last fell."""
+        self._shield_ns: int | None = None
+        """When R or D was last decided on."""
         self._mode = DefenceMode.GATHER
         self._since_ns = 0
         """When the present mode began."""
@@ -473,6 +507,8 @@ class Defence:
         if press.key is FightKey.CANCEL:
             return
         self._clear_blocked()
+        if press.key in ARMOUR_KEYS:
+            return  # no attack: nothing is to show on the target
         self.fight.attacked()
         if press.key in SKILL_KEYS:
             self._skill_ns, self._cancels = reading.ts.monotonic_ns, 0
@@ -484,6 +520,11 @@ class Defence:
         """The input layer refused the last key press."""
         if press is not None and press.key is FightKey.CANCEL:
             return  # tried again, or the picture does not come to rest and that hands back
+        if press is not None and press.key in ARMOUR_KEYS:
+            # Once more soon, but first an attack: that one shows whether keys go out at all.
+            if self._shield_ns is not None:
+                self._shield_ns -= round((self.params.shield_s - SHIELD_AGAIN_S) * 1e9)
+            return
         # Something moved where W was to be clicked: there are other keys, and W waits (#231).
         self._refused += press is None or press.key is not FightKey.SKILL_W
         self.fight.not_sent()
@@ -749,6 +790,11 @@ class Defence:
             return "no fight with a target any more"
         if not now.map_allowed:
             return "the user has not authorised fighting on this map now, or it is not known"
+        guard = ARMOUR_KEYS.get(press.key)
+        if guard is not None:  # for the character itself, whoever the target is
+            state = SkillState.UNKNOWN if now.skills is None else now.skills.of(guard).state
+            ready = state is SkillState.READY
+            return None if ready else f"{guard.upper()} is not ready any more ({state})"
         hp, target = reading.hp, reading.target.hp
         if hp is None or hp.current is None or not hp.maximum:
             return "own health cannot be read"
@@ -847,8 +893,11 @@ class Defence:
     ) -> list[Note | Press | Dodge]:
         """`decisions`, or a walk out of a skill's area in the place of the key press."""
         params = self.params
-        if not params.dodge or self._mode is not DefenceMode.FIGHT:
+        self._feel(sight, now)
+        if self._mode is not DefenceMode.FIGHT:
             return decisions
+        if not params.dodge:
+            return self._shielded(decisions, sight, blocked, now)
         if now >= self._area_over_ns:
             self._dodges = 0
         if sight.shift is not None:
@@ -872,9 +921,9 @@ class Defence:
         if self._dodging_ns is not None and not walking:
             self._dodging_ns = None
             self.fight.walked()  # walking ended its own strikes
-        more = None if walking else self._dodge(sight, now)
+        more = None if walking else self._dodge(sight, blocked, now)
         if more is None and not walking:
-            return decisions
+            return self._shielded(decisions, sight, blocked, now)
         if isinstance(more, Note):
             return [more, *decisions]
         kept: list[Note | Press | Dodge] = [d for d in decisions if isinstance(d, Note)]
@@ -884,7 +933,62 @@ class Defence:
         free = blocked is None or blocked == sight.busy
         return [*kept, more] if more is not None and free else kept
 
-    def _dodge(self, sight: DefenceSight, now: int) -> Note | Dodge | None:
+    def _feel(self, sight: DefenceSight, now: int) -> None:
+        """Was the player hurt since the last look?"""
+        hp = sight.reading.hp
+        if hp is None or hp.current is None:
+            return
+        if self._health is not None and hp.current < self._health:
+            self._hurt_ns = now
+        self._health = hp.current
+
+    def _shielded(
+        self,
+        decisions: list[Note | Press | Dodge],
+        sight: DefenceSight,
+        blocked: str | None,
+        now: int,
+    ) -> list[Note | Press | Dodge]:
+        """`decisions`, or R or D in the place of the key press while blows fall at low health."""
+        params, hp = self.params, sight.reading.hp
+        if (
+            not params.armour
+            or hp is None
+            or hp.current is None
+            or not hp.maximum
+            or hp.current / hp.maximum >= params.low_health
+            or self._hurt_ns is None
+            or now - self._hurt_ns > params.hurt_s * 1e9
+        ):
+            return decisions
+        # The next blow of those that fall now comes within a second or so.
+        why = f"own health {hp.current}/{hp.maximum}, and it falls"
+        press = self._shield(sight, blocked, 0.0, why, now)
+        if press is None:
+            return decisions
+        kept: list[Note | Press | Dodge] = [d for d in decisions if isinstance(d, Note)]
+        if len(kept) < len(decisions):
+            self.fight.not_sent()
+        return [*kept, press]
+
+    def _shield(
+        self, sight: DefenceSight, blocked: str | None, hit_in_s: float, why: str, now: int
+    ) -> Press | None:
+        last = self._shield_ns
+        if blocked is not None or not sight.map_allowed or sight.reading.target is None:
+            return None  # the key would be refused
+        if last is not None and now - last < self.params.shield_s * 1e9:
+            return None
+        key = shield(sight.skills, sight.reading.mp, hit_in_s)
+        if key is None:
+            return None
+        self._shield_ns = now
+        reason = f"{DefenceRule.SHIELD}: {why}; {key.upper()} is ready"
+        return Press(key, f"shield the character with {key}", reason, "the next blow does less")
+
+    def _dodge(
+        self, sight: DefenceSight, blocked: str | None, now: int
+    ) -> Note | Dodge | Press | None:
         params = self.params
         if not sight.danger or not sight.map_allowed:
             return None
@@ -912,24 +1016,49 @@ class Defence:
         k = max(self._dodges - len(self._no_way), 0) * 2
         what = f"{danger.skill.name}, {danger.score:.2f} seen, hits in about {danger.left_s:.1f} s"
         if k >= len(places):
-            self._dodges = params.dodge_tries
-            return None
+            return self._brace(sight, blocked, danger, f"{what}; no way out", now)
         at, far = places[k]
         takes_s = params.dodge_start_s + far / params.walk_px_s
         inside = far - params.dodge_margin_px
+        key = None
         if params.dodge_start_s + inside / params.walk_px_s > danger.left_s:
-            self._dodges = params.dodge_tries
-            why = f"{DefenceRule.TOO_LATE_TO_DODGE}: {what}; {far:.0f} px out"
-            return self._note(sight, "stand in the skill, no time to get out", why)
+            start_s = params.dodge_start_s + KEY_TO_CLICK_S
+            in_time = start_s + inside / (params.walk_px_s * SPRINT) <= danger.left_s
+            if not (params.armour and sprints(sight.skills) and in_time):
+                braced = self._brace(sight, blocked, danger, f"{what}; {far:.0f} px out", now)
+                if braced is not None or self._dodges < params.dodge_tries:
+                    return braced
+                why = f"{DefenceRule.TOO_LATE_TO_DODGE}: {what}; {far:.0f} px out"
+                return self._note(sight, "stand in the skill, no time to get out", why)
+            key = FightKey.SKILL_F
+            takes_s = start_s + far / (params.walk_px_s * SPRINT)
         self._dodges += 1
         return Dodge(
             at,
             "walk out of a skill's area",
-            f"{DefenceRule.DODGE_SKILL}: {what}; {far:.0f} px out, to ({at.x}, {at.y})",
+            f"{DefenceRule.DODGE_SKILL}: {what}; {far:.0f} px out, to ({at.x}, {at.y})"
+            + ("" if key is None else f", running with {key}"),
             "the character leaves the area before it hits",
             takes_s,
             far,
+            key,
         )
+
+    def _brace(
+        self, sight: DefenceSight, blocked: str | None, danger: Telegraph, what: str, now: int
+    ) -> Press | None:
+        """R or D against an area that cannot be left. Without one this area is given up, unless it
+        is only too early for R."""
+        left_s = danger.left_s
+        if self.params.armour and left_s >= WORKS_S:
+            press = self._shield(sight, blocked, left_s, what, now)
+            if press is None and left_s > SPIRIT_S and spirit_ready(sight.skills):
+                return None
+            if press is not None:
+                self._dodges = self.params.dodge_tries
+                return press
+        self._dodges = self.params.dodge_tries
+        return None
 
     def dodge_sent(self, dodge: Dodge, sight: DefenceSight) -> None:
         """The click of a dodge went out."""
@@ -1234,9 +1363,18 @@ class DefenceIO(AgentIO, Protocol):
         or None. True when it was sent; False when it was refused."""
         ...
 
-    def walk(self, look: Look, at: ClientPoint, decision: str, reason: str, expect: str) -> bool:
+    def walk(
+        self,
+        look: Look,
+        at: ClientPoint,
+        decision: str,
+        reason: str,
+        expect: str,
+        key: FightKey | None = None,
+    ) -> bool:
         """Click on the ground at `at` in a fight, only while the pointer shows ground there. True
-        when the click was sent. Quick: a skill is about to hit."""
+        when the click was sent. Quick: a skill is about to hit. `key` is pressed right before it,
+        as part of the same input."""
         ...
 
 
@@ -1619,7 +1757,12 @@ class DefendingAgent:
                         self.defence.key_refused(decision)
                 case Dodge():
                     if io.walk(
-                        look, decision.at, decision.decision, decision.reason, decision.expect
+                        look,
+                        decision.at,
+                        decision.decision,
+                        decision.reason,
+                        decision.expect,
+                        decision.key,
                     ):
                         self.defence.dodge_sent(decision, sight)
                 case Note():

@@ -762,6 +762,13 @@ when = "脚在技能范围里，但剩下的时间不够走出去"
 does = "不走，继续打，只记下来"
 params = ["defence.walk_px_s", "defence.dodge_start_s"]
 
+[rules.defence.shield]
+group = "defend_effect"
+uses = ["A"]
+when = "护甲技能的开关打开（默认关），而且技能范围来不及走出去，或者血量低而且还在挨打"
+does = "按 R（再挨打就短时间无敌），不能用时按 D（护盾），同一时间只用一个。来不及走、但加速后来得及时，改按 F 跑出去"
+params = ["defence.armour", "defence.low_health", "defence.hurt_s", "defence.shield_s"]
+
 [rules.defence.attack_landed]
 group = "defend_effect"
 uses = ["C"]
@@ -952,6 +959,10 @@ walk_px_s = ["步行的速度", "地面像素/秒"]
 dodge_start_s = ["从点击到角色起步要多久", "秒"]
 dodge_stuck_s = ["点击后这么久还没走动，就换方向", "秒"]
 dodge_tries = ["同一个技能最多试几个方向", "次"]
+armour = ["是否用护甲、头盔、鞋子的技能（R、D、F）", ""]
+low_health = ["血量低于多少时用 R 或 D 挡下一击", "%"]
+hurt_s = ["挨打后多久之内算还在挨打", "秒"]
+shield_s = ["R 和 D 之间至少隔多久", "秒"]
 near_confidence = ["会动的可信度至少", ""]
 watch_s = ["还不知道有没有东西在动时，点矿前最多先看", "秒"]
 tries = ["连续没点成", "次"]
