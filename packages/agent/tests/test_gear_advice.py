@@ -8,6 +8,7 @@ import pytest
 from agl_agent.gear import advice
 from agl_agent.gear.advice import KEYS, Enemy, Scene, advise, enemies_in, scene_of
 from agl_agent.gear.skills import GearSkill, Use, skill_book
+from agl_agent.policy.known import rules_use
 from agl_contracts import (
     FightAct,
     FightActKind,
@@ -48,10 +49,10 @@ def test_what_is_advised_now() -> None:
     blast = "PYROBLAST_SKILLSHOT"
     assert chosen == {
         Scene.STRONG_ONE: [
-            "FIRESTAFFBOLT2", "FIRECONE", blast, "LIFESAVIOR", "ENERGY_BARRIER", "DODGE"
+            "FIRESTAFFBOLT2", "FIRECONE", blast, "LIFESAVIOR", "ENERGY_BARRIER", "SPRINTHOT"
         ],
         Scene.CASTERS: [
-            "FIRESTAFFBOLT2", "FIRECONE", blast, "FROSTSHIELD", "ENERGY_BARRIER", "DODGE"
+            "FIRESTAFFBOLT2", "FIRECONE", blast, "FROSTSHIELD", "ENERGY_BARRIER", "SPRINTHOT"
         ],
         Scene.WEAK_GROUP: [
             "FIRESTAFFBOLT_AOE", "SKILLSHOT_FIREBALL", blast,
@@ -63,7 +64,7 @@ def test_what_is_advised_now() -> None:
         ],
         Scene.GATHERING: [
             "FIRESTAFFBOLT2", "FIRESTAFFIGNITE2_SPREAD", blast,
-            "FROSTSHIELD", "PBAOE_KNOCKBACK", "SPRINTHOT",
+            "FROSTSHIELD", "ENERGY_BARRIER", "SPRINTHOT",
         ],
     }  # fmt: skip
 
@@ -88,6 +89,25 @@ def test_a_better_skill_is_advised_as_soon_as_it_is_unlocked() -> None:
     assert (before.skill_id, before.better_if_unlocked) == ("FIRESTAFFBOLT2", ("SEARING_FLAME",))
     after = advise(Scene.CASTERS, NOW | {"SEARING_FLAME"})[FightKey.SKILL_Q]
     assert (after.skill_id, after.better_if_unlocked) == ("SEARING_FLAME", ())
+
+
+@pytest.mark.parametrize("scene", list(Scene))
+def test_only_skills_the_fight_rules_use_are_advised(scene: Scene) -> None:
+    for pick in advise(scene, ACTIVE).values():
+        assert pick.skill_id is not None
+        assert rules_use(BOOK.skill(pick.skill_id))
+
+
+def test_a_skill_is_advised_as_soon_as_the_rules_use_it() -> None:
+    now = advise(Scene.CASTERS, NOW)[FightKey.SKILL_F]
+    assert (now.skill_id, now.better_if_used) == ("SPRINTHOT", ("DODGE",))
+    later = advise(Scene.CASTERS, NOW, used=lambda _: True)[FightKey.SKILL_F]
+    assert (later.skill_id, later.better_if_used) == ("DODGE", ())
+
+
+def test_which_skills_the_rules_do_not_use() -> None:
+    unused = {s.id for s in BOOK.skills if s.key is not None and not rules_use(s)}
+    assert unused == {"FIREWALL", "OUTOFCOMBATHEAL", "PBAOE_KNOCKBACK", "ICEBLOCK2", "DODGE"}
 
 
 def test_a_skill_the_book_does_not_know_is_left_out() -> None:

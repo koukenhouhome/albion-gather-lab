@@ -79,6 +79,11 @@ class Armour:
                 self._sprint = key, 1 + faster[0]
         self._guards.sort(key=lambda guard: not guard.immune)
 
+    @property
+    def useful(self) -> bool:
+        """Whether any skill of the loadout is used."""
+        return bool(self._guards) or self._sprint is not None
+
     def sprint(self, bar: SkillBarLook | None) -> tuple[FightKey, float] | None:
         """The key that makes the character faster and by how much, if it can be used."""
         if self._sprint is None or not _ready(bar, self._sprint[0]):
