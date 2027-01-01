@@ -800,7 +800,7 @@ params = ["defence.effect_s"]
 group = "defend_resume"
 uses = ["A"]
 when = "战斗结束，而且画面连续几帧没有平移"
-does = "重新检测矿，继续采；不等回血"
+does = "重新检测矿，继续采；采矿时不等回血，只打怪时先等血量恢复"
 params = ["defence.settle_looks", "defence.settle_px", "defence.recover_health", "defence.recover_s"]
 
 [rules.defence.click_unfinished_node]

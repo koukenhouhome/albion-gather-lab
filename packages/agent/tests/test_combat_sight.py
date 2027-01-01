@@ -43,7 +43,7 @@ def test_everything_is_read_off_one_frame() -> None:
     assert sight.target.level == 3
 
 
-@pytest.mark.parametrize("level", [1, 2, 3])
+@pytest.mark.parametrize("level", [1, 2, 3, 4])
 def test_the_known_levels(level: int) -> None:
     sight = look_at_hud(frame(draw_hud(target_hp="171/171", level=level)))
     assert sight is not None
