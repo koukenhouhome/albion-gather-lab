@@ -1,13 +1,14 @@
-"""Where to click to send a skill towards a creature (Issue #231).
+"""Where to click to send a skill towards a creature, or to drop one on it (Issues #231, #254).
 
-Raging Flare (W) flies from the character towards the place clicked and bursts at the first enemy:
-only the direction counts. The click goes onto the ground behind the creature. On the way to it the
-character's own basic attacks fly, and the input layer refuses a click where the picture changes: 3
-of the first 6 (docs/trials/2026-12-29-skills.md). Where no click may go behind it, part of the way
-there has to do.
+A skill with a direction, like Raging Flare (W), flies from the character towards the place clicked
+and bursts at the first enemy: only the direction counts. The click goes onto the ground behind the
+creature. On the way to it the character's own basic attacks fly, and the input layer refuses a
+click where the picture changes: 3 of the first 6 (docs/trials/2026-12-29-skills.md). Where no click
+may go behind it, part of the way there has to do.
 """
 
 import math
+from collections.abc import Iterable
 from typing import Final
 
 import numpy as np
@@ -34,13 +35,16 @@ TURNED_DEG: Final = 20.0
 
 
 def target_stands(
-    pixels: NDArray[np.uint8], reading: HudReading, skills: SkillBarLook
+    pixels: NDArray[np.uint8],
+    reading: HudReading,
+    skills: SkillBarLook,
+    placed: Iterable[Skill] = (Skill.W,),
 ) -> ClientPoint | None:
-    """Where the target is, for a skill that needs a direction. It takes a search of the picture, so
-    only when there is a use for it: in a fight, while W is ready."""
+    """Where the target is, for the `placed` skills, which need a click. It takes a search of the
+    picture, so only when there is a use for it: in a fight, while one of them is ready."""
     if reading.situation is not Situation.FIGHTING or reading.target is None:
         return None
-    if skills.of(Skill.W).state is not SkillState.READY:
+    if all(skills.of(skill).state is not SkillState.READY for skill in placed):
         return None
     bar = selected_bar(pixels)
     return None if bar is None else bar.feet
@@ -63,6 +67,12 @@ def aim_at(creature: ClientPoint) -> ClientPoint | None:
             return at
         length -= 25
     return None
+
+
+def drop_on(creature: ClientPoint) -> ClientPoint | None:
+    """The place to click for a skill that works where it is dropped; None if no click may go
+    there. Not tried in the game: the input layer may refuse it, because the creature moves."""
+    return creature if clickable(creature.x, creature.y) else None
 
 
 def _towards(x: float, y: float, length: float) -> ClientPoint:

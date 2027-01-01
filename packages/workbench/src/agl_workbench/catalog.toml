@@ -479,7 +479,7 @@ params = ["gather.max_refused_clicks"]
 [groups.strike]
 family = "fight"
 name = "出手"
-about = "被怪攻击，有你的授权，目标不会是玩家 → 技能 E 好了用 E，否则用 Q；都不能用时按一次空格键，角色会一直打到它死"
+about = "被怪攻击，有你的授权，目标不会是玩家 → 按技能的用途选能用的技能；都不能用时按一次空格键，角色会一直打到它死"
 
 [groups.hold]
 family = "fight"
@@ -506,28 +506,22 @@ params = ["fight.healed_share"]
 [rules.fight.attack_skill]
 group = "strike"
 uses = ["A", "C"]
-when = "技能图标显示能用、能量够，而且已经放出去的技能还打不死目标；E、W 只在目标剩的血量值得时用，W 还要认得出目标在哪个方向、而且授权注明不能打玩家"
-does = "平时依次选 E、W、Q；目标血多时先放 W。W 按键后马上朝目标的方向点一下地面"
+when = "技能图标显示能用、能量够，而且已经放出去的技能还打不死目标；冷却长的技能只在目标剩的血量值得时用；要点地面的技能还要认得出目标在哪里、而且授权注明不能打玩家"
+does = "先选冷却长的，伤害高的在前；目标血多时，先放见效快的；都不行就用冷却短的。现在的配装是 E、W、Q，血多时 W 在前。要点地面的技能，按键后马上点一下"
 params = [
   "fight.attack_every_s",
-  "rotation.q_damage",
-  "rotation.q_energy",
-  "rotation.e_damage",
-  "rotation.e_energy",
-  "rotation.e_least_health",
-  "rotation.e_again_s",
-  "rotation.w_damage",
-  "rotation.w_energy",
-  "rotation.w_least_health",
-  "rotation.w_first_health",
-  "rotation.w_again_s",
+  "rotation.loadout",
+  "rotation.strength",
+  "rotation.least_health",
+  "rotation.first_health",
+  "rotation.again_s",
   "rotation.lands_s",
 ]
 
 [rules.fight.attack_basic]
 group = "strike"
 uses = ["A", "C"]
-when = "没有技能能用，而且目标是新的一只，或者这么久没有掉血"
+when = "没有技能能用（或者不知道配装），而且目标是新的一只，或者这么久没有掉血"
 does = "按空格键（普通攻击），之后角色自己一直打"
 params = ["fight.attack_every_s", "fight.press_again_s"]
 
@@ -917,18 +911,12 @@ over_s = ["光圈和目标框消失", "秒"]
 healed_share = ["目标血量跳高超过上限的这么多，算同种的另一只", "%"]
 
 [params.rotation]
-q_damage = ["Q 的伤害", ""]
-q_energy = ["Q 要的能量", ""]
-e_damage = ["E 引导满的伤害", ""]
-e_energy = ["E 要的能量", ""]
-e_least_health = ["目标至少剩多少血才用 E", ""]
+loadout = ["每个键上的技能（还不从画面读，在代码里写明）", ""]
+strength = ["武器的伤害和能量是基础值的多少倍", "倍"]
+least_health = ["目标至少剩多少血才用冷却长的技能", ""]
+first_health = ["目标剩这么多血时，见效快的技能排在前面", ""]
+again_s = ["同一个冷却长的技能至少间隔；要点地面的被拒绝后也等这么久", "秒"]
 lands_s = ["技能放出后最多等多久算打中", "秒"]
-e_again_s = ["两次 E 至少间隔", "秒"]
-w_damage = ["W 打中时的伤害（实测约 387）", ""]
-w_energy = ["W 要的能量", ""]
-w_least_health = ["目标至少剩多少血才用 W", ""]
-w_first_health = ["目标剩这么多血时，W 排在 E 前面", ""]
-w_again_s = ["两次 W 至少间隔，被拒绝也算", "秒"]
 
 [params.defence]
 aim_s = ["停在选目标的状态多久就按 Esc", "秒"]

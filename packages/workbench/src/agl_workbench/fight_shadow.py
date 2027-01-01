@@ -39,6 +39,7 @@ from agl_agent.policy import (
     TargetCheck,
     TargetVerdict,
     aim_at,
+    drop_on,
     nothing_confirmed,
     nowhere_allowed,
     target_stands,
@@ -294,12 +295,13 @@ class FightShadow:
             allowed = self._map_allowed()
             if reading.target is not None:
                 verdict = self._target(frame, reading)
-        aim = None
+        aim = place = None
         if frame is not None and allowed and self._no_players():
-            creature = target_stands(frame.pixels, reading, bar)
+            creature = target_stands(frame.pixels, reading, bar, machine.placed)
             aim = None if creature is None else aim_at(creature)
+            place = None if creature is None else drop_on(creature)
         notes = machine.step(
-            FightSight(reading, verdict, allowed, busy=bar.busy, skills=bar, aim=aim)
+            FightSight(reading, verdict, allowed, busy=bar.busy, skills=bar, aim=aim, place=place)
         )
         if not fighting and machine.mode is FightMode.IDLE:
             return ()

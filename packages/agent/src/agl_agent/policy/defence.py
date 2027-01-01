@@ -65,16 +65,12 @@ from agl_agent.click_area import clickable
 from agl_agent.motion import Shift, WorldPoint
 from agl_agent.movers import Movers, MoverWatch, Unknown
 from agl_agent.nodes import NodeDetector, RawDetection
-from agl_agent.policy.aim import aim_at, target_stands, turned
+from agl_agent.policy.aim import aim_at, drop_on, target_stands, turned
 from agl_agent.policy.armour import (
     ARMOUR_KEYS,
     KEY_TO_CLICK_S,
-    SPIRIT_S,
-    SPRINT,
     WORKS_S,
-    shield,
-    spirit_ready,
-    sprints,
+    Armour,
 )
 from agl_agent.policy.casts import Casts
 from agl_agent.policy.fight import (
@@ -431,6 +427,8 @@ class Defence:
     def __init__(self, params: DefenceParams | None = None) -> None:
         self.params = params or DefenceParams()
         self.fight = FightMachine(self.params.fight)
+        rotation = self.params.fight.rotation
+        self._armour = Armour(rotation.loadout, rotation.strength)
         self.fights = 0
         """Fights in this run, also those that ended before anything was struck; every further
         creature struck back at within one counts as another. Never goes back."""
@@ -525,8 +523,8 @@ class Defence:
             if self._shield_ns is not None:
                 self._shield_ns -= round((self.params.shield_s - SHIELD_AGAIN_S) * 1e9)
             return
-        # Something moved where W was to be clicked: there are other keys, and W waits (#231).
-        self._refused += press is None or press.key is not FightKey.SKILL_W
+        # Something moved where a skill was to be clicked: it waits, and there are others (#231).
+        self._refused += press is None or press.at is None
         self.fight.not_sent()
 
     # --- striking first ------------------------------------------------------------------------
@@ -647,6 +645,7 @@ class Defence:
                 sight.errand,
                 sight.skills,
                 aim_at(sight.creature) if sight.creature and sight.no_players else None,
+                drop_on(sight.creature) if sight.creature and sight.no_players else None,
             )
         )
         if self._mode is DefenceMode.HOLD and self.fight.mode is not FightMode.IDLE:
@@ -818,9 +817,9 @@ class Defence:
             state = SkillState.UNKNOWN if now.skills is None else now.skills.of(skill).state
             if state is not SkillState.READY:
                 return f"{skill.upper()} is not ready any more ({state})"
+        if not now.no_players and (press.at is not None or self.fight.may_hit_others(press.key)):
+            return f"{press.key.upper()} may hurt a player here"
         if press.at is not None:
-            if not now.no_players:
-                return "W may hurt a player here"
             if before.creature is None or now.creature is None:
                 return "where the target stands is not seen any more"
             if turned(before.creature, now.creature):
@@ -979,7 +978,7 @@ class Defence:
             return None  # the key would be refused
         if last is not None and now - last < self.params.shield_s * 1e9:
             return None
-        key = shield(sight.skills, sight.reading.mp, hit_in_s)
+        key = self._armour.shield(sight.skills, sight.reading.mp, hit_in_s)
         if key is None:
             return None
         self._shield_ns = now
@@ -1023,15 +1022,17 @@ class Defence:
         key = None
         if params.dodge_start_s + inside / params.walk_px_s > danger.left_s:
             start_s = params.dodge_start_s + KEY_TO_CLICK_S
-            in_time = start_s + inside / (params.walk_px_s * SPRINT) <= danger.left_s
-            if not (params.armour and sprints(sight.skills) and in_time):
+            sprint = self._armour.sprint(sight.skills) if params.armour else None
+            if sprint is None or (
+                start_s + inside / (params.walk_px_s * sprint[1]) > danger.left_s
+            ):
                 braced = self._brace(sight, blocked, danger, f"{what}; {far:.0f} px out", now)
                 if braced is not None or self._dodges < params.dodge_tries:
                     return braced
                 why = f"{DefenceRule.TOO_LATE_TO_DODGE}: {what}; {far:.0f} px out"
                 return self._note(sight, "stand in the skill, no time to get out", why)
-            key = FightKey.SKILL_F
-            takes_s = start_s + far / (params.walk_px_s * SPRINT)
+            key, faster = sprint
+            takes_s = start_s + far / (params.walk_px_s * faster)
         self._dodges += 1
         return Dodge(
             at,
@@ -1048,11 +1049,11 @@ class Defence:
         self, sight: DefenceSight, blocked: str | None, danger: Telegraph, what: str, now: int
     ) -> Press | None:
         """R or D against an area that cannot be left. Without one this area is given up, unless it
-        is only too early for R."""
+        is only too early for one that makes immune."""
         left_s = danger.left_s
         if self.params.armour and left_s >= WORKS_S:
             press = self._shield(sight, blocked, left_s, what, now)
-            if press is None and left_s > SPIRIT_S and spirit_ready(sight.skills):
+            if press is None and self._armour.too_early(sight.skills, left_s):
                 return None
             if press is not None:
                 self._dodges = self.params.dodge_tries
@@ -1681,9 +1682,10 @@ class DefendingAgent:
         if self._read is None or self._read[0] != frame.meta.ref:
             reading = self._hud.look(frame, datetime.datetime.now().astimezone()).reading
             skills = self._bar.look(frame, reading)
-            # A search of the picture: right before an input only for W, which needs the direction.
+            # A search of the picture: right before an input only for a skill that needs a click.
             search = not again or aims
-            stands = target_stands(frame.pixels, reading, skills) if search else None
+            placed = self.defence.fight.placed
+            stands = target_stands(frame.pixels, reading, skills, placed) if search else None
             danger = () if again else self._danger(frame, reading, stands)
             self._read = (frame.meta.ref, reading, skills, stands, danger)
         _, reading, skills, stands, danger = self._read

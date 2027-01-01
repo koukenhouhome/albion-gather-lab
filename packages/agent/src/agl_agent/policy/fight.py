@@ -25,7 +25,7 @@ the lease come before all of this and belong to the caller.
    player, attacks without effect. Low health is none (user, 2026-12-27): with nobody there to take
    over, to stop is to stand there and be hit;
 3. something is in the way of a key press (a cast bar, a panel): wait;
-4. attack with the first skill that can be used, E or Q (`agl_agent.policy.rotation`, #224);
+4. attack with the first skill that can be used (`agl_agent.policy.rotation`, #224);
 5. without one the space bar, once for each target. After any attack the character goes on striking
    until the target is dead (`recordings/i142/s27-09`), so it is pressed again only for another
    target, or when the target has lost nothing for `press_again_s`.
@@ -43,7 +43,7 @@ from typing import Final
 
 from agl_agent.motion import WorldPoint
 from agl_agent.policy.rotation import Rotation, RotationParams
-from agl_agent.state.combat import SkillBarLook
+from agl_agent.state.combat import Skill, SkillBarLook
 from agl_contracts import (
     ClientPoint,
     FightKey,
@@ -136,8 +136,8 @@ class FightParams:
     """and it has lost nothing for this long either: skills are pressed faster than the character
     walks up to a target out of reach."""
     cast_s: float = 2.5
-    """For this long after a skill its own cast bar and flash are nothing in the way: E is
-    channelled for 1.2 s."""
+    """For this long after a skill its own cast bar and flash are nothing in the way, or longer if
+    it is cast for longer: E is channelled for 1.2 s."""
     rotation: RotationParams = field(default_factory=RotationParams)
     unknown_target_s: float = 2.0
     no_target_s: float = 5.0
@@ -191,6 +191,8 @@ class FightSight:
     aim: ClientPoint | None = None
     """Where to click to send a skill towards the target; None when that is not known, and wherever
     a player can be attacked: such a skill hurts whoever stands near the target."""
+    place: ClientPoint | None = None
+    """The same for a skill that is dropped on the target."""
 
     @property
     def known(self) -> bool:
@@ -277,6 +279,8 @@ class _Fight:
     """Whom the last attack was for."""
     skill_at: int | None = None
     """When the last skill was decided on."""
+    own_cast_s: float = 0.0
+    """How long its cast bar may be seen."""
     said: FightRule | None = None
     """The last wait that was noted, so that it is noted once."""
 
@@ -296,6 +300,15 @@ class FightMachine:
         self._struck_first = False
         """The next fight begins with an attack that is under way already."""
         self._fight: _Fight | None = None
+
+    @property
+    def placed(self) -> tuple[Skill, ...]:
+        """The icons of the skills for which `FightSight.aim` or `place` is wanted."""
+        return self._rotation.placed
+
+    def may_hit_others(self, key: FightKey) -> bool:
+        """Whether this key's skill may hurt a player who stands near the target."""
+        return self._rotation.may_hit_others(key)
 
     @property
     def mode(self) -> FightMode:
@@ -522,7 +535,13 @@ class FightMachine:
             fight.said = None
             notes.append(FightNote(FightRule.FIGHT_START, self._start(sight)))
         choice = self._rotation.choose(
-            sight.skills, _energy(reading), reading.target.hp.current, now, sight.aim
+            sight.skills,
+            _energy(reading),
+            reading.target.hp.current,
+            now,
+            sight.aim,
+            place=sight.place,
+            no_players=sight.no_players,
         )
         skill = None if choice is None or not self._paced(fight, now) else choice.key
         if skill is None and (choice is not None or not self._due(fight, now)):
@@ -532,12 +551,13 @@ class FightMachine:
         if busy is None and (reading.hp is None or not reading.hp.known):
             busy = f"own health cannot be read ({_problem(reading)})"
         if busy is not None:
-            own = fight.skill_at is not None and _s(now - fight.skill_at) < self.params.cast_s
+            own = fight.skill_at is not None and _s(now - fight.skill_at) < fight.own_cast_s
             self.held_up = not own
             return (*notes, *self._wait(fight, FightRule.WAIT_BUSY, busy))
         if skill is not None and choice is not None:
             self._rotation.used(skill, now)
             fight.skill_at = now
+            fight.own_cast_s = max(self.params.cast_s, self._rotation.cast_s(skill))
             attack = self._attack(fight, sight, now, skill, choice.why)
             return (*notes, replace(attack, at=choice.at))
         return (*notes, self._attack(fight, sight, now))
@@ -565,6 +585,8 @@ class FightMachine:
         target.health_at_attack = target.health
         fight.said = None
         rule = FightRule.ATTACK_BASIC if chosen is None else FightRule.ATTACK_SKILL
+        if chosen is None:
+            chosen = self._rotation.no_skills
         why = "" if chosen is None else f"{chosen}; "
         return FightNote(rule, f"{why}{again}{_target(sight)}{since}", key)
 
