@@ -145,6 +145,12 @@ def test_a_panel_without_skills_has_no_rows() -> None:
     assert details(panel()).rows == ()
 
 
+def test_a_mark_without_cells_to_its_left_is_no_row() -> None:
+    picture = panel()
+    paste(picture, "details_cell.png", CELL_X + 2 * STEP - 25, 499 - 25)
+    assert details(picture).rows == ()
+
+
 def test_scrolled_down_is_told() -> None:
     assert details(panel(scrolled=75)).at_top is False
     picture = panel()

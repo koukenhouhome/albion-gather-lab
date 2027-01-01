@@ -2,7 +2,7 @@
 
 The panel always stands in the same place. Its skills are rows of round cells at fixed distances;
 only the height of the first row differs a little between items, and the content can be scrolled,
-so the rows are searched for along the first column. Cells, the chosen one and locks are told by
+so the rows are searched for along the columns of the cells. Cells, the chosen one and locks are told by
 their shapes, without a text recogniser; only `ItemText` needs one (docs/modules/gear-details.md).
 
 Nothing here sends input. `UNEQUIP_RECT` is the button that takes the item off: whoever clicks in
@@ -164,8 +164,10 @@ def read_details(frame: Frame, recognizer: TextRecognizer | None = None) -> Item
     if not _is_open(grey):
         return None
     box = find_tooltip(frame)
+    rows = (_row(grey, y, box) for y in _row_heights(grey))
     return ItemDetails(
-        rows=tuple(_row(grey, y, box) for y in _row_heights(grey)),
+        # A mark with neither a cell nor a skill's box to its left is no row.
+        rows=tuple(row for row in rows if row.cells),
         at_top=_at_top(grey),
         covered=_overlaps(box, *_SKILLS_AREA),
         text=None if recognizer is None else _read_item(grey, box, recognizer),
