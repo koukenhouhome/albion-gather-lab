@@ -2,6 +2,7 @@
 The reading itself is tested in the agent package."""
 
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 import pytest
 
@@ -16,17 +17,26 @@ from agl_agent.gear.details import (
 from agl_agent.gear.loadout import WORN
 from agl_agent.gear.skills import SLOT_KEYS
 from agl_agent.gear.slots import Inventory, Slot, SlotName
+from agl_agent.ocr import TextRecognizer
+from agl_agent.ocr.testing import FakeTextRecognizer
 from agl_agent.state import CALIBRATED_SIZE, ClientRect
 from agl_contracts import Action, ClientPoint, KeyTap, MouseClick, MouseWheel
 from agl_io.capture import Frame
 from agl_io.testing import GEOMETRY, gradient, make_frame
 from agl_workbench import gear_round
 from agl_workbench.gear_round import GearReport, Look, Sight, read_worn
+from agl_workbench.service import RoundHands
+from agl_workbench.testing import WorkbenchRig, ready_to_act
 
 FREE = ("visible", "in_game", "operable")
 COVERED = ("visible", "in_game", "occluded")
 ATTACKED = ("visible", "in_game", "engaged", "fighting")
-MIDDLES = {"main_hand": (1630, 279), "chest": (1720, 270), "head": (1720, 189), "shoes": (1720, 350)}
+MIDDLES = {
+    "main_hand": (1630, 279),
+    "chest": (1720, 270),
+    "head": (1720, 189),
+    "shoes": (1720, 350),
+}
 ITEMS = {
     "main_hand": ("专家级火焰法杖", [("Q", "S.L"), ("W", "..S.L"), ("E", "S")]),
     "chest": ("大师级牧师长袍", [("R", "..S")]),
@@ -61,7 +71,9 @@ class Game:
     """Answers the inputs the way the real one did on 2027-01-01."""
 
     frame: Frame = field(
-        default_factory=lambda: make_frame(1, 1, GEOMETRY, gradient(GEOMETRY.height, GEOMETRY.width))
+        default_factory=lambda: make_frame(
+            1, 1, GEOMETRY, gradient(GEOMETRY.height, GEOMETRY.width)
+        )
     )
     open: bool = False
     shown: str | None = None
@@ -259,3 +271,52 @@ def test_no_slot_lies_under_that_button() -> None:
     assert not any(inside(x, y) for x, y in points)
 
 
+# --- in the workbench --------------------------------------------------------------------------
+
+
+def test_the_workbench_sends_the_rounds_input_like_any_other(tmp_path: Path) -> None:
+    rig = WorkbenchRig(tmp_path)
+    try:
+        ready_to_act(rig)
+        hands = RoundHands(rig.workbench)
+        key = KeyTap(scan_code=0x17)
+        look = hands.look()
+        assert look.frame is not None
+        assert hands.act(key, look, "open the inventory", "test") is None
+        sent = len(rig.input.batches)
+        assert sent > 0
+        rig.workbench.release_input()
+        refused = hands.act(key, hands.look(), "close the inventory", "test")
+        assert refused is not None
+        assert "no_lease" in refused
+        assert len(rig.input.batches) == sent
+        decisions = [record.decision for record in rig.decisions.records]
+        assert decisions == ["open the inventory", "close the inventory"]
+    finally:
+        rig.workbench.close()
+
+
+def test_without_the_text_recogniser_nothing_is_sent(tmp_path: Path) -> None:
+    def missing() -> TextRecognizer:
+        raise RuntimeError("no model")
+
+    for factory, why in ((None, "without the text recogniser"), (missing, "no model")):
+        rig = WorkbenchRig(tmp_path, recognizer=factory)
+        report = rig.workbench.read_gear()
+        assert report.stopped is not None
+        assert why in report.stopped
+        assert report.panels_closed
+        assert rig.input.batches == []
+
+
+def test_the_recogniser_is_loaded_once(tmp_path: Path) -> None:
+    loads: list[int] = []
+
+    def load() -> TextRecognizer:
+        loads.append(1)
+        return FakeTextRecognizer(lambda image: "")
+
+    rig = WorkbenchRig(tmp_path, recognizer=load)
+    for _ in range(2):
+        assert rig.workbench.read_gear().stopped == "there is no picture of the game"
+    assert loads == [1]

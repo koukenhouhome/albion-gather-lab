@@ -2,8 +2,8 @@
 # which says what each field means; docs/modules/gear-skills.md says how to add an item.
 #
 # The numbers are base values, typed in by hand from the public data named below. In the game, damage,
-# absorbed damage, healing of a number of points and energy as a number grow with the item; times,
-# ranges and cooldowns do not. A field that is not known is left out, never guessed.
+# absorbed damage, healing of a number of points and energy as a number grow with the item; how far
+# most skills push and how long a slow lasts grow too, but less. Other times, ranges and cooldowns do not. A field that is not known is left out, never guessed.
 
 [data]
 repository = "https://github.com/ao-data/ao-bin-dumps"
@@ -200,10 +200,10 @@ range_m = 12
 amounts = [
     { what = "damage", base = 34.6, scales = true, times = 5, every_s = 1 },
     { what = "damage", base = 70, scales = true, when = "the enemy already burns from one of the Q skills" },
-    { what = "knockback", base = 4, unit = "metres" },
+    { what = "knockback", base = 4, unit = "metres", scales = true },
 ]
 note = "A cone in front of you."
-sources = ["data"]
+sources = ["data", "screenshots/20270101-202620-f3491-i256-hover-w4.png"]
 
 [[skill]]
 id = "FIREARTILLERY"
@@ -323,7 +323,7 @@ amounts = [
     { what = "reflect", base = 0.15, unit = "share", for_s = 8 },
     { what = "slow", base = 0.4, unit = "share", for_s = 2, when = "whoever hurts you" },
 ]
-note = "Softens damage; it absorbs none."
+note = "Softens damage; it absorbs none. With an item of 1117 the game says +83 resistance, and the slow lasts 2.58 s."
 sources = ["data"]
 
 [[skill]]
@@ -403,7 +403,7 @@ amounts = [
     { what = "knockback", base = 9, unit = "metres", scales = false },
 ]
 note = "Around yourself; no resistance helps against the push."
-sources = ["data"]
+sources = ["data", "screenshots/20270101-202629-f4049-i256-hover-d2.png"]
 
 [[skill]]
 id = "ICEBLOCK2"
@@ -459,9 +459,9 @@ cooldown_s = 20
 energy = 0
 range_m = 5
 duration_s = 0.8
-amounts = [{ what = "move_speed", base = 0.4, unit = "share", for_s = 5 }]
+amounts = [{ what = "move_speed", base = 0.4, unit = "share", scales = false, for_s = 5 }]
 note = "Nothing hurts for duration_s. The leap needs a load below 150 %."
-sources = ["data"]
+sources = ["data", "screenshots/20270101-202632-f4224-i256-hover-f1.png"]
 
 [[skill]]
 id = "SPRINTHOT"

@@ -86,8 +86,15 @@ class GearReport(BaseModel):
     """False: the inventory, or a details panel, may still be open."""
 
 
-class _Stop(Exception):
+class _StopError(Exception):
     """The round cannot go on."""
+
+
+def not_read(why: str) -> GearReport:
+    """The report of a round that could not begin; nothing was sent."""
+    return GearReport(
+        skills={}, names={}, unlocked=(), problems=(), stopped=why, panels_closed=True
+    )
 
 
 def read_worn(hands: Hands, sight: Sight) -> GearReport:
@@ -113,7 +120,7 @@ class _Round:
                 self._read(SlotName(name))
             self._close()
             closed = True
-        except _Stop as stop:
+        except _StopError as stop:
             stopped = str(stop)
         worn = worn_loadout(self._readings)
         skills = worn.loadout.skills
@@ -135,11 +142,13 @@ class _Round:
     def _open(self) -> None:
         look, frame = self._look()
         if self._sight.details(frame) is not None:
-            raise _Stop("a details panel is open already; close it first")
+            raise _StopError("a details panel is open already; close it first")
         if self._sight.inventory(frame) is not None:
             return
         if look.states[-1:] != (OPERABLE,):
-            raise _Stop(f"not free to open the inventory: {' > '.join(look.states) or 'unknown'}")
+            raise _StopError(
+                f"not free to open the inventory: {' > '.join(look.states) or 'unknown'}"
+            )
         self._opened = True
         self._act(KeyTap(**INVENTORY_KEY.model_dump()), look, "open the inventory")
         self._until(self._sight.inventory, OPENS_S, "the inventory did not open")
@@ -148,7 +157,7 @@ class _Round:
         look, frame = self._look()
         inventory = self._sight.inventory(frame)
         if inventory is None:
-            raise _Stop("the inventory is not open any more")
+            raise _StopError("the inventory is not open any more")
         item = inventory.equipment[slot]
         if not item.occupied:
             known = item.occupied is False
@@ -194,11 +203,11 @@ class _Round:
         """`moving`: a panel is opening or closing, so the picture may be one nobody knows."""
         look = self._hands.look()
         if look.frame is None:
-            raise _Stop("there is no picture of the game")
+            raise _StopError("there is no picture of the game")
         if ENGAGED in look.states:
-            raise _Stop("somebody attacks, or a target is selected")
+            raise _StopError("somebody attacks, or a target is selected")
         if not moving and look.states[-1:] not in ((OPERABLE,), (OCCLUDED,)):
-            raise _Stop(f"the picture is {' > '.join(look.states) or 'unknown'}")
+            raise _StopError(f"the picture is {' > '.join(look.states) or 'unknown'}")
         return look, look.frame
 
     def _until[T](
@@ -212,20 +221,20 @@ class _Round:
                 return found
             self._hands.wait(LOOK_EVERY_S)
         if failed is not None:
-            raise _Stop(failed)
+            raise _StopError(failed)
         return None
 
     def _click(self, at: ClientPoint, look: Look, decision: str) -> None:
         rect = UNEQUIP_RECT
         if rect.x <= at.x < rect.x + rect.width and rect.y <= at.y < rect.y + rect.height:
-            raise _Stop("a click there would take the item off")
+            raise _StopError("a click there would take the item off")
         self._act(MouseClick(at=at), look, decision)
 
     def _act(self, action: Action, look: Look, decision: str) -> None:
         reason = "read_gear: reading which skills are on the keys; nothing is changed"
         refused = self._hands.act(action, look, decision, reason)
         if refused is not None:
-            raise _Stop(f"{decision}: {refused}")
+            raise _StopError(f"{decision}: {refused}")
 
 
 _STAYED: Final = "a panel did not close"

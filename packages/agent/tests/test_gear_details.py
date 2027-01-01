@@ -214,7 +214,7 @@ def test_the_lines_of_text() -> None:
     for x, y, width, text in texts.values():
         picture[y : y + 10, x + 5 : x + 5 + width, :3] = 60
         by_width[width + 6] = text
-    picture[760:790, 1036:1160, :3] = DARK
+    picture[760:790, 1018:1160, :3] = DARK
     picture[770:780, 1045:1145, :3] = 220
     by_width[106] = "耐久度：1%"
 

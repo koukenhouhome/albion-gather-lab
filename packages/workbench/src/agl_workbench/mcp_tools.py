@@ -25,6 +25,7 @@ from agl_workbench.authorisation import (
     MAX_AUTHORISED_MINUTES,
     AuthorisationError,
 )
+from agl_workbench.gear_round import GearReport
 from agl_workbench.hands import (
     DEFAULT_OBSERVE_MS,
     MAX_OBSERVE_MS,
@@ -344,6 +345,15 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         except DecisionError as error:
             raise ToolError(str(error)) from error
 
+    def read_gear() -> GearReport:
+        """Which skill is on which key, read from the worn equipment (Issue #267): opens the
+        inventory, clicks the weapon, chest, head and shoes, reads their details, and closes
+        everything again, in about ten seconds. It changes nothing.
+
+        Needs the input lease (acquire_input), no fight and no other panel open. `stopped` says why
+        it ended early; if `panels_closed` is false, look and close what is still open."""
+        return workbench.read_gear()
+
     def start_recording(
         target: Annotated[
             str,
@@ -555,7 +565,7 @@ def build_mcp(workbench: Workbench) -> MCPServer:
         idempotent_hint=False,
         open_world_hint=False,
     )
-    for tool in (act, act_sequence, start_agent):  # the agent clicks in the game
+    for tool in (act, act_sequence, read_gear, start_agent):  # the agent clicks in the game
         server.add_tool(tool, annotations=acting)
     server.add_tool(authorise_fighting, annotations=acting)
     for tool in (withdraw_authorisation, stop_agent):
