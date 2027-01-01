@@ -128,3 +128,12 @@ def _bar(image: Pixels, x: int, y: int, text: str, *, energy: bool) -> None:
     image[y : y + height, x - 2 : end, :3] = colour
     part = image[y : y + height, x : x + width, :3]
     part[:] = np.maximum(part, np.where(line > 90, line, 0)[..., None])
+
+
+def draw_inventory(image: Pixels) -> None:
+    """The title of the open inventory, which is what tells it (Issue #70)."""
+    file = Path(__file__).parents[1] / "inventory_title.png"
+    title = cv2.imread(str(file))
+    if title is None:
+        raise FileNotFoundError(f"a reference picture is missing: {file}")
+    image[110:142, 1632:1686, :3] = title

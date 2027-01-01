@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from agl_agent.state.combat import SkillBar, SkillBarLook, SkillState, look_at_hud
-from agl_agent.state.combat.testing import draw_hud
+from agl_agent.state.combat.testing import draw_hud, draw_inventory
 from agl_agent.state.combat.tracker import CombatTracker
 from agl_io.capture import Pixels
 from agl_io.testing import GEOMETRY, make_frame
@@ -104,7 +104,7 @@ def test_faded_icons_are_never_learned() -> None:
 def test_a_panel_over_the_gear_is_no_aiming() -> None:
     """Otherwise the agent would press Esc and close what the user opened."""
     image = screen("ready", aiming=True)
-    image[190:370, 1858:1888, :3] = (150, 200, 230)
+    draw_inventory(image)
     look = look_at(image)
     assert look.busy == "a panel is open (inventory_panel)"
     assert not look.aiming
