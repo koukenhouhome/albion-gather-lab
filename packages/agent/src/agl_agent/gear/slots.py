@@ -47,6 +47,8 @@ class SlotName(StrEnum):
 class Rim(StrEnum):
     """The colour round an item's number."""
 
+    WHITE = "white"
+    """It wears out and is as good as new: all equipment and tools after a repair."""
     GREEN = "green"
     """The item wears out and is in good repair."""
     RED = "red"
@@ -109,6 +111,11 @@ and closing ones at most 0.2 (`recordings/i142/s27-01` 200 and 222)."""
 _AT_TOP: Final = 0.85
 """The settled panels read at least 0.91 for the arrow."""
 
+_WHITE: Final = 150
+"""A pixel of the white rim is brighter than this, without a colour; the mount's is not while it is
+out. The rim is a pixel wide and not always at the same distance, so one beside the place counts."""
+_INSIDE: Final = 7.5
+"""The white rim is as bright as the number, so only what is nearer to the middle is the number."""
 _BADGE: Final = (24, 22)
 """The middle of the badge, from the middle of the tile."""
 _RIM_SHARE: Final = 0.7
@@ -200,7 +207,10 @@ def _slot(frame: Frame, x: int, y: int) -> Slot:
     if rim is None:
         return Slot(rect, occupied=None)
     text = ClientRect(x + _TEXT.x, y + _TEXT.y, _TEXT.width, _TEXT.height).cut(frame)
-    return Slot(rect, True, _broken(frame, x, y, rim), rim, read_count(badge_text(text)))
+    number = badge_text(text)
+    if rim is Rim.WHITE:
+        number = np.where(_inside(), number, 0).astype(np.uint8)
+    return Slot(rect, True, _broken(frame, x, y, rim), rim, read_count(number))
 
 
 def _cut_off(frame: Frame, x: int, y: int) -> Slot:
@@ -235,7 +245,18 @@ def _rim(frame: Frame, x: int, y: int) -> Rim | None:
         return Rim.GREEN
     if float(((red - green >= 100) & (red - blue >= 100))[thin].mean()) >= _RIM_SHARE:
         return Rim.RED
+    white = ((bright - pixels.min(axis=-1) <= 30) & (bright >= _WHITE)).astype(np.uint8)
+    beside = cv2.dilate(white, np.ones((3, 3), dtype=np.uint8))
+    if float(beside[thin].mean()) >= _RIM_SHARE:
+        return Rim.WHITE
     return Rim.GREY if float(even[wide].mean()) >= _RIM_SHARE else None
+
+
+@cache
+def _inside() -> NDArray[np.bool_]:
+    """The part of `_TEXT` within the rim."""
+    down, across = np.mgrid[: _TEXT.height, : _TEXT.width]
+    return np.hypot(down + _TEXT.y - _BADGE[1], across + _TEXT.x - _BADGE[0]) < _INSIDE
 
 
 @cache

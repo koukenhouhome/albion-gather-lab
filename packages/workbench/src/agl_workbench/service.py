@@ -115,7 +115,9 @@ from typing import Final
 
 from pydantic import ValidationError
 
-from agl_agent.ocr import RecognizerFactory
+from agl_agent.gear.details import read_details
+from agl_agent.gear.slots import read_inventory
+from agl_agent.ocr import RecognizerFactory, TextRecognizer
 from agl_agent.policy import TICK_S, UNKNOWN_TARGET, DefenceParams, GatherParams, TargetVerdict
 from agl_agent.state import (
     CHARACTER_SELECT,
@@ -194,6 +196,7 @@ from agl_workbench.evidence import (
 )
 from agl_workbench.eyes import BACKEND, PINNED_FRAMES, Eyes
 from agl_workbench.fight_shadow import FightLog, FightShadow
+from agl_workbench.gear_round import OBSERVE_MS, GearReport, Look, Sight, not_read, read_worn
 from agl_workbench.hands import (
     ActResult,
     DecisionReceipt,
@@ -346,6 +349,12 @@ class Workbench:
         self._database = database
         self._agent = AgentHost(controller, now_ns=now_ns)
         self._detector = detector
+        self._load_recognizer = recognizer
+        self._gear_recognizer: TextRecognizer | None = None
+        """Reads the details of equipment (Issue #267); loaded at the first `read_gear`. The other
+        readers have their own, each for its own thread."""
+        self._gear_lock = threading.Lock()
+        """One round through the inventory at a time."""
         self._no_detector = no_detector
         self._agent_params = agent_params
         self._agent_tick_s = agent_tick_s
@@ -1622,6 +1631,29 @@ class Workbench:
             )
             return self._act(action, lease, intent_id, frame, record, observe_after_ms)
 
+    def read_gear(self) -> GearReport:
+        """Open the inventory, read the details of the worn items that give skills, and close it
+        again (Issue #267). Every input goes through `act`, so it needs Claude's lease."""
+        if not self._gear_lock.acquire(blocking=False):
+            return not_read("a round is running already")
+        try:
+            if self._gear_recognizer is None:
+                if self._load_recognizer is None:
+                    return not_read("the workbench was started without the text recogniser")
+                try:
+                    self._gear_recognizer = self._load_recognizer()
+                except Exception as error:  # a missing group or model; the workbench goes on
+                    return not_read(f"no text recogniser: {type(error).__name__}: {error}")
+            recognizer = self._gear_recognizer
+            sight = Sight(read_inventory, lambda frame: read_details(frame, recognizer))
+            return read_worn(RoundHands(self), sight)
+        finally:
+            self._gear_lock.release()
+
+    def rest(self, seconds: float) -> None:
+        """Wait, in tests without waiting."""
+        self._sleep(seconds)
+
     def _act(
         self,
         action: Action,
@@ -1791,3 +1823,26 @@ def _existing(path: Path) -> Path:
 
 def _rounded(value: float | None) -> float | None:
     return None if value is None else round(value, 1)
+
+
+class RoundHands:
+    """The workbench as the round through the inventory uses it (`gear_round.Hands`)."""
+
+    def __init__(self, workbench: Workbench) -> None:
+        self._workbench = workbench
+
+    def look(self) -> Look:
+        view = self._workbench.get_state()
+        return Look(view.snapshot.snapshot_id, view.snapshot.states, view.frame)
+
+    def act(self, action: Action, look: Look, decision: str, reason: str) -> str | None:
+        try:
+            result = self._workbench.act(action, look.snapshot_id, decision, reason, OBSERVE_MS)
+        except DecisionError as error:
+            return str(error)
+        if result.outcome is AuditOutcome.EXECUTED:
+            return None
+        return ": ".join(part for part in (result.reason, result.detail, result.hint) if part)
+
+    def wait(self, seconds: float) -> None:
+        self._workbench.rest(seconds)
